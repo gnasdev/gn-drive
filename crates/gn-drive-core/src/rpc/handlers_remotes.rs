@@ -574,7 +574,7 @@ impl Dispatcher {
         let (current, latest) = self_update::check(&opts).map_err(|e| map_error(&e))?;
         Ok(json!({
             "current": current,
-            "updateAvailable": current != latest,
+            "updateAvailable": self_update::is_newer(&latest, &current),
             "latest": latest,
             "checkedAt": json::rfc3339(chrono::Utc::now()),
         }))
@@ -1424,6 +1424,12 @@ mod tests {
             http.urls.lock()[1],
             "https://api.test/repos/o/r/releases/latest"
         );
+
+        // A build ahead of the last release has no update.
+        let r =
+            f.d.handle("update.check", json!({"currentVersion":"1.3.0"}))
+                .unwrap();
+        assert_eq!(r["updateAvailable"], false);
     }
 
     #[test]

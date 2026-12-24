@@ -98,6 +98,11 @@ tasks:
       - swift build --product gn-drive
       - swift build --product GNDriveApp
 
+  dist:app:
+    summary: Rust release app bundle dist/rust/GNDrive.app (ad-hoc signed, not published)
+    cmds:
+      - scripts/bundle-rust-app.sh "{{.VERSION}}"
+
   swift:dist:
     summary: Swift release build + dist/GNDrive.app
     cmds:

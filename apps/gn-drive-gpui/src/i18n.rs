@@ -118,21 +118,25 @@ mod tests {
         off: bool,
     }
 
-    /// The source up to its test module.
-    fn production(source: &str) -> &str {
-        let mut at = 0;
-        let mut lines = source.split_inclusive('\n').peekable();
+    /// The source with its test modules blanked, line numbers kept. rustfmt
+    /// closes a top-level module with a `}` in the first column.
+    fn production(source: &str) -> String {
+        let mut out = String::with_capacity(source.len());
+        let mut lines = source.lines().peekable();
+        let mut in_tests = false;
         while let Some(line) = lines.next() {
-            if (line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test"))
+            let attribute = line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test");
+            in_tests |= attribute
                 && lines
                     .peek()
-                    .is_some_and(|next| next.starts_with("mod ") && next.trim_end().ends_with('{'))
-            {
-                break;
+                    .is_some_and(|next| next.starts_with("mod ") && next.ends_with('{'));
+            if !in_tests {
+                out.push_str(line);
             }
-            at += line.len();
+            out.push('\n');
+            in_tests &= line != "}";
         }
-        &source[..at]
+        out
     }
 
     /// String literals as written, escapes kept, `\` line breaks joined.
@@ -275,7 +279,7 @@ mod tests {
     }
 
     fn untranslated(name: &str, source: &str) -> Vec<String> {
-        literals(production(source))
+        literals(&production(source))
             .into_iter()
             .filter(|l| !l.off)
             .filter_map(|l| {
@@ -318,11 +322,19 @@ mod tests {
     }
 
     #[test]
+    fn text_after_a_test_module_is_still_checked() {
+        let source = "#[cfg(test)]\nmod early {\n    fn a() { x(\"Only in a test\"); }\n}\nfn b() { label(\"Brand new words\"); }\n";
+        let missing = untranslated("x.rs", source);
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].starts_with("x.rs:5:"), "{missing:?}");
+    }
+
+    #[test]
     fn the_table_has_no_repeats_or_leftovers_and_keeps_the_placeholders() {
         let mut used: HashSet<String> = FROM_NS_UI.iter().map(|s| s.to_string()).collect();
         for (_, source) in sources() {
             used.extend(
-                literals(production(&source))
+                literals(&production(&source))
                     .iter()
                     .map(|l| unescape(&l.text)),
             );

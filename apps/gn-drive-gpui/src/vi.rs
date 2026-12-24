@@ -1597,4 +1597,5 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("Rclone version", "Phiên bản rclone"),
     ("Database", "Cơ sở dữ liệu"),
     ("Profiles", "Profile"),
+    ("Version {version} is out", "Đã có bản {version}"),
 ];

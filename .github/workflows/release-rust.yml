@@ -1,0 +1,77 @@
+# The Rust app's release. Prepared, not in use: no tag starts it. Releases are
+# still built from the Swift tree by release.yml.
+#
+# To switch over: retire release.yml and add the tag trigger here, so that one
+# tag never publishes both apps. Asset names match the Swift release, because
+# the installed `gn-drive self-update` looks for them.
+name: Release (Rust)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version without the v, for example 0.7.0
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    name: Build GNDrive.app + CLI (Rust)
+    env:
+      VERSION: ${{ inputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check the version
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must look like 1.2.3"; exit 1; }
+
+      - name: Pin the toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: Install rclone (bundled into the app)
+        run: brew install rclone
+
+      - name: Window dependency access
+        env:
+          KEY: ${{ secrets.NS_GPUI_DEPLOY_KEY }}
+        run: scripts/ci-ns-gpui-access.sh
+
+      - name: Build app bundle
+        run: scripts/bundle-rust-app.sh "$VERSION"
+
+      - name: Package
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/rust/GNDrive.app "GNDrive-$VERSION-macos.zip"
+          mkdir -p pkg
+          cp dist/rust/GNDrive.app/Contents/MacOS/gn-drive dist/rust/GNDrive.app/Contents/MacOS/rclone pkg/
+          tar czf "gn-drive-$VERSION-macos-arm64.tar.gz" -C pkg gn-drive rclone
+          cp "gn-drive-$VERSION-macos-arm64.tar.gz" gn-drive-darwin-arm64.tar.gz
+          for file in "GNDrive-$VERSION-macos.zip" "gn-drive-$VERSION-macos-arm64.tar.gz" gn-drive-darwin-arm64.tar.gz; do
+            shasum -a 256 "$file" > "$file.sha256"
+          done
+          mkdir -p docs/releases
+          touch "docs/releases/$VERSION.md"
+
+      # A draft: a person reads it and publishes it.
+      - name: Create a draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          tag_name: v${{ inputs.version }}
+          target_commitish: ${{ github.sha }}
+          body_path: docs/releases/${{ inputs.version }}.md
+          files: |
+            GNDrive-${{ inputs.version }}-macos.zip
+            GNDrive-${{ inputs.version }}-macos.zip.sha256
+            gn-drive-${{ inputs.version }}-macos-arm64.tar.gz
+            gn-drive-${{ inputs.version }}-macos-arm64.tar.gz.sha256
+            gn-drive-darwin-arm64.tar.gz
+            gn-drive-darwin-arm64.tar.gz.sha256

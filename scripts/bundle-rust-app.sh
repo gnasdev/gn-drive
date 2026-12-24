@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Build the Rust app bundle: the GPUI window, the gn-drive CLI and rclone.
+#
+#   scripts/bundle-rust-app.sh [version]
+#
+# Writes dist/rust/GNDrive.app, signed ad hoc. Publishes nothing. The window
+# depends on the private ns-gpui repository, so cargo needs access to it.
+# `CLI_ONLY=1` stops after the CLI and rclone, for a machine without access.
+set -euo pipefail
+
+VERSION="${1:-dev}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+export GN_DRIVE_VERSION="$VERSION"
+export MACOSX_DEPLOYMENT_TARGET=14.0
+TARGET="${CARGO_TARGET_DIR:-}"
+
+RCLONE_SRC="${RCLONE_SRC:-$(command -v rclone || true)}"
+if [ -z "$RCLONE_SRC" ] || [ ! -x "$RCLONE_SRC" ]; then
+    echo "✗ rclone not found; install it or set RCLONE_SRC=/path/to/rclone" >&2
+    exit 1
+fi
+
+cargo build --release --locked -p gn-drive-cli
+CLI="${TARGET:-$ROOT/target}/release/gn-drive"
+
+APP="$ROOT/dist/rust/GNDrive.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$CLI" "$APP/Contents/MacOS/gn-drive"
+# Follow a package manager's link: the bundle needs the file.
+cp -L "$RCLONE_SRC" "$APP/Contents/MacOS/rclone"
+chmod u+w "$APP/Contents/MacOS/rclone"
+
+if [ "${CLI_ONLY:-}" = 1 ]; then
+    echo "✓ $APP holds the CLI and rclone only (CLI_ONLY=1)"
+    exit 0
+fi
+
+(cd apps/gn-drive-gpui && cargo build --release --locked)
+WINDOW="${TARGET:-$ROOT/apps/gn-drive-gpui/target}/release/gn-drive-gpui"
+cp "$WINDOW" "$APP/Contents/MacOS/GNDrive"
+
+# The icon, at every size macOS asks for.
+ICONS="$(mktemp -d)/AppIcon.iconset"
+mkdir -p "$ICONS"
+SOURCE=apps/gn-drive-gpui/assets/app-icon.png
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$SOURCE" --out "$ICONS/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z "$double" "$double" "$SOURCE" --out "$ICONS/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$(dirname "$ICONS")"
+
+sed "s/\$(GN_VERSION)/$VERSION/g" scripts/packaging/Info.rust.plist > "$APP/Contents/Info.plist"
+
+# Ad hoc only: there is no signing identity.
+codesign --force --sign - "$APP/Contents/MacOS/rclone" "$APP/Contents/MacOS/gn-drive"
+codesign --force --sign - "$APP"
+codesign --verify --deep --strict "$APP"
+
+# A release build must not carry the dev control socket.
+if grep -q "ns-dev-" "$APP/Contents/MacOS/GNDrive"; then
+    echo "✗ the window was built with the dev control socket" >&2
+    exit 1
+fi
+
+echo "✓ built $APP ($VERSION)"
+"$APP/Contents/MacOS/gn-drive" --version
+du -sh "$APP"
