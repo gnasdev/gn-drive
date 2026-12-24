@@ -1569,6 +1569,7 @@ fn node_face(
                 column = column.child(
                     div()
                         .text_sm()
+                        .line_height(px(graph::NODE_TITLE_LINE))
                         .truncate()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(SharedString::from(name)),
@@ -1578,15 +1579,17 @@ fn node_face(
                 column = column.child(
                     div()
                         .text_xs()
+                        .line_height(px(graph::NODE_SUB_LINE))
                         .truncate()
                         .text_color(theme.muted)
                         .child(SharedString::from(place.to_string())),
                 );
             }
-            if let Some(subtitle) = graph::node_detail(mode, path_line) {
+            if let Some(subtitle) = graph::node_detail(mode, path_line, card_h) {
                 column = column.child(
                     div()
                         .text_xs()
+                        .line_height(px(graph::NODE_SUB_LINE))
                         .truncate()
                         .text_color(theme.muted)
                         .child(SharedString::from(subtitle)),

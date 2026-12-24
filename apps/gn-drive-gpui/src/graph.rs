@@ -861,10 +861,17 @@ pub fn node_caption(mode: NodeMode, heading: &str, card_w: f32) -> Option<String
     }
 }
 
-/// Path line under a full card. Other modes hide it. A blank or ellipsis-only
-/// path is hidden so the card never paints a bare `…`.
-pub fn node_detail(mode: NodeMode, path: &str) -> Option<String> {
-    if mode != NodeMode::Full {
+/// Line heights of the full card. The name is `text_sm`, the others `text_xs`.
+pub const NODE_TITLE_LINE: f32 = 18.0;
+pub const NODE_SUB_LINE: f32 = 16.0;
+/// Shortest card that holds all three lines inside its 1px border.
+pub const NODE_PATH_MIN_H: f32 = NODE_TITLE_LINE + 2.0 * NODE_SUB_LINE + 2.0;
+
+/// Path line under a full card. Other modes hide it, and so does a card too
+/// short to show it whole. A blank or ellipsis-only path is hidden so the card
+/// never paints a bare `…`.
+pub fn node_detail(mode: NodeMode, path: &str, card_h: f32) -> Option<String> {
+    if mode != NodeMode::Full || !card_h.is_finite() || card_h < NODE_PATH_MIN_H {
         return None;
     }
     let path = path.trim();
@@ -1454,12 +1461,18 @@ mod tests {
             node_caption(NodeMode::Full, "Google Drive", 170.0),
             Some("Google Drive".into())
         );
-        assert_eq!(node_detail(NodeMode::Compact, "/Users/me/Photos"), None);
-        assert_eq!(node_detail(NodeMode::IconOnly, "/Users/me/Photos"), None);
-        assert_eq!(node_detail(NodeMode::Full, "…"), None);
-        assert_eq!(node_detail(NodeMode::Full, "   "), None);
         assert_eq!(
-            node_detail(NodeMode::Full, "/Users/me/Photos"),
+            node_detail(NodeMode::Compact, "/Users/me/Photos", NODE_H),
+            None
+        );
+        assert_eq!(
+            node_detail(NodeMode::IconOnly, "/Users/me/Photos", NODE_H),
+            None
+        );
+        assert_eq!(node_detail(NodeMode::Full, "…", NODE_H), None);
+        assert_eq!(node_detail(NodeMode::Full, "   ", NODE_H), None);
+        assert_eq!(
+            node_detail(NodeMode::Full, "/Users/me/Photos", NODE_H),
             Some("/Users/me/Photos".into())
         );
     }
@@ -1684,6 +1697,20 @@ mod tests {
     }
 
     #[test]
+    fn path_line_is_dropped_when_the_card_cannot_hold_it() {
+        let path = "/Users/me/Photos";
+        // 62% is the smallest full card: two lines fit, a third would be cut.
+        let short = NODE_H * NODE_FULL_ZOOM;
+        assert_eq!(node_detail(NodeMode::Full, path, short), None);
+        assert!(NODE_TITLE_LINE + NODE_SUB_LINE <= short);
+        assert!(node_detail(NodeMode::Full, path, NODE_PATH_MIN_H).is_some());
+        assert_eq!(
+            node_detail(NodeMode::Full, path, NODE_PATH_MIN_H - 0.1),
+            None
+        );
+    }
+
+    #[test]
     fn node_cards_name_the_folder_and_keep_both_ends_of_the_path() {
         let vacation = node_card_copy("", "/Users/me/Pictures/Vacation", "This Mac", 20);
         let taxes = node_card_copy("", "/Users/me/Documents/Taxes", "This Mac", 20);
@@ -1768,7 +1795,7 @@ mod tests {
             NodeMode::Full,
             "place and path stay at the compact fit floor when the card is wide enough"
         );
-        assert!(node_detail(NodeMode::Full, "/Users/me/Photos").is_some());
+        assert!(node_detail(NodeMode::Full, "/Users/me/Photos", NODE_H).is_some());
         // A card that is genuinely too narrow still drops the path.
         assert_eq!(
             node_mode(zoom, NODE_FULL_MIN_W - 1.0, "Photos"),

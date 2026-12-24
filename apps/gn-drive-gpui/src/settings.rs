@@ -397,7 +397,7 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                         "Remove password",
                         "Stop asking for a password when GN Drive opens. You will confirm your current password first",
                         None,
-                        Look::Danger,
+                        Look::QuietDanger,
                         cx.listener(|this, _, _, cx| {
                             this.ask = Some((
                                 Ask {
