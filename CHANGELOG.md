@@ -2,6 +2,10 @@
 
 All notable changes to GN Drive will be documented in this file.
 
+## [Unreleased]
+
+- `GNDrive.app` is signed as a whole bundle (ad hoc), so its signature verifies. 0.6.0 and 0.6.1 did not. CI and the release check the zipped app.
+
 ## [v0.6.1] - 2026-12-24
 
 Swift release. Who is affected and what to do: [docs/releases/0.6.1.md](docs/releases/0.6.1.md).

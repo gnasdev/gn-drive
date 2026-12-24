@@ -28,6 +28,8 @@ The Rust engine has no HTTP server and no web UI.
 macOS on Apple silicon. The release is the Swift build, not yet the Rust code above. It is not notarized.
 
 - App: download `GNDrive-<version>-macos.zip` from [the latest release](https://github.com/gnasdev/gn-drive/releases/latest). rclone is bundled.
+- First open: the app is signed ad hoc, not with a Developer ID, so macOS blocks a downloaded copy. Open System Settings → Privacy & Security and choose Open Anyway. This is needed again for each new download. Releases up to 0.6.1 also fail the signature check; use a later one.
+- After an update macOS treats the app as a new program. With a master password it may ask for access to the keychain item `gn-drive`: choose Always Allow, or Deny and type the master password.
 - CLI with rclone:
 
 ```bash

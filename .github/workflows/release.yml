@@ -46,6 +46,9 @@ jobs:
           cd ..
           shasum -a 256 "GNDrive-${{ env.VERSION }}-macos.zip" > "GNDrive-${{ env.VERSION }}-macos.zip.sha256"
 
+      - name: Verify the zipped app's signature
+        run: scripts/verify-app-zip.sh "GNDrive-${{ env.VERSION }}-macos.zip"
+
       - name: Package CLI tarball
         run: |
           mkdir -p pkg

@@ -46,6 +46,9 @@ jobs:
         # The same ditto call as the release; a plain upload would drop exec bits.
         run: ditto -c -k --sequesterRsrc --keepParent dist/GNDrive.app "GNDrive-$VERSION-macos.zip"
 
+      - name: Verify the zipped app's signature
+        run: scripts/verify-app-zip.sh "GNDrive-$VERSION-macos.zip"
+
       - name: Upload app
         uses: actions/upload-artifact@v4
         with:
@@ -93,6 +96,7 @@ jobs:
           (cd apps/gn-drive-gpui && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
           scripts/bundle-rust-app.sh 0.0.0-ci
           ditto -c -k --sequesterRsrc --keepParent dist/rust/GNDrive.app GNDrive-rust-ci.zip
+          scripts/verify-app-zip.sh GNDrive-rust-ci.zip
 
       - name: Upload app
         if: env.HAS_NS_GPUI == 'true'

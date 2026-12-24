@@ -50,6 +50,7 @@ jobs:
       - name: Package
         run: |
           ditto -c -k --sequesterRsrc --keepParent dist/rust/GNDrive.app "GNDrive-$VERSION-macos.zip"
+          scripts/verify-app-zip.sh "GNDrive-$VERSION-macos.zip"
           mkdir -p pkg
           cp dist/rust/GNDrive.app/Contents/MacOS/gn-drive dist/rust/GNDrive.app/Contents/MacOS/rclone pkg/
           tar czf "gn-drive-$VERSION-macos-arm64.tar.gz" -C pkg gn-drive rclone
