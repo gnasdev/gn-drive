@@ -1,21 +1,21 @@
 //! Cloud accounts and Settings, drawn as pages in the editor.
 //!
-//! The chrome title is the page name. This module adds the 44px band under it
-//! (title and one sentence) and a centered column. The column scrolls; the
-//! band and the pinned controls stay put. A narrow window already puts a back
-//! arrow on the chrome title, which returns to the flow list.
+//! A 44px band (title and one sentence) over a centered column. The column
+//! scrolls; the band and the pinned controls stay put. On a narrow window the
+//! band starts with a back arrow, which returns to the flow list.
 
-use ely_gpui_component::layout::ScrollArea;
 use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
-use ns_ui::theme;
 
+use gpui_kit::component::scroll::ScrollableElement as _;
+
+use crate::palette::theme;
 use crate::{GnDriveWindow, Panel};
 
 const PAGE_W: f32 = 760.;
 
 pub(crate) fn open_page(
     this: &mut GnDriveWindow,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<GnDriveWindow>,
 ) -> Option<AnyElement> {
     let (title, description, pinned, body) = match this.panel {
@@ -30,10 +30,11 @@ pub(crate) fn open_page(
             "Settings",
             "Preferences, the background service, past runs, and logs.",
             Some(crate::settings::tabs(this, cx)),
-            crate::settings::body(this, cx),
+            crate::settings::body(this, window, cx),
         ),
     };
     Some(shell(
+        crate::compact_back(cx),
         title,
         description,
         pinned,
@@ -44,6 +45,7 @@ pub(crate) fn open_page(
 }
 
 fn shell(
+    back: Option<AnyElement>,
     title: &'static str,
     description: &'static str,
     pinned: Option<AnyElement>,
@@ -69,20 +71,30 @@ fn shell(
                 .child(pinned),
         );
     }
-    let scroll = ScrollArea::new("page-scroll").vertical();
+    // `ns-ui` owns the handle the dev channel's `scroll` command moves.
+    let handle = ns_ui::body_scroll();
     #[cfg(feature = "devtools")]
-    let scroll = if crate::perf::running() {
-        scroll.track_scroll(perf_scroll)
+    let handle = if crate::perf::running() {
+        perf_scroll.clone()
     } else {
-        scroll
+        handle
     };
     column = column.child(
-        scroll
+        div()
+            .relative()
             .w_full()
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .child(div().w_full().min_w(px(0.)).py_3().child(body)),
+            .child(
+                div()
+                    .id("page-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(div().w_full().min_w(px(0.)).py_3().child(body)),
+            )
+            .vertical_scrollbar(&handle),
     );
 
     div()
@@ -102,6 +114,7 @@ fn shell(
                 .gap_3()
                 .border_b_1()
                 .border_color(theme.border)
+                .children(back)
                 .child(
                     div()
                         .flex_shrink_0()

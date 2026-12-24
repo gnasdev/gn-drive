@@ -4,6 +4,7 @@
 
 mod cache;
 mod engine;
+mod field;
 mod format;
 mod graph;
 mod inspector;
@@ -11,6 +12,7 @@ mod inspector;
 mod mock;
 mod overlays;
 mod pages;
+mod palette;
 #[cfg(feature = "devtools")]
 mod perf;
 mod prefs;
@@ -28,16 +30,20 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use ely_gpui_component::feedback::{ToastViewport, Toaster};
-use ely_gpui_component::forms::{InputEvent, TextInput};
-use ely_gpui_component::primitives::Severity;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, KeyBinding, Menu, MenuItem, MouseButton, Render,
-    ScrollHandle, Subscription, Window, div, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, KeyBinding, Menu, MenuItem,
+    MouseButton, Render, ScrollHandle, Subscription, Window, div, prelude::*, px,
 };
-use ns_ui::{Ask, Tone, chip, settings_rail, theme};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, WindowExt as _, notification::Notification, spinner::Spinner,
+    status_bar::StatusBar,
+};
+use ns_ui::{Ask, CompactPane, Tone};
 
-use crate::tip::{Look, tip_button, tip_icon};
+use crate::field::{InputEvent, TextInput};
+use crate::palette::theme;
+use crate::states::chip;
+use crate::tip::{Look, tip_button, tip_icon, tip_rail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -115,7 +121,7 @@ pub(crate) fn panel_after_flow_pick(_panel: Panel) -> Panel {
 
 /// `remotes` or `settings` while that page is open. The flow workspace has none.
 // Read by the dev channel and tests only.
-#[cfg_attr(not(any(test, feature = "devtools")), allow(dead_code))]
+#[cfg_attr(not(feature = "devtools"), allow(dead_code))]
 pub(crate) fn page_key(panel: Panel) -> Option<&'static str> {
     match panel {
         Panel::Remotes => Some("remotes"),
@@ -151,6 +157,29 @@ pub(crate) fn engine_status_word(
     }
 }
 
+/// The arrow back to the flow list, on a narrow window only.
+pub(crate) fn compact_back(cx: &mut Context<GnDriveWindow>) -> Option<AnyElement> {
+    ns_ui::is_compact().then(|| {
+        tip_icon(
+            "editor-back",
+            "back",
+            "Back to your flows",
+            None,
+            ns_ui::IconTone::Quiet,
+            cx.listener(|_, _, _, cx| {
+                ns_ui::show_nav();
+                cx.notify();
+            }),
+        )
+    })
+}
+
+/// The version of this build: a release number, or "dev" from the repo.
+#[cfg(all(any(test, feature = "devtools"), feature = "core"))]
+pub(crate) const BUILD_VERSION: &str = gn_drive_core::build_version::CURRENT;
+#[cfg(all(any(test, feature = "devtools"), not(feature = "core")))]
+pub(crate) const BUILD_VERSION: &str = "dev";
+
 /// A short version for the status bar, or nothing when the engine has not
 /// reported one. "—" is the placeholder `version()` uses before a snapshot.
 pub(crate) fn status_meta(version: &str, rclone: &str) -> String {
@@ -159,7 +188,9 @@ pub(crate) fn status_meta(version: &str, rclone: &str) -> String {
     let version = (version != "—" && !version.is_empty()).then_some(version);
     let rclone = (!rclone.is_empty()).then_some(rclone);
     let version = version.map(|version| {
-        if version.starts_with('v') || version.starts_with('V') {
+        if version == "dev" {
+            "dev build".to_string()
+        } else if version.starts_with('v') || version.starts_with('V') {
             version.to_string()
         } else {
             format!("v{version}")
@@ -285,6 +316,49 @@ enum Pending {
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 const RELOAD_DELAY: Duration = Duration::from_millis(120);
+/// Where the editor column's measured width is kept.
+const EDITOR_WIDTH: &str = "gn-editor";
+
+/// The editor column as of the last frame, so a dragged sidebar counts.
+pub(crate) fn body_width() -> f32 {
+    ns_ui::probed_width(EDITOR_WIDTH).unwrap_or_else(ns_ui::viewport_width)
+}
+
+/// How a toast reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Severity {
+    Success,
+    Warning,
+    Danger,
+}
+
+/// The notification kind of every toast; the key tells them apart.
+struct Toast;
+
+fn show_toast(severity: Severity, text: &str, key: u64, window: &mut Window, cx: &mut App) {
+    let (title, detail) = text.split_once('\n').unwrap_or((text, ""));
+    let mut note = match severity {
+        Severity::Success => Notification::success(detail.to_string()),
+        Severity::Warning => Notification::warning(detail.to_string()),
+        Severity::Danger => Notification::error(detail.to_string()),
+    };
+    note = if detail.is_empty() {
+        note.message(title.to_string())
+    } else {
+        note.title(title.to_string())
+    };
+    // Kit hides its own toasts after five seconds; these stay for TOAST_STAY.
+    window.push_notification(note.id1::<Toast>(key as usize).autohide(false), cx);
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(TOAST_STAY).await;
+            let _ = cx.update(|window, cx| {
+                window.remove_notification1::<Toast>(key as usize, cx);
+            });
+        })
+        .detach();
+}
+
 /// Quiet period after a keystroke before the flow rail refilters.
 const SEARCH_DEBOUNCE_MS: u64 = 130;
 const LAYOUT_SAVE_DELAY: Duration = Duration::from_millis(750);
@@ -293,7 +367,13 @@ const LAYOUT_SAVE_DELAY: Duration = Duration::from_millis(750);
 /// before they are discarded. A busy flow refuses and keeps the current selection.
 pub(crate) struct GnDriveWindow {
     pub(crate) engine: Engine,
-    pub(crate) toaster: Entity<Toaster>,
+    /// The window toasts and field writes go to.
+    pub(crate) window: AnyWindowHandle,
+    pub(crate) toasts: Cell<u64>,
+    /// Kit dialog layers on screen, bottom first.
+    pub(crate) dialogs_shown: Vec<overlays::Modal>,
+    pub(crate) log_view: Entity<ns_ui::LogView>,
+    pub(crate) log_shown: String,
     pub(crate) hello: Option<Value>,
     pub(crate) link: LinkStatus,
     pub(crate) snapshot: Option<Snapshot>,
@@ -357,7 +437,6 @@ pub(crate) struct GnDriveWindow {
     pub(crate) card_dismissed: bool,
     /// Edge that was auto-opened for a live run, so a later tick does not reopen it.
     pub(crate) auto_opened: Option<String>,
-    pub(crate) flow_menu: Option<String>,
     /// Pan or zoom changed the viewport. Saved on its own, without the Unsaved chip.
     pub(crate) viewport_dirty: bool,
     pub(crate) search_open: bool,
@@ -596,41 +675,32 @@ struct ProvidersResponse {
 
 impl GnDriveWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let password_input =
-            cx.new(|cx| TextInput::new(window, cx).masked().placeholder("Password"));
-        let confirm_input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .masked()
-                .placeholder("Repeat password")
-        });
-        let old_password_input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .masked()
-                .placeholder("Current password")
-        });
-        let new_password_input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .masked()
-                .placeholder("New password")
-        });
-        let remove_password_input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .masked()
-                .placeholder("Current password")
-        });
-        let new_flow_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Flow name"));
-        let add_name_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Remote name, e.g. gdrive"));
+        let password_input = cx.new(|cx| TextInput::secret("Password", window, cx));
+        let confirm_input = cx.new(|cx| TextInput::secret("Repeat password", window, cx));
+        let old_password_input = cx.new(|cx| TextInput::secret("Current password", window, cx));
+        let new_password_input = cx.new(|cx| TextInput::secret("New password", window, cx));
+        let remove_password_input = cx.new(|cx| TextInput::secret("Current password", window, cx));
+        let new_flow_input = cx.new(|cx| TextInput::line("Flow name", window, cx));
+        let add_name_input = cx.new(|cx| TextInput::line("Remote name, e.g. gdrive", window, cx));
         let browse_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("remote:path or /absolute/path"));
-        let flow_name_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Flow name"));
-        let cron_input = cx.new(|cx| TextInput::new(window, cx).placeholder("0 * * * *"));
-        let node_label_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Label"));
-        let node_path_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("remote:path or /path"));
-        let edge_source_input = cx.new(|cx| TextInput::new(window, cx).placeholder("source path"));
-        let edge_target_input = cx.new(|cx| TextInput::new(window, cx).placeholder("target path"));
-        let search_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Find a flow"));
+            cx.new(|cx| TextInput::line("remote:path or /absolute/path", window, cx));
+        let flow_name_input = cx.new(|cx| TextInput::line("Flow name", window, cx));
+        let cron_input = cx.new(|cx| TextInput::line("0 * * * *", window, cx));
+        let node_label_input = cx.new(|cx| TextInput::line("Label", window, cx));
+        let node_path_input = cx.new(|cx| TextInput::line("remote:path or /path", window, cx));
+        let edge_source_input = cx.new(|cx| TextInput::line("source path", window, cx));
+        let edge_target_input = cx.new(|cx| TextInput::line("target path", window, cx));
+        let search_input = cx.new(|cx| TextInput::line("Find a flow", window, cx));
+        // Enter in either password field unlocks.
+        let password_subs = [&password_input, &confirm_input].map(|input| {
+            cx.subscribe_in(input, window, |this: &mut Self, _, event, _, cx| {
+                if matches!(event, InputEvent::Submit) {
+                    this.submit_auth(cx);
+                }
+            })
+        });
+        let log_view = cx
+            .new(|cx| ns_ui::LogView::new("GN Drive log", settings::log_line_style(), window, cx));
 
         let flow_sub = {
             let input = flow_name_input.clone();
@@ -735,7 +805,6 @@ impl GnDriveWindow {
                         }
                         cx.notify();
                     }
-                    _ => {}
                 }
             },
         );
@@ -768,10 +837,13 @@ impl GnDriveWindow {
                 }
             },
         );
-        let toaster = cx.new(|_| Toaster::default());
         let mut window_state = Self {
             engine: Self::start_engine(),
-            toaster,
+            window: window.window_handle(),
+            toasts: Cell::new(0),
+            dialogs_shown: Vec::new(),
+            log_view,
+            log_shown: String::new(),
             hello: None,
             link: LinkStatus::Starting,
             snapshot: None,
@@ -818,7 +890,6 @@ impl GnDriveWindow {
             oauth_busy: false,
             card_dismissed: false,
             auto_opened: None,
-            flow_menu: None,
             viewport_dirty: false,
             search_open: false,
             search_input,
@@ -886,7 +957,7 @@ impl GnDriveWindow {
             updating_fields: false,
             inputs_locked: false,
             canvas_focus: cx.focus_handle(),
-            subs: vec![
+            subs: [
                 flow_sub,
                 cron_sub,
                 label_sub,
@@ -894,7 +965,10 @@ impl GnDriveWindow {
                 node_path_sub,
                 edge_source_sub,
                 edge_target_sub,
-            ],
+            ]
+            .into_iter()
+            .chain(password_subs)
+            .collect(),
             #[cfg(feature = "devtools")]
             dev_key: None,
             #[cfg(feature = "devtools")]
@@ -1178,7 +1252,14 @@ impl GnDriveWindow {
         if severity == Severity::Success && !self.app_settings().notifications_enabled {
             return;
         }
-        ns_ui::notify_for(&self.toaster, severity, text, TOAST_STAY, cx);
+        let key = self.toasts.get() + 1;
+        self.toasts.set(key);
+        let (window, text) = (self.window, text.to_string());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                show_toast(severity, &text, key, window, cx);
+            });
+        });
     }
 
     fn toast_error(&self, error: &RpcError, what: &str, cx: &mut Context<Self>) {
@@ -1829,6 +1910,8 @@ impl GnDriveWindow {
                         if let Some(snapshot) = &mut self.snapshot {
                             snapshot.flows.push(flow.clone());
                         }
+                        // `pick_flow` reads the cached list, so rebuild it first.
+                        self.refresh_snapshot_caches();
                         self.pick_flow(id, cx);
                         self.notice(Severity::Success, "Flow created", cx);
                     }
@@ -3098,13 +3181,9 @@ impl GnDriveWindow {
             };
             let placeholder = def.hint.to_string();
             let input = if multi {
-                cx.new(|cx| {
-                    TextInput::new(window, cx)
-                        .multi_line(3, 6)
-                        .placeholder(placeholder)
-                })
+                cx.new(|cx| TextInput::area(placeholder, 3, 6, window, cx))
             } else {
-                cx.new(|cx| TextInput::new(window, cx).placeholder(placeholder))
+                cx.new(|cx| TextInput::line(placeholder, window, cx))
             };
             if let Some(value) = value {
                 input.update(cx, |input, cx| input.set_text(value, cx));
@@ -3268,11 +3347,13 @@ impl GnDriveWindow {
                 option.help.clone()
             };
             let secret = option.is_password || option.sensitive;
-            let mut input = cx.new(|cx| {
-                let field = TextInput::new(window, cx).placeholder(placeholder);
-                if secret { field.masked() } else { field }
+            let input = cx.new(|cx| {
+                if secret {
+                    TextInput::secret(placeholder, window, cx)
+                } else {
+                    TextInput::line(placeholder, window, cx)
+                }
             });
-            let _ = &mut input;
             if !option.default_value.is_empty() {
                 let default = option.default_value.clone();
                 input.update(cx, |input, cx| input.set_text(default, cx));
@@ -3800,12 +3881,11 @@ impl GnDriveWindow {
         let find = entity.clone();
         app.on_action(move |_: &FindFlow, app| {
             find.update(app, |this, cx| {
-                if this.search_open && this.flow_menu.is_none() {
+                if this.search_open {
                     cx.propagate();
                     return;
                 }
                 this.search_open = true;
-                this.flow_menu = None;
                 this.search_job += 1;
                 this.rail_query = this.search_input.read(cx).text().trim().to_lowercase();
                 cx.notify();
@@ -3824,6 +3904,7 @@ impl GnDriveWindow {
                 prefs::set_light(!prefs::is_light());
                 cx.notify();
             });
+            ns_ui::apply_kit_theme(prefs::is_light(), app);
         });
         let delete = entity.clone();
         app.on_action(move |_: &DeleteSelection, app| {
@@ -3937,9 +4018,7 @@ impl GnDriveWindow {
             self.close_overlay(cx);
             return;
         }
-        if self.flow_menu.is_some() {
-            self.flow_menu = None;
-        } else if self.search_open {
+        if self.search_open {
             self.search_open = false;
             self.search_job += 1;
             self.rail_query.clear();
@@ -4041,34 +4120,110 @@ impl GnDriveWindow {
             }
         }
 
-        let flows = self.flows();
-        let sidebar = workspace::flow_rail(self, &flows, cx);
-        let title = match self.panel {
-            Panel::Remotes => "Cloud accounts".to_string(),
-            Panel::Settings => "Settings".to_string(),
-            Panel::Closed => self
-                .draft
-                .as_ref()
-                .map(|draft| draft.title())
-                .unwrap_or_else(|| "Workspace".into()),
-        };
-        // The shell title is a string. The unsaved dot, with its tooltip, sits
-        // beside the flow name in the workspace toolbar. A page uses its own name.
-        let body = workspace::workspace_body(self, window, cx);
-        // Cloud accounts and Settings fill the editor. The side column stays closed.
-        let panel: Option<AnyElement> = None;
-        let remote_count = self.remotes().len();
-        let rail = settings_rail(
-            "rail-remotes",
-            "globe",
-            self.panel == Panel::Remotes,
-            format!("Cloud accounts ({remote_count})  ⌘⇧R"),
-            cx.listener(|this, _, _, cx| this.set_panel(Panel::Remotes, cx)),
-            self.panel == Panel::Settings,
-            "Settings  ⌘,",
-            cx.listener(|this, _, _, cx| this.set_panel(Panel::Settings, cx)),
-        );
+        self.shell(window, cx)
+    }
 
+    /// The flow list, the editor and the page rail, over a status bar. A
+    /// compact window shows the flow list or the editor, not both.
+    fn shell(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = theme();
+        let compact = ns_ui::is_compact();
+        let nav = !compact || ns_ui::compact_pane() == CompactPane::Nav;
+        let detail = !compact || ns_ui::compact_pane() == CompactPane::Detail;
+        let flows = self.flows();
+        let mut columns = div().flex_1().min_h(px(0.)).w_full().flex();
+        if nav {
+            let sidebar = div()
+                .h_full()
+                .min_h(px(0.))
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .bg(theme.panel)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(workspace::flow_rail(self, &flows, cx)),
+                );
+            columns = columns.child(if compact {
+                sidebar.flex_1()
+            } else {
+                sidebar
+                    .w(px(self.effective_sidebar_width()))
+                    .flex_shrink_0()
+            });
+        }
+        if detail {
+            // The unsaved dot, with its tooltip, sits beside the flow name in
+            // the workspace toolbar. A page uses its own name.
+            let body = workspace::workspace_body(self, window, cx);
+            let mut editor = div()
+                .relative()
+                .flex_1()
+                .h_full()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(ns_ui::width_probe(EDITOR_WIDTH));
+            // Pages and the flow toolbar carry their own back arrow. Only a
+            // workspace with no title of its own needs a bar for it.
+            let untitled = self.panel == Panel::Closed
+                && (self.draft.is_none() || self.simulation != states::Simulation::None);
+            if compact && untitled {
+                editor = editor.child(
+                    div()
+                        .h(px(44.))
+                        .flex_shrink_0()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .children(compact_back(cx)),
+                );
+            }
+            columns = columns.child(editor.child(div().flex_1().min_h(px(0.)).child(body)));
+        }
+        let remote_count = self.remotes().len();
+        columns = columns.child(
+            div()
+                .w(px(44.))
+                .h_full()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .py_2()
+                .bg(theme.panel)
+                .border_l_1()
+                .border_color(theme.border)
+                .child(tip_rail(
+                    "rail-remotes",
+                    "globe",
+                    format!("Cloud accounts ({remote_count})  ⌘⇧R"),
+                    self.panel == Panel::Remotes,
+                    cx.listener(|this, _, _, cx| this.set_panel(Panel::Remotes, cx)),
+                ))
+                .child(tip_rail(
+                    "rail-settings",
+                    "settings",
+                    "Settings  ⌘,".to_string(),
+                    self.panel == Panel::Settings,
+                    cx.listener(|this, _, _, cx| this.set_panel(Panel::Settings, cx)),
+                )),
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(columns)
+            .child(self.status_bar(cx))
+            .into_any_element()
+    }
+
+    fn status_bar(&mut self, cx: &mut Context<Self>) -> StatusBar {
         let cancelling = self
             .runtime
             .flows
@@ -4081,48 +4236,33 @@ impl GnDriveWindow {
             &self.link,
             &self.status,
         );
-        let meta = status_meta(&self.version(), &self.rclone_version());
-        let extra = Some(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .children(
-                    self.is_mock()
-                        .then(|| chip(prefs::t("Demo data"), Tone::Warn).into_any_element()),
-                )
-                .child(tip_icon(
-                    "status-lock",
-                    "eye-off",
-                    "Lock GN Drive. You will need the password to open it again",
-                    Some("⌘⇧L"),
-                    ns_ui::IconTone::Quiet,
-                    cx.listener(|this, _, _, cx| this.ask_lock(cx)),
-                ))
-                .into_any_element(),
-        );
-
-        let chrome = ns_ui::chrome_full_height_sized(
-            sidebar,
-            title,
-            body,
-            panel,
-            Some(rail.into_any_element()),
-            status,
-            self.busy || self.auth_busy,
-            meta,
-            extra,
-            self.effective_sidebar_width(),
-        );
-        chrome.into_any_element()
-    }
-
-    fn overlay_element(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        overlays::render(self, window, cx)
+        let left = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w(px(0.))
+            .when(self.busy || self.auth_busy, |row| {
+                row.child(Spinner::new().xsmall())
+            })
+            .child(div().truncate().child(status));
+        let right = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(
+                self.is_mock()
+                    .then(|| chip(prefs::t("Demo data"), Tone::Warn)),
+            )
+            .child(tip_icon(
+                "status-lock",
+                "eye-off",
+                "Lock GN Drive. You will need the password to open it again",
+                Some("⌘⇧L"),
+                ns_ui::IconTone::Quiet,
+                cx.listener(|this, _, _, cx| this.ask_lock(cx)),
+            ))
+            .child(status_meta(&self.version(), &self.rclone_version()));
+        StatusBar::new().left(left).right(right)
     }
 
     fn log_block(text: &str) -> AnyElement {
@@ -4170,7 +4310,7 @@ impl GnDriveWindow {
             .gap_3()
             .bg(theme.background)
             .text_color(theme.text)
-            .child(ns_ui::spinner("engine-starting"))
+            .child(Spinner::new())
             .child(
                 div()
                     .text_sm()
@@ -4252,8 +4392,8 @@ impl GnDriveWindow {
                     .flex_col()
                     .gap_3()
                     .p_5()
-                    .rounded_lg()
-                    .bg(theme.panel)
+                    .rounded(theme.radius_lg)
+                    .bg(theme.card)
                     .border_1()
                     .border_color(theme.err)
                     .child(
@@ -4297,6 +4437,7 @@ impl Render for GnDriveWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "devtools")]
         let _clock = perf::clock();
+        palette::refresh(cx);
         // A compact window has no divider. End a drag that a resize interrupted
         // so the pointer overlay does not stay up over the next page.
         if ns_ui::is_compact() {
@@ -4369,37 +4510,22 @@ impl Render for GnDriveWindow {
         #[cfg(feature = "devtools")]
         if let Some(key) = self.dev_key.take() {
             window.defer(cx, move |window, cx| {
-                if let Ok(keystroke) = gpui::Keystroke::parse(&key) {
+                // A dev-only path: parsing needs a string that lives on.
+                if let Ok(keystroke) = gpui::Keystroke::parse(Box::leak(key.into_boxed_str())) {
                     window.dispatch_keystroke(keystroke, cx);
                 }
             });
         }
-        let overlay = self.overlay_element(window, cx);
-        let sidebar_drag = self
-            .sidebar_drag
-            .is_some()
-            .then(|| workspace::sidebar_drag_overlay(self, cx));
-        let inspector_drag = self
-            .inspector_drag
-            .is_some()
-            .then(|| workspace::inspector_drag_overlay(self, cx));
-        let toasts = ToastViewport::new("gn-drive-toasts", &self.toaster);
-        let ask = self
-            .ask
-            .clone()
-            .map(|(ask, action)| overlays::confirm(ask, action, self, cx));
-        div()
+        overlays::sync_dialogs(self, window, cx);
+        let root = div()
             .size_full()
             .relative()
             .bg(theme().background)
             .text_color(theme().text)
+            .font_family(cx.theme().font_family.clone())
             .text_sm()
-            .child(body)
-            .children(sidebar_drag)
-            .children(inspector_drag)
-            .children(overlay)
-            .children(ask)
-            .child(toasts)
+            .child(body);
+        workspace::follow_dividers(root, cx)
     }
 }
 
@@ -4540,7 +4666,7 @@ fn main() {
 impl GnDriveWindow {
     /// Inspector width after the 260pt floor and the half-editor cap.
     pub(crate) fn effective_inspector_width(&self) -> f32 {
-        inspector::clamp_inspector_width(self.inspector_width, ns_ui::body_width())
+        inspector::clamp_inspector_width(self.inspector_width, body_width())
     }
 
     /// Flow-list width after the 200pt floor and the 40% window cap.
@@ -4735,7 +4861,7 @@ impl GnDriveWindow {
         cx.notify();
     }
 
-    pub(crate) fn zoom_event(&mut self, event: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
+    pub(crate) fn zoom_event(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
         self.canvas.auto_fit_size = None;
         let delta = match event.delta {
             gpui::ScrollDelta::Pixels(point) => (f32::from(point.x), f32::from(point.y)),
@@ -5476,7 +5602,8 @@ impl ns_ui::DevControl for GnDriveWindow {
             }
             "key" => {
                 let key = text("key").ok_or("key needs key=escape, cmd-n, …")?;
-                gpui::Keystroke::parse(&key).map_err(|error| error.to_string())?;
+                gpui::Keystroke::parse(Box::leak(key.clone().into_boxed_str()))
+                    .map_err(|error| error.to_string())?;
                 self.dev_key = Some(key.clone());
                 cx.notify();
                 Ok(json!({"key": key}))
@@ -5641,7 +5768,7 @@ impl GnDriveWindow {
         if !requested.is_finite() {
             return Err("width is not a finite number".into());
         }
-        let width = inspector::clamp_inspector_width(requested, ns_ui::body_width());
+        let width = inspector::clamp_inspector_width(requested, crate::body_width());
         self.inspector_width = width;
         self.inspector_drag = None;
         prefs::set_inspector_width(width);
@@ -5949,5 +6076,6 @@ mod dev_contract_tests {
         assert_eq!(status_meta("—", ""), "");
         assert_eq!(status_meta("", "1.75.0"), "rclone 1.75.0");
         assert_eq!(status_meta("0.4.0", ""), "v0.4.0");
+        assert_eq!(status_meta("dev", ""), "dev build");
     }
 }

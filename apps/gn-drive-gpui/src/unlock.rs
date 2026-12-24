@@ -12,15 +12,16 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, IntoElement, SharedString, Window,
     div, prelude::*, px,
 };
-use ns_ui::{IconTone, theme};
-
-use ely_gpui_component::forms::TextInput;
+use gpui_kit::component::Icon;
+use ns_ui::IconTone;
 
 use crate::GnDriveWindow;
+use crate::field::TextInput;
+use crate::palette::theme;
 use crate::states::{self, folder_note};
 use crate::tip::{
-    Look, tip_button, tip_button_off, tip_button_off_wide, tip_button_wide, tip_icon, tip_icon_off,
-    with_tip,
+    Look, icon_of, tip_button, tip_button_off, tip_button_off_wide, tip_button_wide, tip_icon,
+    tip_icon_off, with_tip,
 };
 
 /// What the unlock card shows for a countdown. `remaining_secs == 0` is the
@@ -140,66 +141,18 @@ fn prose(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn password_row(
-    field_id: &'static str,
     reveal_id: &'static str,
     input: &Entity<TextInput>,
     masked: bool,
     disabled: bool,
-    value: &str,
-    placeholder: &str,
     on_reveal: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let theme = theme();
     let (glyph, tip) = if masked {
         ("eye", "Show password")
     } else {
         ("eye-off", "Hide password")
     };
-    // The live field stays in the tree so the row keeps its height when the
-    // countdown ends. While locked, an opaque face covers it: recessed fill,
-    // quiet border, muted text, not-allowed cursor, and no focus ring.
-    let mut live = div().w_full().min_w_0();
-    if disabled {
-        live = live.opacity(0.);
-    }
-    let mut field = div()
-        .flex_1()
-        .min_w_0()
-        .relative()
-        .child(live.child(ns_ui::text_field(field_id, input)));
-    if disabled {
-        let empty = value.is_empty();
-        let shown = if empty {
-            placeholder.to_string()
-        } else if masked {
-            "•".repeat(value.chars().count())
-        } else {
-            value.to_string()
-        };
-        field = field.child(
-            div()
-                .absolute()
-                .inset_0()
-                .px_3()
-                .flex()
-                .items_center()
-                .rounded_md()
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.border)
-                .cursor_not_allowed()
-                .occlude()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .opacity(if empty { 0.55 } else { 0.75 })
-                        .child(shown),
-                ),
-        );
-    }
     let eye = if disabled {
         tip_icon_off(reveal_id, glyph, "Unavailable until you can try again")
     } else {
@@ -211,7 +164,7 @@ fn password_row(
         .flex()
         .items_center()
         .gap_2()
-        .child(field)
+        .child(div().flex_1().min_w_0().child(input.clone()))
         .child(div().flex_shrink_0().child(eye))
         .into_any_element()
 }
@@ -273,8 +226,8 @@ pub(crate) fn screen(
         .flex_col()
         .gap_4()
         .p_6()
-        .rounded_xl()
-        .bg(theme.panel)
+        .rounded(theme.radius_lg)
+        .bg(theme.card)
         .border_1()
         .border_color(theme.border);
 
@@ -297,7 +250,9 @@ pub(crate) fn screen(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(ns_ui::icon_tinted("server", theme.accent)),
+                        .child(
+                            Icon::new(icon_of("server")).text_color(gpui::Hsla::from(theme.link)),
+                        ),
                 )
                 .child(
                     div()
@@ -312,16 +267,17 @@ pub(crate) fn screen(
                                 .font_weight(gpui::FontWeight::SEMIBOLD),
                         )
                         .when(state.field_disabled, |column| {
-                            column
-                                .child(div().flex().child(ns_ui::chip("Locked", ns_ui::Tone::Warn)))
+                            column.child(
+                                div()
+                                    .flex()
+                                    .child(states::chip("Locked", ns_ui::Tone::Warn)),
+                            )
                         }),
                 ),
         )
         .child(prose(detail).text_xs().text_color(theme.muted));
 
     let masked = this.password_input.read(cx).is_masked();
-    let password_value = this.password_input.read(cx).text().to_string();
-    let password_hint = this.password_input.read(cx).placeholder_text().to_string();
     card = card.child(
         div()
             .w_full()
@@ -335,13 +291,10 @@ pub(crate) fn screen(
                     .text_color(theme.muted),
             )
             .child(password_row(
-                "auth-password",
                 "auth-reveal",
                 &this.password_input,
                 masked,
                 state.field_disabled,
-                &password_value,
-                &password_hint,
                 cx.listener(|this, _, _, cx| {
                     this.password_input.update(cx, |input, cx| {
                         input.set_masked(!input.is_masked(), cx);
@@ -351,8 +304,6 @@ pub(crate) fn screen(
     );
     if setup {
         let confirm_masked = this.confirm_input.read(cx).is_masked();
-        let confirm_value = this.confirm_input.read(cx).text().to_string();
-        let confirm_hint = this.confirm_input.read(cx).placeholder_text().to_string();
         card = card.child(
             div()
                 .w_full()
@@ -362,13 +313,10 @@ pub(crate) fn screen(
                 .gap_2()
                 .child(prose("Repeat password").text_xs().text_color(theme.muted))
                 .child(password_row(
-                    "auth-confirm",
                     "auth-confirm-reveal",
                     &this.confirm_input,
                     confirm_masked,
                     state.field_disabled,
-                    &confirm_value,
-                    &confirm_hint,
                     cx.listener(|this, _, _, cx| {
                         this.confirm_input.update(cx, |input, cx| {
                             input.set_masked(!input.is_masked(), cx);

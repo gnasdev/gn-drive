@@ -4,9 +4,10 @@
 //! whitespace, so a long sentence paints past the card. A label that should
 //! stay one line truncates, and the tooltip keeps the full string.
 
-use ely_gpui_component::primitives::Tooltip;
 use gpui::{ElementId, SharedString, Stateful, div, prelude::*};
-use ns_ui::theme;
+
+use crate::palette::theme;
+use crate::tip::tip_on;
 
 /// Break opportunities in a path or URL so a wrapped line can split.
 fn soft_breaks(text: &str) -> String {
@@ -50,14 +51,14 @@ pub(crate) fn clip_tip(
     shown: impl Into<SharedString>,
     full: impl Into<SharedString>,
 ) -> Stateful<gpui::Div> {
-    div()
+    let element = div()
         .id(id.into())
         .w_full()
         .min_w_0()
         .overflow_hidden()
         .truncate()
-        .tooltip(Tooltip::text(full.into()))
-        .child(shown.into())
+        .child(shown.into());
+    tip_on(element, full, None)
 }
 
 /// A wrapped error, with the longer raw text on hover.
@@ -66,7 +67,5 @@ pub(crate) fn wrap_err_tip(
     shown: impl Into<SharedString>,
     full: impl Into<SharedString>,
 ) -> Stateful<gpui::Div> {
-    wrap_err(shown)
-        .id(id.into())
-        .tooltip(Tooltip::text(full.into()))
+    tip_on(wrap_err(shown).id(id.into()), full, None)
 }

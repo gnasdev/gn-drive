@@ -6,11 +6,13 @@
 //! type.
 
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
-use ns_ui::{Tone, chip, theme};
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
+use ns_ui::Tone;
 
 use crate::GnDriveWindow;
 use crate::engine::Remote;
-use crate::states::{self, Region, RemoteStatus};
+use crate::palette::theme;
+use crate::states::{self, Region, RemoteStatus, chip};
 use crate::tip::{Look, tip_button, tip_button_off};
 
 impl GnDriveWindow {
@@ -243,7 +245,7 @@ fn remote_row(
             "Remove cloud account \"{name}\". Flows that use it stop working until you choose another"
         ),
         None,
-        Look::OutlineDanger,
+        Look::QuietDanger,
         cx.listener(move |this, _, _, cx| this.delete_remote(delete_name.clone(), cx)),
     ));
 
@@ -289,17 +291,10 @@ fn remote_row(
         meta = meta.child(mark);
     }
 
-    let mut row = div()
+    let mut row = GroupBox::new()
+        .fill()
         .w_full()
-        .min_w(px(0.))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .p_2()
-        .rounded_md()
-        .bg(theme.editor)
-        .border_1()
-        .border_color(theme.border)
+        .min_w_0()
         .child(
             div()
                 .w_full()

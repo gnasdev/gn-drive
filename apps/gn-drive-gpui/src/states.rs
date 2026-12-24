@@ -4,10 +4,15 @@
 //! only after a test. The unlock note keeps the folder path, shortened in the
 //! middle, with the full path in a tooltip.
 
-use gpui::{AnyElement, IntoElement, SharedString, div, prelude::*, px};
-use ns_ui::{Tone, skeleton_list, theme};
+use gpui::{AnyElement, App, IntoElement, SharedString, Window, div, prelude::*, px};
+use gpui_kit::component::{
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+    skeleton::Skeleton,
+};
+use ns_ui::Tone;
 
 use crate::format::{self, Explained};
+use crate::palette::theme;
 use crate::tip::with_tip;
 
 /// What a list region should draw. [`list_region`] never returns [`Empty`]
@@ -236,45 +241,58 @@ pub(crate) fn simulated_engine_fault() -> Fault {
     Fault::from_explained(format::explain("spawn_failed", raw), raw)
 }
 
+/// A status word on `ns-ui`'s soft tag: a light tint under text of the tone's
+/// colour, grey for [`Tone::Neutral`].
+#[derive(IntoElement)]
+pub(crate) struct Chip {
+    label: SharedString,
+    tone: Tone,
+}
+
+impl RenderOnce for Chip {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A column would stretch the tag; the row keeps it to its words.
+        div()
+            .flex()
+            .flex_shrink_0()
+            .child(ns_ui::soft_tag(self.tone, cx).child(self.label))
+    }
+}
+
+pub(crate) fn chip(label: impl Into<SharedString>, tone: Tone) -> Chip {
+    Chip {
+        label: label.into(),
+        tone,
+    }
+}
+
 /// What it is, one sentence, and one primary action.
 pub(crate) fn empty_block(
     title: impl Into<SharedString>,
     detail: impl Into<SharedString>,
     action: AnyElement,
 ) -> AnyElement {
-    let theme = theme();
-    div()
-        .w_full()
-        .min_w(px(0.))
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap_2()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title.into()),
+    Empty::new()
+        .header(
+            EmptyHeader::new()
+                .title(EmptyTitle::new().child(title.into()))
+                .description(EmptyDescription::new().child(detail.into())),
         )
-        .child(crate::text::wrap_muted(detail))
-        .child(action)
+        .content(EmptyContent::new().child(action))
         .into_any_element()
 }
 
-/// Muted placeholder rows. No motion: the blocks are enough to say "still loading".
+/// Placeholder rows while a list is still loading.
 pub(crate) fn loading_block(id: &'static str, rows: usize) -> AnyElement {
     div()
+        .id(id)
         .w_full()
         .min_w(px(0.))
         .flex()
         .flex_col()
         .gap_2()
         .py_1()
-        .child(skeleton_list(id, rows))
+        .children((0..rows).map(|_| Skeleton::new().w_full().h(px(20.))))
         .into_any_element()
 }
 

@@ -65,10 +65,11 @@ pub fn fraction(done: u64, total: u64) -> f32 {
     }
 }
 
-/// Semantic status colour. Green is running or completed, amber is waiting
-/// or stopped, red is failed. The accent is not a status.
+/// Semantic status colour. Green is running or completed, amber is stopping or
+/// stopped, red is failed, grey is idle. The accent is not a status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusTone {
+    Neutral,
     Ok,
     Warn,
     Err,
@@ -78,6 +79,7 @@ pub fn flow_status_tone(status: &str) -> StatusTone {
     match status {
         "running" | "completed" => StatusTone::Ok,
         "failed" => StatusTone::Err,
+        "" | "idle" | "unknown" => StatusTone::Neutral,
         _ => StatusTone::Warn,
     }
 }
@@ -86,6 +88,7 @@ pub fn flow_status_tone(status: &str) -> StatusTone {
 pub fn status_color(status: &str) -> Rgba {
     let theme = crate::theme();
     match flow_status_tone(status) {
+        StatusTone::Neutral => theme.muted,
         StatusTone::Ok => theme.ok,
         StatusTone::Warn => theme.warn,
         StatusTone::Err => theme.err,
@@ -847,8 +850,8 @@ mod tests {
         assert_eq!(flow_status_tone("failed"), StatusTone::Err);
         assert_eq!(flow_status_tone("cancelled"), StatusTone::Warn);
         assert_eq!(flow_status_tone("cancelling"), StatusTone::Warn);
-        assert_eq!(flow_status_tone("idle"), StatusTone::Warn);
-        assert_eq!(flow_status_tone(""), StatusTone::Warn);
+        assert_eq!(flow_status_tone("idle"), StatusTone::Neutral);
+        assert_eq!(flow_status_tone(""), StatusTone::Neutral);
     }
 
     #[test]
