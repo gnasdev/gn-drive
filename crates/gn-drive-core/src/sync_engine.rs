@@ -604,7 +604,9 @@ impl Inner {
             let msg = if state == "cancelled" {
                 String::new()
             } else {
-                truncate_string(&sanitize_rclone_err(&raw), 240)
+                let reason = rclone_reason(&err.result.stderr)
+                    .map(|r| format!("{r} (rclone exit {})", err.result.exit_code));
+                truncate_string(&reason.unwrap_or_else(|| sanitize_rclone_err(&raw)), 240)
             };
             task.set_error(&msg);
             self.publish_progress(task.id(), &profile.name, &action, state, &last_stats, &msg);
@@ -974,6 +976,52 @@ pub fn profile_flags(p: &Profile) -> ProfileFlags {
     f
 }
 
+/// Why rclone failed, from its `--use-json-log` stderr: the first error line,
+/// else the closing `Failed to …` notice. `None` when it logged neither.
+fn rclone_reason(stderr: &str) -> Option<String> {
+    let (mut first_error, mut failed, mut resync) = (None, None, false);
+    for line in stderr.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let msg = strip_ansi(v["msg"].as_str().unwrap_or(""));
+        resync |= msg.contains("Must run --resync");
+        let text = trim_ws(msg.lines().next().unwrap_or("")).to_string();
+        if text.is_empty() {
+            continue;
+        }
+        if first_error.is_none() && matches!(v["level"].as_str(), Some("error" | "critical")) {
+            // A per-file error names the file in `object`.
+            let object = v["object"].as_str().filter(|_| v["objectType"] != "string");
+            first_error = Some(match object {
+                Some(o) if !text.contains(o) => format!("{o}: {text}"),
+                _ => text,
+            });
+        } else if text.starts_with("Failed to ") {
+            failed = Some(text);
+        }
+    }
+    let reason = first_error.or(failed)?;
+    Some(if resync {
+        format!("Run a re-sync. {reason}")
+    } else {
+        reason
+    })
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            chars.by_ref().find(char::is_ascii_alphabetic);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Drop signal-death and JSON blobs out of a user-facing rclone error.
 fn sanitize_rclone_err(s: &str) -> String {
     let lower = s.to_lowercase();
@@ -1297,5 +1345,31 @@ mod tests {
         assert!(calls[0].iter().any(|a| a == "/tmp/gnd-a"));
         assert!(calls[0].iter().any(|a| a == "/tmp/gnd-b"));
         sync.stop();
+    }
+
+    #[test]
+    fn rclone_reason_reads_the_json_log() {
+        let missing = concat!(
+            r#"{"level":"notice","msg":"Config file not found"}"#,
+            "\n",
+            r#"{"level":"error","msg":"\u001b[31mBisync critical error: cannot find prior listings\u001b[0m"}"#,
+            "\n",
+            r#"{"level":"error","msg":"Bisync aborted. Must run --resync to recover."}"#,
+        );
+        assert_eq!(
+            rclone_reason(missing).unwrap(),
+            "Run a re-sync. Bisync critical error: cannot find prior listings"
+        );
+        let lock = r#"{"level":"notice","msg":"Failed to bisync: prior lock file found: /c/a.lck \nTip: ..."}"#;
+        assert_eq!(
+            rclone_reason(lock).unwrap(),
+            "Failed to bisync: prior lock file found: /c/a.lck"
+        );
+        let file = r#"{"level":"error","msg":"Failed to copy: permission denied","object":"d/two.txt","objectType":"*local.Object"}"#;
+        assert_eq!(
+            rclone_reason(file).unwrap(),
+            "d/two.txt: Failed to copy: permission denied"
+        );
+        assert_eq!(rclone_reason("boom\nplain text"), None);
     }
 }
