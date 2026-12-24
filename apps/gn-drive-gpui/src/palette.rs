@@ -7,6 +7,7 @@ use std::cell::Cell;
 
 use gpui::{App, Pixels, Rgba, px};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::ButtonCustomVariant;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Palette {
@@ -46,12 +47,25 @@ thread_local! {
         radius_lg: px(8.),
         ..Palette::default()
     });
+    static QUIET_DANGER: Cell<Option<ButtonCustomVariant>> = const { Cell::new(None) };
+}
+
+/// A button with no box whose words are the danger colour. `None` only before
+/// the first frame.
+pub(crate) fn quiet_danger() -> Option<ButtonCustomVariant> {
+    QUIET_DANGER.get()
 }
 
 /// Copy the active theme. Call once before building a frame.
 pub(crate) fn refresh(cx: &App) {
     let theme = cx.theme();
     let tint = |color: gpui::Hsla| Rgba::from(color.opacity(0.12));
+    QUIET_DANGER.set(Some(
+        ButtonCustomVariant::new(cx)
+            .foreground(theme.danger)
+            .hover(theme.danger.opacity(0.1))
+            .active(theme.danger.opacity(0.18)),
+    ));
     CURRENT.set(Palette {
         background: theme.background.into(),
         editor: theme.background.into(),

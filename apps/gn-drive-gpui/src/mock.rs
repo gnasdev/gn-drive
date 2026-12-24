@@ -212,7 +212,7 @@ impl Mock {
         );
         json!({
             "protocol": 1,
-            "appVersion": "0.4.0",
+            "appVersion": crate::BUILD_VERSION,
             "engine": "GNDriveCore (mock)",
             "pid": 4312,
             "setup": self.setup,
@@ -280,7 +280,7 @@ impl Mock {
                 locked: true,
                 auth: self.auth(),
                 app_settings: self.settings.clone(),
-                version: "0.4.0".into(),
+                version: crate::BUILD_VERSION.into(),
                 paths: serde_json::from_value(self.paths()).unwrap_or_default(),
                 ..Default::default()
             }
@@ -295,7 +295,7 @@ impl Mock {
                 runtime: self.runtime.clone(),
                 app_settings: self.settings.clone(),
                 rclone_version: "rclone v1.75.0".into(),
-                version: "0.4.0".into(),
+                version: crate::BUILD_VERSION.into(),
                 paths: serde_json::from_value(self.paths()).unwrap_or_default(),
             }
         }
@@ -632,8 +632,10 @@ impl Mock {
     ) -> Result<Value, RpcError> {
         let params = if params.is_null() { json!({}) } else { params };
         match method {
-            "ping" => Ok(json!({"pong": true, "protocol": 1, "version": "0.4.0",
-                                "now": "2026-10-22T12:00:00Z"})),
+            "ping" => Ok(
+                json!({"pong": true, "protocol": 1, "version": crate::BUILD_VERSION,
+                                "now": "2026-10-22T12:00:00Z"}),
+            ),
             "state.snapshot" => Ok(serde_json::to_value(self.snapshot()).unwrap_or(Value::Null)),
             "app.quit" => {
                 shared.emit("app:shutdown", json!({"reason": "request"}));
@@ -1349,15 +1351,15 @@ impl Mock {
             "service.health" => Ok(serde_json::to_value(&self.health).unwrap_or(Value::Null)),
             "update.check" => {
                 let check = UpdateCheck {
-                    current: "0.4.0".into(),
-                    latest: "0.5.0".into(),
+                    current: crate::BUILD_VERSION.into(),
+                    latest: "0.7.0".into(),
                     update_available: true,
                     checked_at: "2026-10-22T12:00:00Z".into(),
                 };
                 Ok(serde_json::to_value(check).unwrap_or(Value::Null))
             }
-            "update.apply" => Ok(json!({"updated": true, "oldVersion": "0.4.0",
-                          "newVersion": "0.5.0",
+            "update.apply" => Ok(json!({"updated": true, "oldVersion": crate::BUILD_VERSION,
+                          "newVersion": "0.7.0",
                           "binaryPath": "/Applications/GNDrive.app/Contents/MacOS/gn-drive",
                           "restartHint": "Mock engine: restart GN Drive to apply."})),
             _ => Err(RpcError::new(

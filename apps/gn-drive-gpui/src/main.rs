@@ -157,6 +157,29 @@ pub(crate) fn engine_status_word(
     }
 }
 
+/// The arrow back to the flow list, on a narrow window only.
+pub(crate) fn compact_back(cx: &mut Context<GnDriveWindow>) -> Option<AnyElement> {
+    ns_ui::is_compact().then(|| {
+        tip_icon(
+            "editor-back",
+            "back",
+            "Back to your flows",
+            None,
+            ns_ui::IconTone::Quiet,
+            cx.listener(|_, _, _, cx| {
+                ns_ui::show_nav();
+                cx.notify();
+            }),
+        )
+    })
+}
+
+/// The version of this build: a release number, or "dev" from the repo.
+#[cfg(all(any(test, feature = "devtools"), feature = "core"))]
+pub(crate) const BUILD_VERSION: &str = gn_drive_core::build_version::CURRENT;
+#[cfg(all(any(test, feature = "devtools"), not(feature = "core")))]
+pub(crate) const BUILD_VERSION: &str = "dev";
+
 /// A short version for the status bar, or nothing when the engine has not
 /// reported one. "—" is the placeholder `version()` uses before a snapshot.
 pub(crate) fn status_meta(version: &str, rclone: &str) -> String {
@@ -165,7 +188,9 @@ pub(crate) fn status_meta(version: &str, rclone: &str) -> String {
     let version = (version != "—" && !version.is_empty()).then_some(version);
     let rclone = (!rclone.is_empty()).then_some(rclone);
     let version = version.map(|version| {
-        if version.starts_with('v') || version.starts_with('V') {
+        if version == "dev" {
+            "dev build".to_string()
+        } else if version.starts_with('v') || version.starts_with('V') {
             version.to_string()
         } else {
             format!("v{version}")
@@ -1885,6 +1910,8 @@ impl GnDriveWindow {
                         if let Some(snapshot) = &mut self.snapshot {
                             snapshot.flows.push(flow.clone());
                         }
+                        // `pick_flow` reads the cached list, so rebuild it first.
+                        self.refresh_snapshot_caches();
                         self.pick_flow(id, cx);
                         self.notice(Severity::Success, "Flow created", cx);
                     }
@@ -4139,44 +4166,21 @@ impl GnDriveWindow {
                 .flex()
                 .flex_col()
                 .child(ns_ui::width_probe(EDITOR_WIDTH));
-            if compact {
-                let title = match self.panel {
-                    Panel::Remotes => "Cloud accounts".to_string(),
-                    Panel::Settings => "Settings".to_string(),
-                    Panel::Closed => self
-                        .draft
-                        .as_ref()
-                        .map(|draft| draft.title())
-                        .unwrap_or_else(|| "Workspace".into()),
-                };
+            // Pages and the flow toolbar carry their own back arrow. Only a
+            // workspace with no title of its own needs a bar for it.
+            let untitled = self.panel == Panel::Closed
+                && (self.draft.is_none() || self.simulation != states::Simulation::None);
+            if compact && untitled {
                 editor = editor.child(
                     div()
-                        .h(px(40.))
+                        .h(px(44.))
                         .flex_shrink_0()
                         .px_2()
                         .flex()
                         .items_center()
-                        .gap_2()
                         .border_b_1()
                         .border_color(theme.border)
-                        .child(tip_icon(
-                            "editor-back",
-                            "back",
-                            "Back to your flows",
-                            None,
-                            ns_ui::IconTone::Quiet,
-                            cx.listener(|_, _, _, cx| {
-                                ns_ui::show_nav();
-                                cx.notify();
-                            }),
-                        ))
-                        .child(
-                            div().flex_1().min_w(px(0.)).child(
-                                crate::text::clip("editor-title", title)
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD),
-                            ),
-                        ),
+                        .children(compact_back(cx)),
                 );
             }
             columns = columns.child(editor.child(div().flex_1().min_h(px(0.)).child(body)));
@@ -6072,5 +6076,6 @@ mod dev_contract_tests {
         assert_eq!(status_meta("—", ""), "");
         assert_eq!(status_meta("", "1.75.0"), "rclone 1.75.0");
         assert_eq!(status_meta("0.4.0", ""), "v0.4.0");
+        assert_eq!(status_meta("dev", ""), "dev build");
     }
 }

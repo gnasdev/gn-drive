@@ -208,7 +208,7 @@ fn tone_for_status(status: &str) -> Tone {
         "ok" | "pass" | "passed" | "healthy" | "completed" => Tone::Ok,
         "warn" | "warning" | "skipped" | "cancelled" => Tone::Warn,
         "running" => Tone::Accent,
-        "" | "idle" | "unknown" => Tone::Neutral,
+        "" | "idle" | "unknown" | "info" => Tone::Neutral,
         _ => Tone::Err,
     }
 }

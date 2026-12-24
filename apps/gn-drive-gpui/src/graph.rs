@@ -1016,7 +1016,7 @@ pub fn clamp_edge_popover(
     let mut top = if canvas_h > 220.0 && anchor_mid_y + 200.0 > canvas_h && anchor_mid_y > 180.0 {
         (anchor_mid_y - 180.0).max(8.0)
     } else {
-        anchor_mid_y + 20.0
+        anchor_mid_y + 28.0
     };
     // A measured canvas is "known". Skip the clamp before the first layout
     // (`canvas_h == 0`) and when the range would be inverted.
@@ -1311,7 +1311,7 @@ mod tests {
         // instead of clamping into an empty viewport.
         let unknown = clamp_edge_popover(100.0, 40.0, 0.0, 0.0, est_h);
         assert_eq!(unknown.left, 8.0);
-        assert_eq!(unknown.top, 60.0);
+        assert_eq!(unknown.top, 68.0);
         assert_eq!(unknown.width, 280.0);
     }
 

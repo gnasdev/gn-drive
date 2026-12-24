@@ -245,7 +245,7 @@ fn remote_row(
             "Remove cloud account \"{name}\". Flows that use it stop working until you choose another"
         ),
         None,
-        Look::OutlineDanger,
+        Look::QuietDanger,
         cx.listener(move |this, _, _, cx| this.delete_remote(delete_name.clone(), cx)),
     ));
 

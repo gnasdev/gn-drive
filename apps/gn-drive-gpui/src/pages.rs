@@ -1,9 +1,8 @@
 //! Cloud accounts and Settings, drawn as pages in the editor.
 //!
-//! The chrome title is the page name. This module adds the 44px band under it
-//! (title and one sentence) and a centered column. The column scrolls; the
-//! band and the pinned controls stay put. A narrow window already puts a back
-//! arrow on the chrome title, which returns to the flow list.
+//! A 44px band (title and one sentence) over a centered column. The column
+//! scrolls; the band and the pinned controls stay put. On a narrow window the
+//! band starts with a back arrow, which returns to the flow list.
 
 use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
 
@@ -35,6 +34,7 @@ pub(crate) fn open_page(
         ),
     };
     Some(shell(
+        crate::compact_back(cx),
         title,
         description,
         pinned,
@@ -45,6 +45,7 @@ pub(crate) fn open_page(
 }
 
 fn shell(
+    back: Option<AnyElement>,
     title: &'static str,
     description: &'static str,
     pinned: Option<AnyElement>,
@@ -113,6 +114,7 @@ fn shell(
                 .gap_3()
                 .border_b_1()
                 .border_color(theme.border)
+                .children(back)
                 .child(
                     div()
                         .flex_shrink_0()

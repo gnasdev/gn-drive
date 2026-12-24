@@ -329,7 +329,7 @@ pub(crate) fn flow_rail(
                     row.child(icon_tinted("history", theme.muted))
                 });
             let entity = cx.entity();
-            let (menu_id, name) = (flow.id.clone(), flow.title());
+            let menu_id = flow.id.clone();
             let host = tip_on(
                 div().id(SharedString::from(format!("flow-tip-{}", flow.id))),
                 tip,
@@ -342,9 +342,10 @@ pub(crate) fn flow_rail(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick_flow(id.clone(), cx);
                 }));
-            list = list.child(host.child(row).context_menu(move |menu, _, _| {
-                flow_menu(menu, &entity, &menu_id, &name, running)
-            }));
+            list = list.child(
+                host.child(row)
+                    .context_menu(move |menu, _, _| flow_menu(menu, &entity, &menu_id, running)),
+            );
         }
     }
 
@@ -618,7 +619,6 @@ fn flow_menu(
     menu: gpui_kit::component::menu::PopupMenu,
     entity: &gpui::Entity<GnDriveWindow>,
     id: &str,
-    name: &str,
     running: bool,
 ) -> gpui_kit::component::menu::PopupMenu {
     let item = |label: String,
@@ -637,13 +637,9 @@ fn flow_menu(
             })
     };
     let first = if running {
-        item(format!("Stop \"{name}\""), "stop", |this, cx| {
-            this.stop_flow(cx)
-        })
+        item("Stop".into(), "stop", |this, cx| this.stop_flow(cx))
     } else {
-        item(format!("Run \"{name}\""), "play", |this, cx| {
-            this.run_flow(cx)
-        })
+        item("Run".into(), "play", |this, cx| this.run_flow(cx))
     };
     menu.item(first)
         .item(item("Delete…".into(), "trash", |this, cx| {
@@ -678,49 +674,11 @@ pub(crate) fn workspace_body(
         crate::prefs::set_inspector_width(this.inspector_width);
     }
     if ns_ui::is_compact() && this.mobile_inspector {
-        let unsaved = draft_unsaved(this, cx);
         return div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.panel)
-            .child(
-                div()
-                    .h(px(40.))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(tip_icon(
-                        "inspector-back",
-                        "back",
-                        "Back to the canvas",
-                        None,
-                        IconTone::Quiet,
-                        cx.listener(|this, _, _, cx| {
-                            this.mobile_inspector = false;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .min_w(px(0.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Inspector"),
-                            )
-                            .when(unsaved, |title| {
-                                title.child(unsaved_mark("inspector-unsaved"))
-                            }),
-                    ),
-            )
             .child(inspector(this, cx))
             .into_any_element();
     }
@@ -929,6 +887,7 @@ fn toolbar(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         .min_w(px(0.))
         .items_center()
         .gap_2()
+        .children(crate::compact_back(cx))
         .child(
             div()
                 .flex()
@@ -976,6 +935,7 @@ fn toolbar(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
 
 fn status_tone(status: &str) -> Tone {
     match flow_status_tone(status) {
+        StatusTone::Neutral => Tone::Neutral,
         StatusTone::Ok => Tone::Ok,
         StatusTone::Warn => Tone::Warn,
         StatusTone::Err => Tone::Err,
@@ -1697,7 +1657,7 @@ fn edge_card(
         .overflow_hidden()
         .w_full()
         .line_height(gpui::relative(1.15))
-        .rounded_md()
+        .rounded(theme.radius_lg)
         .bg(if selected {
             theme.selected_solid
         } else {
@@ -1747,11 +1707,10 @@ fn edge_card(
                 {
                     let detail = if running {
                         format!(
-                            "{} · {} · {}/{} files",
-                            human_bytes(progress.transferred),
-                            progress_speed(progress),
+                            "{}/{} · {}",
                             progress.files_transferred,
-                            progress.total_files
+                            progress.total_files,
+                            progress_speed(progress)
                         )
                     } else {
                         status_label(&progress.state).to_string()
@@ -1778,8 +1737,8 @@ fn edge_card(
 fn chip_progress_bar(id: &str, progress: &SyncProgress) -> AnyElement {
     div()
         .absolute()
-        .left_0()
-        .right_0()
+        .left(theme().radius_lg)
+        .right(theme().radius_lg)
         .bottom_0()
         .child(
             Progress::new(SharedString::from(format!("chip-progress-{id}")))
@@ -1959,10 +1918,35 @@ fn inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEl
         .border_color(theme.border)
         .child(
             div()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.muted)
-                .child("Inspector"),
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w(px(0.))
+                // On a narrow window the inspector covers the canvas, so this
+                // one header also carries the way back.
+                .when(ns_ui::is_compact(), |title| {
+                    title.child(tip_icon(
+                        "inspector-back",
+                        "back",
+                        "Back to the canvas",
+                        None,
+                        IconTone::Quiet,
+                        cx.listener(|this, _, _, cx| {
+                            this.mobile_inspector = false;
+                            cx.notify();
+                        }),
+                    ))
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.muted)
+                        .child("Inspector"),
+                )
+                .when(ns_ui::is_compact() && unsaved, |title| {
+                    title.child(unsaved_mark("inspector-unsaved"))
+                }),
         )
         .child(div().text_xs().text_color(theme.muted).child(header_note));
     let body = match resolved {
@@ -2394,7 +2378,7 @@ fn flow_danger(_this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> An
             "Delete flow",
             "Delete this flow. You will be asked to confirm, and the question names the flow",
             None,
-            Look::OutlineDanger,
+            Look::QuietDanger,
             cx.listener(|this, _, _, cx| this.delete_selected_flow(cx)),
         ))
         .into_any_element()

@@ -32,6 +32,8 @@ pub(crate) enum Look {
     Danger,
     /// Bordered, with danger-colored text. The press still asks before it deletes.
     OutlineDanger,
+    /// Only danger-colored words, for a removal that sits in a card or a panel.
+    QuietDanger,
 }
 
 /// The Kit (Lucide) icon for a glyph name.
@@ -109,6 +111,10 @@ fn styled(button: Button, look: Look) -> Button {
         Look::Outline => button.outline(),
         Look::Danger => button.danger(),
         Look::OutlineDanger => button.danger().outline(),
+        Look::QuietDanger => match crate::palette::quiet_danger() {
+            Some(variant) => button.custom(variant),
+            None => button.ghost(),
+        },
     }
 }
 
