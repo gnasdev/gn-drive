@@ -1455,6 +1455,11 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("latest {1}", "mới nhất {1}"),
     ("one path per line", "mỗi dòng một path"),
     ("per second", "mỗi giây"),
+    ("levels", "cấp"),
+    ("files", "file"),
+    ("transfers", "file cùng lúc"),
+    ("streams", "luồng"),
+    ("tries", "lần"),
     (
         "Re-sync was not run: an interrupted run may have left incomplete files in the \"From\" folder, and they could not be repaired. Check the connection, then try again.",
         "Chưa đồng bộ lại: lần chạy bị gián đoạn có thể đã để lại file dang dở trong thư mục \"Từ\", và không sửa được. Kiểm tra mạng rồi thử lại.",
