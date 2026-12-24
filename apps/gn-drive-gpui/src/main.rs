@@ -4344,7 +4344,13 @@ impl GnDriveWindow {
         let stderr = self.engine.stderr_tail();
         let explained = format::explain(&code, &message);
         let mut sentence = explained.text;
-        if let Some(holder) = &holder {
+        let service_holds = code == "instance_busy" && holder.as_deref() == Some("service");
+        if service_holds {
+            sentence = "The background service is running, so the window cannot open beside it. \
+                        Stop it while this window is open? It starts again when you quit. \
+                        A run in progress is cancelled."
+                .into();
+        } else if let Some(holder) = &holder {
             sentence.push_str(&format!(" Held by process {holder}."));
         }
         let mut raw = message.clone();
@@ -4358,6 +4364,9 @@ impl GnDriveWindow {
         }
         let _ = window;
         let hint = match code.as_str() {
+            "instance_busy" if service_holds => {
+                "If the window is closed by force, the service starts again at your next login."
+            }
             "instance_busy" => {
                 "Close the other GN Drive window or stop the service, then try again."
             }
@@ -4417,6 +4426,23 @@ impl GnDriveWindow {
                             }),
                         ),
                     ))
+                    .children(service_holds.then(|| {
+                        div().flex().child(tip_button(
+                            "engine-stop-service",
+                            "stop",
+                            "Stop service and open",
+                            "Stop the background service until this window quits",
+                            None,
+                            Look::Primary,
+                            cx.listener(|this, _, _, cx| {
+                                this.engine.stop_service();
+                                this.started = false;
+                                this.load_error = None;
+                                this.status = "Stopping the service".into();
+                                cx.notify();
+                            }),
+                        ))
+                    }))
                     .children((!stderr.is_empty()).then(|| Self::log_block(&stderr.join("\n"))))
                     .child(crate::text::wrap_muted(hint)),
             )

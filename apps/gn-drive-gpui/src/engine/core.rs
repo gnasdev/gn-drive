@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use gn_drive_core::container::{AppContainer, AppError, ContainerOptions};
 use gn_drive_core::instance_lock::{InstanceError, InstanceLocker};
 use gn_drive_core::keychain::{KeychainStore, SecureStore};
+use gn_drive_core::launchd::{LaunchdService, ServiceSpec};
 use gn_drive_core::logger::LogMode;
 use gn_drive_core::paths::Paths;
 use gn_drive_core::rpc::stdio::RpcService;
@@ -41,7 +42,12 @@ pub(crate) struct CoreConfig {
     pub(crate) key_store: Arc<dyn SecureStore>,
     /// Refuse to start while the legacy SwiftUI app runs (rpc.md §2.1 step 3).
     pub(crate) check_legacy_app: bool,
+    /// The background service this window may pause. Tests inject a fake.
+    pub(crate) launchd: LaunchdService,
 }
+
+/// How long a stopped service gets to let go of the engine.
+const SERVICE_STOP_WAIT: Duration = Duration::from_secs(20);
 
 fn env_path(name: &str) -> String {
     std::env::var(name)
@@ -62,6 +68,7 @@ impl CoreConfig {
             rclone: env_path("GN_DRIVE_RCLONE"),
             key_store: Arc::new(KeychainStore::new("gn-drive")),
             check_legacy_app: true,
+            launchd: LaunchdService::new(),
         }
     }
 }
@@ -97,6 +104,8 @@ struct Shared {
     /// generation tears down what it built instead of publishing it.
     generation: AtomicUsize,
     stopped: AtomicBool,
+    /// This window stopped the service and owes it a start.
+    resume_service: AtomicBool,
 }
 
 impl Shared {
@@ -146,6 +155,7 @@ impl CoreBackend {
                 in_flight: AtomicUsize::new(0),
                 generation: AtomicUsize::new(0),
                 stopped: AtomicBool::new(false),
+                resume_service: AtomicBool::new(false),
             }),
             config: Arc::new(config),
         };
@@ -214,6 +224,36 @@ impl Backend for CoreBackend {
         self.spawn_start();
     }
 
+    fn stop_service(&self) {
+        {
+            let mut phase = self.shared.phase.lock().unwrap();
+            if !matches!(&*phase, Phase::Failed(_)) {
+                return;
+            }
+            *phase = Phase::Starting(Vec::new());
+        }
+        self.shared.set_status(LinkStatus::Starting);
+        let shared = self.shared.clone();
+        let config = self.config.clone();
+        let generation = self.shared.generation.load(Ordering::SeqCst);
+        thread::Builder::new()
+            .name("gn-drive.core.stop-service".into())
+            .spawn(move || {
+                if let Err(error) = config.launchd.stop(&ServiceSpec::default()) {
+                    shared.fail(
+                        "instance_busy",
+                        format!("The background service did not stop: {error}"),
+                        Some("service".into()),
+                    );
+                    return;
+                }
+                shared.resume_service.store(true, Ordering::SeqCst);
+                wait_for_lock(&config, SERVICE_STOP_WAIT);
+                start(shared, config, generation);
+            })
+            .expect("spawn service stop thread");
+    }
+
     fn shutdown(&self) {
         if self.shared.stopped.swap(true, Ordering::SeqCst) {
             return;
@@ -224,12 +264,42 @@ impl Backend for CoreBackend {
         if let Phase::Running(running) = previous {
             teardown(&self.shared, running);
         }
+        resume_service(&self.shared, &self.config);
     }
 }
 
 /// rpc.md §2.3 minus the stdio parts: let in-flight requests finish, stop the
 /// sync engine and cron, close the container (re-encrypts config, keeps the
 /// Keychain key) and release the instance lock.
+fn config_dir(config: &CoreConfig) -> String {
+    if config.config_dir.is_empty() {
+        Paths::detect().config_dir
+    } else {
+        config.config_dir.clone()
+    }
+}
+
+/// The service exits some moments after `launchctl` returns.
+fn wait_for_lock(config: &CoreConfig, limit: Duration) {
+    let dir = config_dir(config);
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        match InstanceLocker::acquire(&dir) {
+            Ok(locker) => return locker.release(),
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Start the service again if this window stopped it. Call after the lock is free.
+fn resume_service(shared: &Shared, config: &CoreConfig) {
+    if shared.resume_service.swap(false, Ordering::SeqCst)
+        && let Err(error) = config.launchd.start(&ServiceSpec::default())
+    {
+        eprintln!("gn-drive: the background service did not start again: {error}");
+    }
+}
+
 fn teardown(shared: &Shared, running: Running) {
     let Running {
         dispatcher,
@@ -471,6 +541,7 @@ mod tests {
 
     use super::*;
     use gn_drive_core::keychain::MemorySecureStore;
+    use gn_drive_core::launchd::LaunchctlRunner;
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -482,6 +553,58 @@ mod tests {
         dir
     }
 
+    struct NoLaunchctl;
+
+    impl LaunchctlRunner for NoLaunchctl {
+        fn run(&self, _: &[String]) -> Result<String, String> {
+            Err("launchctl is not available in tests".into())
+        }
+    }
+
+    /// Stands in for a running service: it holds the lock until `bootout`.
+    #[derive(Default)]
+    struct FakeService {
+        lock: Mutex<Option<InstanceLocker>>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl LaunchctlRunner for FakeService {
+        fn run(&self, args: &[String]) -> Result<String, String> {
+            self.calls.lock().unwrap().push(args[0].clone());
+            if args[0] == "bootout"
+                && let Some(lock) = self.lock.lock().unwrap().take()
+            {
+                lock.release();
+            }
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn the_window_pauses_the_service_and_starts_it_again_on_quit() {
+        let dir = temp_dir("service");
+        let agents = dir.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("com.gndrive.app.plist"), "x").unwrap();
+        let fake = Arc::new(FakeService::default());
+        *fake.lock.lock().unwrap() = Some(InstanceLocker::acquire(dir.to_str().unwrap()).unwrap());
+        let mut config = config(&dir);
+        config.launchd = LaunchdService::with_parts(dir.to_str().unwrap(), 501, fake.clone());
+
+        let backend = CoreBackend::with_config(config);
+        assert!(matches!(wait_for_link(&backend), LinkStatus::Fatal { .. }));
+        backend.stop_service();
+        // Without rclone the start stops at the next step, past the lock.
+        let link = wait_for_link(&backend);
+        assert!(
+            !matches!(&link, LinkStatus::Fatal { code, .. } if code == "instance_busy"),
+            "{link:?}"
+        );
+        backend.shutdown();
+        assert_eq!(*fake.calls.lock().unwrap(), ["bootout", "kickstart"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn config(dir: &std::path::Path) -> CoreConfig {
         CoreConfig {
             config_dir: dir.to_string_lossy().into_owned(),
@@ -489,6 +612,7 @@ mod tests {
             rclone: dir.join("no-such-rclone").to_string_lossy().into_owned(),
             key_store: Arc::new(MemorySecureStore::new()),
             check_legacy_app: false,
+            launchd: LaunchdService::with_parts("/nonexistent", 501, Arc::new(NoLaunchctl)),
         }
     }
 

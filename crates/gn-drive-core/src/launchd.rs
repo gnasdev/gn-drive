@@ -211,12 +211,17 @@ impl LaunchdService {
         if !self.is_installed(spec) {
             return Err(ServiceError::NotInstalled);
         }
-        self.run(&[
-            "kickstart".into(),
-            "-k".into(),
+        let kickstart = [
+            "kickstart".to_string(),
+            "-k".to_string(),
             format!("{}/{}", self.domain(spec), Self::LABEL),
-        ])
-        .map(|_| ())
+        ];
+        if self.run(&kickstart).is_ok() {
+            return Ok(());
+        }
+        // `stop` unloads the job, so it has to be loaded again (RunAtLoad).
+        self.run(&["bootstrap".into(), self.domain(spec), self.plist_path(spec)])
+            .map(|_| ())
     }
 
     pub fn stop(&self, spec: &ServiceSpec) -> Result<(), ServiceError> {
@@ -605,5 +610,18 @@ mod tests {
         assert_eq!(delete_last_component("/a/b/c"), "/a/b");
         assert_eq!(delete_last_component("/a"), "/");
         assert_eq!(delete_last_component("a"), "");
+    }
+
+    #[test]
+    fn start_after_stop_loads_the_job_again() {
+        let (_home, fake, svc, spec) = setup();
+        let plist = svc.plist_path(&spec);
+        std::fs::create_dir_all(Path::new(&plist).parent().unwrap()).unwrap();
+        std::fs::write(&plist, "x").unwrap();
+        fake.responses
+            .lock()
+            .push(("kickstart".into(), Err("Could not find service".into())));
+        svc.start(&spec).unwrap();
+        assert!(calls(&fake).last().unwrap().contains("bootstrap"));
     }
 }

@@ -671,6 +671,9 @@ pub(crate) trait Backend: Send + Sync {
     }
     /// Retry after a fatal startup condition (instance busy, engine missing).
     fn retry(&self) {}
+    /// Stop the background service that holds the engine, then start here. The
+    /// service is started again on shutdown.
+    fn stop_service(&self) {}
     fn shutdown(&self);
     fn is_mock(&self) -> bool {
         false
@@ -766,6 +769,10 @@ impl Engine {
     /// Retry after a fatal startup condition (instance busy, engine missing).
     pub fn retry(&self) {
         self.backend.retry();
+    }
+
+    pub fn stop_service(&self) {
+        self.backend.stop_service();
     }
 
     pub fn shutdown(&self) {
