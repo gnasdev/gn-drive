@@ -326,6 +326,19 @@ pub(crate) fn screen(
         );
     }
 
+    if this.auth().plaintext_left {
+        card = card.child(
+            prose(
+                "Your settings are not encrypted: the last lock did not finish. \
+                 Unlock, then lock again.",
+            )
+            .w_full()
+            .min_w_0()
+            .text_xs()
+            .text_color(theme.warn),
+        );
+    }
+
     if let Some(error) = show_auth_error(this.auth_error.as_deref(), &state) {
         let mut line = div().w_full().min_w_0().flex().flex_col().gap_1().child(
             prose(error)

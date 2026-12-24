@@ -330,11 +330,11 @@ fn a_running_sync_is_not_marked_as_cut_off_by_a_password_change() {
         json!({"oldPassword": "testpass", "newPassword": "newpass"}),
     );
     assert_eq!(state().unwrap(), "running");
-    f.ok("auth.lock", json!({}));
-    f.ok("auth.unlock", json!({"password": "newpass"}));
+    assert_eq!(f.code("auth.lock", json!({})), "sync_running");
     assert_eq!(state().unwrap(), "running");
     gate.store(true, std::sync::atomic::Ordering::SeqCst);
     poll(4000, || state().filter(|s| s == "completed")).expect("completed row");
+    poll(4000, || f.d.handle("auth.lock", json!({})).ok()).expect("lock afterwards");
 }
 
 #[test]
@@ -884,4 +884,73 @@ fn dispatcher_new_with_explicit_parts() {
     let d = Dispatcher::new(f.container.clone(), buf, "", bridge);
     assert_eq!(d.handle("ping", json!({})).unwrap()["pong"], true);
     d.shutdown();
+}
+
+// MARK: - Lock while a run is going
+
+#[test]
+fn lock_is_refused_while_a_sync_runs() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    f.ok("flows.create", json!({"id": "F1"}));
+    f.ok(
+        "operations.create",
+        json!({"flowID": "F1", "operation": {"id": "O1", "sourceRemote": "",
+               "sourcePath": f.dir, "targetRemote": "", "targetPath": f.dir, "action": "push"}}),
+    );
+    f.runner
+        .on(&["sync"], Response::new().hang_until_cancelled());
+    f.ok("flows.execute", json!({"id": "F1"}));
+    poll(5000, || {
+        (!f.runner.calls_for("sync").is_empty()).then_some(())
+    })
+    .expect("run started");
+
+    let error = f.err("auth.lock", json!({}));
+    assert_eq!(error.code, "sync_running", "{}", error.message);
+    assert!(error.message.contains("Stop it"), "{}", error.message);
+    assert_eq!(f.ok("auth.status", json!({}))["unlocked"], true);
+
+    f.ok("flows.stop", json!({"id": "F1"}));
+    let locked = poll(5000, || f.d.handle("auth.lock", json!({})).ok()).expect("lock after stop");
+    assert_eq!(locked["unlocked"], false);
+    // The stopped run was saved before the database closed.
+    f.ok("auth.unlock", json!({"password": "testpass"}));
+    let history = f.ok("history.list", json!({}));
+    assert_eq!(history["entries"][0]["state"], "cancelled");
+}
+
+#[test]
+fn a_failed_unlock_is_locked_again() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    f.ok("auth.lock", json!({}));
+    f.d.shutdown();
+    f.container.close();
+
+    // The same folder, opened by a build whose rclone cannot be found.
+    let container = AppContainer::new(ContainerOptions {
+        config_dir: f.dir.clone(),
+        portal_mode: true,
+        rclone_binary: format!("{}/no-rclone", f.dir),
+        logger: Some(Logger::quiet()),
+        ..Default::default()
+    })
+    .expect("container");
+    let d = Dispatcher::start(
+        container.clone(),
+        "",
+        Options {
+            exit_on_shutdown: false,
+            ..Default::default()
+        },
+    );
+    d.handle("auth.unlock", json!({"password": "testpass"}))
+        .expect_err("unlock");
+    let status = d.handle("auth.status", json!({})).unwrap();
+    assert_eq!(status["unlocked"], false);
+    assert_eq!(status["plaintextLeft"], false);
+    assert!(!std::path::Path::new(&f.dir).join("gn-drive.db").exists());
+    d.shutdown();
+    container.close();
 }

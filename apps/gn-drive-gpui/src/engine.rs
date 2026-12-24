@@ -62,6 +62,9 @@ pub struct AuthStatus {
     pub enabled: bool,
     #[serde(default)]
     pub lockout: Lockout,
+    /// Locked, but settings are on disk unencrypted.
+    #[serde(default)]
+    pub plaintext_left: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -874,5 +877,21 @@ mod tests {
                 holder: Some("service".into()),
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod auth_status_tests {
+    use super::AuthStatus;
+
+    /// The unlock screen warns from this field, so its wire name matters.
+    #[test]
+    fn plaintext_left_is_read_from_the_engine() {
+        let status: AuthStatus = serde_json::from_value(serde_json::json!({
+            "setup": true, "unlocked": false, "lockedAt": null, "enabled": true,
+            "plaintextLeft": true,
+        }))
+        .unwrap();
+        assert!(status.plaintext_left);
     }
 }

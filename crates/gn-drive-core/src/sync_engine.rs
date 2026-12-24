@@ -276,6 +276,19 @@ impl SyncEngine {
         *self.inner.rclone.lock() = None;
     }
 
+    /// Detach unless a sync is running. No run can start in between.
+    pub fn detach_if_idle(&self) -> bool {
+        let _admit = self.inner.admit.lock();
+        {
+            let g = self.inner.active.lock();
+            if !g.tasks.is_empty() || !g.busy.is_empty() {
+                return false;
+            }
+        }
+        self.detach();
+        true
+    }
+
     pub fn start(&self) {
         let _life = self.inner.life.lock();
         if self
@@ -477,7 +490,8 @@ impl Inner {
         }
 
         let _admit = self.admit.lock();
-        if !self.is_running() {
+        // Without rclone (locked) a run would do nothing and report success.
+        if !self.is_running() || self.rclone.lock().is_none() {
             self.active.lock().busy.remove(busy_key);
             return Err(SyncEngineError::NotRunning);
         }
