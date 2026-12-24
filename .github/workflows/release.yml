@@ -64,7 +64,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           body_path: docs/releases/${{ env.VERSION }}.md
-          generate_release_notes: true
+          # Off: main also holds Rust changes that this Swift build does not contain.
+          generate_release_notes: false
           files: |
             GNDrive-${{ env.VERSION }}-macos.zip
             GNDrive-${{ env.VERSION }}-macos.zip.sha256
