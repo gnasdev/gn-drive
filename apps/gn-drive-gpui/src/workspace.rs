@@ -8,9 +8,12 @@
 //! A running flow's inspector is read-only.
 
 /// Help for the canvas, shown from the "?" control beside zoom.
+// i18n:table
 const CANVAS_HELP: &str =
     "Drag a node to move it · drag the ring to connect · scroll to pan · ⌘-scroll to zoom";
+// i18n:end
 
+use crate::i18n::{t, tf};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -69,13 +72,13 @@ fn prose(text: impl Into<SharedString>) -> gpui::Div {
 
 fn file_status(status: &str, progress: f64) -> String {
     match status {
-        "failed" => "Failed".into(),
+        "failed" => t("Failed").into(),
         "transferring" | "checking" => percent_text(progress),
-        "pending" => "Waiting".into(),
-        "completed" | "checked" => "Done".into(),
-        "cancelled" | "canceled" => "Stopped".into(),
-        "running" => "Running".into(),
-        "" | "idle" => "Idle".into(),
+        "pending" => t("Waiting").into(),
+        "completed" | "checked" => t("Done").into(),
+        "cancelled" | "canceled" => t("Stopped").into(),
+        "running" => t("Running").into(),
+        "" | "idle" => t("Idle").into(),
         other => {
             let mut chars = other.chars();
             match chars.next() {
@@ -85,7 +88,7 @@ fn file_status(status: &str, progress: f64) -> String {
                     out.push_str(chars.as_str());
                     out
                 }
-                None => "Idle".into(),
+                None => t("Idle").into(),
             }
         }
     }
@@ -96,7 +99,10 @@ fn friendly_error(raw: &str) -> (String, String) {
     let full = if raw.is_empty() || explained.text == raw {
         explained.text.clone()
     } else {
-        format!("{}\nDetails: {raw}", explained.text)
+        tf(
+            "{1}\nDetails: {raw}",
+            &[("1", &explained.text), ("raw", &raw)],
+        )
     };
     (explained.text, full)
 }
@@ -111,13 +117,13 @@ fn folder_button(
         tip_button_off(
             id,
             "folder",
-            "Browse…",
-            "Stop the flow before choosing a different folder.",
+            t("Browse…"),
+            t("Stop the flow before choosing a different folder."),
             None,
             Look::Quiet,
         )
     } else {
-        tip_button(id, "folder", "Browse…", tip, None, Look::Quiet, on_click)
+        tip_button(id, "folder", t("Browse…"), tip, None, Look::Quiet, on_click)
     }
 }
 
@@ -175,6 +181,7 @@ struct SidebarNav {
     closed_tip: &'static str,
 }
 
+// i18n:table
 const SIDEBAR_NAV: &[SidebarNav] = &[
     SidebarNav {
         id: "nav-remotes",
@@ -193,6 +200,7 @@ const SIDEBAR_NAV: &[SidebarNav] = &[
         closed_tip: "Open settings",
     },
 ];
+// i18n:end
 
 /// Left and right arrows nudge a divider by 16 points. The sign matches a
 /// mouse drag: positive is to the right.
@@ -247,17 +255,17 @@ pub(crate) fn flow_rail(
             tip_button(
                 "rail-empty-new",
                 "plus",
-                "New flow",
-                "Create a flow. A flow is a set of folders that sync together",
+                t("New flow"),
+                t("Create a flow. A flow is a set of folders that sync together"),
                 Some("⌘N"),
                 Look::Primary,
                 cx.listener(|this, _, _, cx| this.new_flow(cx)),
             ),
         ));
     } else if shown.is_empty() {
-        list = list.child(div().p_3().child(prose(
+        list = list.child(div().p_3().child(prose(t(
             "No flows match that search. Try another name, or press Escape to close search.",
-        )));
+        ))));
     } else {
         for flow in shown {
             let id = flow.id.clone();
@@ -268,16 +276,19 @@ pub(crate) fn flow_rail(
             let ops = flow.operations.len();
             let cron = cron_label(&flow.schedule_cron);
             let subtitle = if running {
-                format!("{ops} · {}", status_label(&status))
+                tf(
+                    "{ops} · {1}",
+                    &[("ops", &ops), ("1", &status_label(&status))],
+                )
             } else if flow.schedule_enabled && !flow.schedule_cron.trim().is_empty() {
-                format!("{ops} · {cron}")
+                tf("{ops} · {cron}", &[("ops", &ops), ("cron", &cron)])
             } else {
-                format!("{ops} · Manual")
+                tf("{ops} · Manual", &[("ops", &ops)])
             };
             let dot = status_color(&status);
-            let tip = format!(
+            let tip = tf(
                 "Open {title}. {subtitle}. Right-click for Run, Stop, and Delete.",
-                title = flow.title()
+                &[("title", &flow.title()), ("subtitle", &subtitle)],
             );
             let content = div()
                 .w_full()
@@ -385,7 +396,7 @@ pub(crate) fn flow_rail(
                 .child(tip_icon(
                     "rail-find",
                     "search",
-                    "Find a flow by name",
+                    t("Find a flow by name"),
                     Some("⌘F"),
                     IconTone::Quiet,
                     cx.listener(|this, _, _, cx| {
@@ -404,7 +415,7 @@ pub(crate) fn flow_rail(
                 .child(tip_icon(
                     "rail-new-flow",
                     "plus",
-                    "New flow",
+                    t("New flow"),
                     Some("⌘N"),
                     IconTone::Quiet,
                     cx.listener(|this, _, _, cx| this.new_flow(cx)),
@@ -432,11 +443,11 @@ pub(crate) fn flow_rail(
             PageNav {
                 id: accounts.id,
                 glyph: accounts.glyph,
-                label: accounts.label,
+                label: t(accounts.label),
                 tip: if accounts_open {
-                    accounts.open_tip
+                    t(accounts.open_tip)
                 } else {
-                    accounts.closed_tip
+                    t(accounts.closed_tip)
                 },
                 shortcut: accounts.shortcut,
                 badge: Some(account_count.to_string()),
@@ -448,11 +459,11 @@ pub(crate) fn flow_rail(
             PageNav {
                 id: settings.id,
                 glyph: settings.glyph,
-                label: settings.label,
+                label: t(settings.label),
                 tip: if settings_open {
-                    settings.open_tip
+                    t(settings.open_tip)
                 } else {
-                    settings.closed_tip
+                    t(settings.closed_tip)
                 },
                 shortcut: settings.shortcut,
                 badge: None,
@@ -609,7 +620,7 @@ fn runtime_log(this: &GnDriveWindow, flow_id: &str) -> AnyElement {
         .flex()
         .flex_col()
         .gap_1()
-        .child(quiet_heading("Recent activity"))
+        .child(quiet_heading(t("Recent activity")))
         .child(list)
         .into_any_element()
 }
@@ -637,12 +648,12 @@ fn flow_menu(
             })
     };
     let first = if running {
-        item("Stop".into(), "stop", |this, cx| this.stop_flow(cx))
+        item(t("Stop").into(), "stop", |this, cx| this.stop_flow(cx))
     } else {
-        item("Run".into(), "play", |this, cx| this.run_flow(cx))
+        item(t("Run").into(), "play", |this, cx| this.run_flow(cx))
     };
     menu.item(first)
-        .item(item("Delete…".into(), "trash", |this, cx| {
+        .item(item(t("Delete…").into(), "trash", |this, cx| {
             this.delete_selected_flow(cx)
         }))
 }
@@ -720,8 +731,8 @@ fn empty_workspace(_this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -
         .child(tip_button(
             "empty-new-flow",
             "plus",
-            "New flow",
-            "Create your first flow",
+            t("New flow"),
+            t("Create your first flow"),
             Some("⌘N"),
             Look::Primary,
             cx.listener(|this, _, _, cx| this.new_flow(cx)),
@@ -729,8 +740,8 @@ fn empty_workspace(_this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -
         .child(tip_button(
             "empty-remotes",
             "globe",
-            "Cloud accounts",
-            "Add or check a cloud account",
+            t("Cloud accounts"),
+            t("Add or check a cloud account"),
             Some("⌘⇧R"),
             Look::Quiet,
             cx.listener(|this, _, _, cx| this.set_panel(crate::Panel::Remotes, cx)),
@@ -738,8 +749,8 @@ fn empty_workspace(_this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -
         .child(tip_button(
             "empty-settings",
             "settings",
-            "Settings",
-            "Password, service, and logs",
+            t("Settings"),
+            t("Password, service, and logs"),
             Some("⌘,"),
             Look::Quiet,
             cx.listener(|this, _, _, cx| this.set_panel(crate::Panel::Settings, cx)),
@@ -756,9 +767,9 @@ fn empty_workspace(_this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -
                 .header(
                     EmptyHeader::new()
                         .media(EmptyMedia::new().child(icon_tinted("sync", theme.link)))
-                        .title(EmptyTitle::new().child("Build your first flow"))
+                        .title(EmptyTitle::new().child(t("Build your first flow")))
                         .description(EmptyDescription::new().child(
-                            "A flow routes folders between this Mac and your remotes. Create one, add a node for each side, then drag a connection between them.",
+                            t("A flow routes folders between this Mac and your remotes. Create one, add a node for each side, then drag a connection between them."),
                         )),
                 )
                 .content(EmptyContent::new().child(actions)),
@@ -779,7 +790,7 @@ fn unsaved_mark(id: impl Into<gpui::ElementId>) -> AnyElement {
             .flex_shrink_0()
             .rounded_full()
             .bg(theme.warn),
-        inspector::UNSAVED_DOT_TIP,
+        t(inspector::UNSAVED_DOT_TIP),
         None,
     )
 }
@@ -794,7 +805,7 @@ fn toolbar(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         .draft
         .as_ref()
         .map(|draft| draft.title())
-        .unwrap_or_else(|| "Untitled flow".into());
+        .unwrap_or_else(|| t("Untitled flow").into());
     let status = this
         .selected_flow
         .as_deref()
@@ -808,17 +819,17 @@ fn toolbar(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
             if draft.schedule_enabled && !draft.schedule_cron.trim().is_empty() {
                 cron_label(&draft.schedule_cron)
             } else {
-                "Manual".into()
+                t("Manual").into()
             }
         })
-        .unwrap_or_else(|| "Manual".into());
+        .unwrap_or_else(|| t("Manual").into());
     let summary = flow_summary(ops, &when);
 
     let add = if narrow {
         tip_icon(
             "tb-add-node",
             "plus",
-            "Add a folder on this Mac or in a cloud account",
+            t("Add a folder on this Mac or in a cloud account"),
             None,
             IconTone::Quiet,
             cx.listener(|this, _, _, cx| this.add_node(cx)),
@@ -827,8 +838,8 @@ fn toolbar(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         tip_button(
             "tb-add-node",
             "plus",
-            "Add folder",
-            "Add a folder on this Mac or in a cloud account",
+            t("Add folder"),
+            t("Add a folder on this Mac or in a cloud account"),
             None,
             Look::Quiet,
             cx.listener(|this, _, _, cx| this.add_node(cx)),
@@ -840,7 +851,7 @@ fn toolbar(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
             tip_icon(
                 "tb-stop",
                 "stop",
-                "Stop this flow",
+                t("Stop this flow"),
                 Some("⌘."),
                 IconTone::Quiet,
                 cx.listener(|this, _, _, cx| this.stop_flow(cx)),
@@ -849,8 +860,8 @@ fn toolbar(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
             tip_button(
                 "tb-stop",
                 "stop",
-                "Stop",
-                "Stop this flow",
+                t("Stop"),
+                t("Stop this flow"),
                 Some("⌘."),
                 Look::Outline,
                 cx.listener(|this, _, _, cx| this.stop_flow(cx)),
@@ -860,7 +871,7 @@ fn toolbar(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         tip_icon(
             "tb-run",
             "play",
-            "Run this flow now",
+            t("Run this flow now"),
             Some("⌘R"),
             IconTone::Quiet,
             cx.listener(|this, _, _, cx| this.run_flow(cx)),
@@ -869,8 +880,8 @@ fn toolbar(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         tip_button(
             "tb-run",
             "play",
-            "Run",
-            "Run this flow now",
+            t("Run"),
+            t("Run this flow now"),
             Some("⌘R"),
             Look::Primary,
             cx.listener(|this, _, _, cx| this.run_flow(cx)),
@@ -1175,12 +1186,12 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                 .iter()
                 .find(|node| node.id == edge.source)
                 .map(|node| node_heading(this, node))
-                .unwrap_or_else(|| "Source".into());
+                .unwrap_or_else(|| t("Source").into());
             let target_name = nodes
                 .iter()
                 .find(|node| node.id == edge.target)
                 .map(|node| node_heading(this, node))
-                .unwrap_or_else(|| "Target".into());
+                .unwrap_or_else(|| t("Target").into());
             popovers.push(
                 div()
                     .absolute()
@@ -1303,7 +1314,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                     .cursor_pointer()
                     .tooltip(|window, cx| {
                         Tooltip::new(
-                            "Drag onto another folder to connect, or click here and then click the other folder",
+                            t("Drag onto another folder to connect, or click here and then click the other folder"),
                         )
                         .build(window, cx)
                     })
@@ -1351,7 +1362,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                             div()
                                 .text_sm()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Add a folder to start"),
+                                .child(t("Add a folder to start")),
                         )
                         .child(
                             div()
@@ -1365,8 +1376,8 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                                 .child(tip_button(
                                     "canvas-add-node",
                                     "plus",
-                                    "Add folder",
-                                    "Add a folder on this Mac or in a cloud account",
+                                    t("Add folder"),
+                                    t("Add a folder on this Mac or in a cloud account"),
                                     None,
                                     Look::Primary,
                                     cx.listener(|this, _, _, cx| this.add_node(cx)),
@@ -1374,8 +1385,8 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                                 .child(tip_button(
                                     "canvas-hint-dismiss",
                                     "eye-off",
-                                    "Dismiss",
-                                    "Hide this hint",
+                                    t("Dismiss"),
+                                    t("Hide this hint"),
                                     None,
                                     Look::Quiet,
                                     cx.listener(|this, _, _, cx| {
@@ -1407,7 +1418,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         .child(tip_icon(
             "canvas-zoom-out",
             "minus",
-            "Zoom out",
+            t("Zoom out"),
             Some("⌘−"),
             IconTone::Quiet,
             cx.listener(|this, _, _, cx| {
@@ -1426,7 +1437,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         .child(tip_icon(
             "canvas-zoom-in",
             "plus",
-            "Zoom in",
+            t("Zoom in"),
             Some("⌘="),
             IconTone::Quiet,
             cx.listener(|this, _, _, cx| {
@@ -1437,7 +1448,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         .child(tip_icon(
             "canvas-fit",
             "scope",
-            "Fit the graph in the window",
+            t("Fit the graph in the window"),
             Some("⌘0"),
             IconTone::Quiet,
             cx.listener(|this, _, _, cx| this.fit_canvas(cx)),
@@ -1459,7 +1470,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                 .bg(theme.warn_bg)
                 .text_xs()
                 .text_color(theme.warn)
-                .child("Choose the target node")
+                .child(t("Choose the target node"))
                 .into_any_element(),
         ));
     }
@@ -1761,9 +1772,15 @@ fn file_card(
 ) -> AnyElement {
     let theme = theme();
     let route = if matches!(edge.action.as_str(), "bi" | "bi-resync") {
-        format!("Keep {source} and {target} the same")
+        tf(
+            "Keep {source} and {target} the same",
+            &[("source", &source), ("target", &target)],
+        )
     } else {
-        format!("{source} → {target}")
+        tf(
+            "{source} → {target}",
+            &[("source", &source), ("target", &target)],
+        )
     };
     let mut card = div()
         .p_2()
@@ -1792,7 +1809,7 @@ fn file_card(
                 .child(tip_icon(
                     format!("file-card-close-{}", edge.id),
                     "eye-off",
-                    "Hide this file list. Click the connection again to open it",
+                    t("Hide this file list. Click the connection again to open it"),
                     None,
                     IconTone::Quiet,
                     cx.listener(|this, _, _, cx| {
@@ -1804,11 +1821,13 @@ fn file_card(
         .child(prose(action_help(&edge.action)));
     if let Some(sync) = progress {
         let speed = progress_speed(sync);
-        let mut stats = format!(
-            "{}/{} files · {}",
-            sync.files_transferred,
-            sync.total_files,
-            human_bytes(sync.transferred)
+        let mut stats = tf(
+            "{1}/{2} files · {3}",
+            &[
+                ("1", &sync.files_transferred),
+                ("2", &sync.total_files),
+                ("3", &human_bytes(sync.transferred)),
+            ],
         );
         if !speed.is_empty() {
             stats.push_str(" · ");
@@ -1825,7 +1844,7 @@ fn file_card(
         }
         if sync.errors > 0 || !sync.error_message.is_empty() {
             let (shown, full) = if sync.error_message.is_empty() {
-                let text = format!("{} errors.", sync.errors);
+                let text = tf("{1} errors.", &[("1", &sync.errors)]);
                 (text.clone(), text)
             } else {
                 friendly_error(&sync.error_message)
@@ -1850,9 +1869,11 @@ fn file_card(
         })
         .unwrap_or_default();
     if progress.is_none() {
-        card = card.child(prose("No activity yet. Press Run to sync these folders."));
+        card = card.child(prose(t(
+            "No activity yet. Press Run to sync these folders.",
+        )));
     } else if files.is_empty() {
-        card = card.child(prose("Preparing… files show up here as they move."));
+        card = card.child(prose(t("Preparing… files show up here as they move.")));
     } else {
         let mut list = div().flex().flex_col().gap_0p5();
         for (index, transfer) in files.iter().take(8).enumerate() {
@@ -1894,10 +1915,10 @@ fn file_card(
 
 fn inspector_target(this: &GnDriveWindow) -> (&'static str, Selection) {
     match this.selection.clone() {
-        Selection::Flow if this.draft.is_some() => ("Flow", Selection::Flow),
-        Selection::Node(id) if this.node(&id).is_some() => ("Folder", Selection::Node(id)),
-        Selection::Edge(id) if this.edge(&id).is_some() => ("Connection", Selection::Edge(id)),
-        _ => ("Nothing selected", Selection::None),
+        Selection::Flow if this.draft.is_some() => (t("Flow"), Selection::Flow),
+        Selection::Node(id) if this.node(&id).is_some() => (t("Folder"), Selection::Node(id)),
+        Selection::Edge(id) if this.edge(&id).is_some() => (t("Connection"), Selection::Edge(id)),
+        _ => (t("Nothing selected"), Selection::None),
     }
 }
 
@@ -1908,7 +1929,7 @@ fn inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEl
     let unsaved = draft_unsaved(this, cx);
     let bar = inspector::save_bar(unsaved, running, &issues);
     let (context, resolved) = inspector_target(this);
-    let header_note = if running { "Read-only" } else { context };
+    let header_note = if running { t("Read-only") } else { context };
     let header = div()
         .h(px(40.))
         .px_3()
@@ -1931,7 +1952,7 @@ fn inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEl
                     title.child(tip_icon(
                         "inspector-back",
                         "back",
-                        "Back to the canvas",
+                        t("Back to the canvas"),
                         None,
                         IconTone::Quiet,
                         cx.listener(|this, _, _, cx| {
@@ -1945,7 +1966,7 @@ fn inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEl
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.muted)
-                        .child("Inspector"),
+                        .child(t("Inspector")),
                 )
                 .when(ns_ui::is_compact() && unsaved, |title| {
                     title.child(unsaved_mark("inspector-unsaved"))
@@ -2006,7 +2027,7 @@ fn inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEl
 }
 
 fn running_banner() -> AnyElement {
-    Alert::warning("running-banner", "Stop this flow before editing.")
+    Alert::warning("running-banner", t("Stop this flow before editing."))
         .small()
         .into_any_element()
 }
@@ -2054,7 +2075,7 @@ fn inspector_footer(
             tip_button(
                 "ins-discard",
                 "restart",
-                "Discard",
+                t("Discard"),
                 bar.discard_tooltip,
                 None,
                 Look::Quiet,
@@ -2064,7 +2085,7 @@ fn inspector_footer(
             tip_button_off(
                 "ins-discard",
                 "restart",
-                "Discard",
+                t("Discard"),
                 bar.discard_tooltip,
                 None,
                 Look::Quiet,
@@ -2076,8 +2097,8 @@ fn inspector_footer(
         tip_button_off(
             "ins-save",
             "check",
-            "Saving…",
-            "Saving this flow",
+            t("Saving…"),
+            t("Saving this flow"),
             Some("⌘S"),
             Look::Primary,
         )
@@ -2085,7 +2106,7 @@ fn inspector_footer(
         tip_button(
             "ins-save",
             "check",
-            "Save",
+            t("Save"),
             bar.save_tooltip,
             Some("⌘S"),
             Look::Primary,
@@ -2095,7 +2116,7 @@ fn inspector_footer(
         tip_button_off(
             "ins-save",
             "check",
-            "Save",
+            t("Save"),
             bar.save_tooltip,
             Some("⌘S"),
             Look::Quiet,
@@ -2111,8 +2132,8 @@ fn empty_inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
         tip_button_off(
             "ins-add-folder",
             "plus",
-            "Add folder",
-            "Stop the flow before adding a folder.",
+            t("Add folder"),
+            t("Stop the flow before adding a folder."),
             None,
             Look::Primary,
         )
@@ -2120,8 +2141,8 @@ fn empty_inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
         tip_button(
             "ins-add-folder",
             "plus",
-            "Add folder",
-            "Add a folder on this Mac or in a cloud account",
+            t("Add folder"),
+            t("Add a folder on this Mac or in a cloud account"),
             None,
             Look::Primary,
             cx.listener(|this, _, _, cx| this.add_node(cx)),
@@ -2140,7 +2161,7 @@ fn empty_inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
                 .child(title),
         )
         .child(prose(hint))
-        .child(prose("Flow settings holds the name and the schedule."))
+        .child(prose(t("Flow settings holds the name and the schedule.")))
         .child(
             div()
                 .flex()
@@ -2151,8 +2172,8 @@ fn empty_inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
                 .child(tip_button(
                     "ins-flow-settings",
                     "settings",
-                    "Flow settings",
-                    "Edit this flow's name, schedule, and delete action",
+                    t("Flow settings"),
+                    t("Edit this flow's name, schedule, and delete action"),
                     None,
                     Look::Quiet,
                     cx.listener(|this, _, _, cx| this.pick_selection(Selection::Flow, cx)),
@@ -2201,10 +2222,10 @@ fn flow_basics(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         .flex_col()
         .gap_2()
         .child(stacked_field(
-            "Name",
+            t("Name"),
             "",
             this.flow_name_input.clone().into_any_element(),
-            "Shown in the sidebar.",
+            t("Shown in the sidebar."),
             None,
         ))
         .child(
@@ -2214,9 +2235,13 @@ fn flow_basics(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                 .gap_2()
                 .child(chip(status_label(&status), status_tone(&status)))
                 .child(chip(
-                    format!(
-                        "{connections} connection{}",
-                        if connections == 1 { "" } else { "s" }
+                    tf(
+                        if connections == 1 {
+                            t("{connections} connection")
+                        } else {
+                            t("{connections} connections")
+                        },
+                        &[("connections", &connections)],
                     ),
                     Tone::Neutral,
                 )),
@@ -2225,8 +2250,8 @@ fn flow_basics(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
             tip_button(
                 "ins-stop",
                 "stop",
-                "Stop",
-                "Stop this flow",
+                t("Stop"),
+                t("Stop this flow"),
                 Some("⌘."),
                 Look::Outline,
                 cx.listener(|this, _, _, cx| this.stop_flow(cx)),
@@ -2235,8 +2260,8 @@ fn flow_basics(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
             tip_button(
                 "ins-run",
                 "play",
-                "Run now",
-                "Run this flow now",
+                t("Run now"),
+                t("Run this flow now"),
                 Some("⌘R"),
                 Look::Primary,
                 cx.listener(|this, _, _, cx| this.run_flow(cx)),
@@ -2244,9 +2269,9 @@ fn flow_basics(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         }))
         .child(runtime_log(this, &id));
     if empty {
-        column = column.child(prose(
+        column = column.child(prose(t(
             "Add a folder, then connect two folders to run this flow.",
-        ));
+        )));
     }
     column.into_any_element()
 }
@@ -2259,13 +2284,13 @@ fn flow_schedule(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> A
     let entity = cx.entity();
     let entity_cron = entity.clone();
     let presets: Vec<(&'static str, &'static str)> = vec![
-        ("", "Manual"),
-        ("0 * * * *", "Hourly"),
-        ("0 */6 * * *", "Every 6 hours"),
-        ("0 0 * * *", "Daily at midnight"),
-        ("0 3 * * *", "Daily at 03:00"),
-        ("0 9 * * 1-5", "Weekdays at 09:00"),
-        ("0 0 * * 0", "Weekly on Sunday"),
+        ("", t("Manual")),
+        ("0 * * * *", t("Hourly")),
+        ("0 */6 * * *", t("Every 6 hours")),
+        ("0 0 * * *", t("Daily at midnight")),
+        ("0 3 * * *", t("Daily at 03:00")),
+        ("0 9 * * 1-5", t("Weekdays at 09:00")),
+        ("0 0 * * 0", t("Weekly on Sunday")),
     ];
     let current = draft.schedule_cron.clone();
     let custom = !current.trim().is_empty() && !presets.iter().any(|(cron, _)| *cron == current);
@@ -2278,11 +2303,11 @@ fn flow_schedule(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> A
         .iter()
         .map(|(cron, label)| SelectOption::new(*cron, *label))
         .collect();
-    preset_options.push(SelectOption::new("__custom__", "Custom"));
+    preset_options.push(SelectOption::new("__custom__", t("Custom")));
     let preview = if draft.schedule_enabled {
         cron_label(&draft.schedule_cron)
     } else {
-        "Runs only when you press Run".into()
+        t("Runs only when you press Run").into()
     };
     let cron_issue = cron_error(&current).map(str::to_string);
     let mut column = div()
@@ -2291,13 +2316,13 @@ fn flow_schedule(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> A
         .flex_col()
         .gap_2()
         .child(toggle_row(
-            "Run on a schedule",
-            "When this is off, the flow runs only when you press Run.",
+            t("Run on a schedule"),
+            t("When this is off, the flow runs only when you press Run."),
             tip_switch(
                 "flow-schedule",
                 draft.schedule_enabled,
                 running,
-                "Turn the schedule on. The flow then runs by itself at the time you pick",
+                t("Turn the schedule on. The flow then runs by itself at the time you pick"),
                 {
                     let entity = entity.clone();
                     move |on, _, cx| {
@@ -2322,7 +2347,7 @@ fn flow_schedule(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> A
                 .child(SharedString::from(preview)),
         )
         .child(stacked_field(
-            "When",
+            t("When"),
             "",
             div()
                 .w_full()
@@ -2330,8 +2355,8 @@ fn flow_schedule(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> A
                     "flow-cron-preset",
                     preset_options,
                     Some(selected),
-                    "Choose a schedule",
-                    "Pick how often this flow runs. Custom lets you type a schedule",
+                    t("Choose a schedule"),
+                    t("Pick how often this flow runs. Custom lets you type a schedule"),
                     running,
                     move |value: &SharedString, window, cx| {
                         entity_cron.update(cx, |this, cx| {
@@ -2351,15 +2376,15 @@ fn flow_schedule(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> A
                     },
                 ))
                 .into_any_element(),
-            "The sentence above is the same schedule in plain English.",
+            t("The sentence above is the same schedule in plain English."),
             None,
         ));
     if custom {
         column = column.child(stacked_field(
-            "Cron",
+            t("Cron"),
             "",
             this.cron_input.clone().into_any_element(),
-            "Five fields: minute hour day month weekday.",
+            t("Five fields: minute hour day month weekday."),
             cron_issue,
         ));
     }
@@ -2372,14 +2397,14 @@ fn flow_danger(_this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> An
         .flex()
         .flex_col()
         .gap_2()
-        .child(prose(
+        .child(prose(t(
             "Deleting a flow removes its connections, schedule, and canvas. Run history stays.",
-        ))
+        )))
         .child(tip_button(
             "ins-delete-flow",
             "trash",
-            "Delete flow",
-            "Delete this flow. You will be asked to confirm, and the question names the flow",
+            t("Delete flow"),
+            t("Delete this flow. You will be asked to confirm, and the question names the flow"),
             None,
             Look::QuietDanger,
             cx.listener(|this, _, _, cx| this.delete_selected_flow(cx)),
@@ -2426,7 +2451,7 @@ fn node_basics(
     let running = this.selected_running();
     let id = node.id.clone();
     let location = display_location(&node.remote, &node.path);
-    let mut remotes = vec![("local".to_string(), "This Mac".to_string())];
+    let mut remotes = vec![("local".to_string(), t("This Mac").to_string())];
     for remote in this.remotes().iter() {
         let raw = if remote.description.is_empty() {
             remote.kind.clone()
@@ -2452,21 +2477,21 @@ fn node_basics(
         .text()
         .trim()
         .is_empty()
-        .then(|| inspector::PATH_REQUIRED.to_string());
+        .then(|| t(inspector::PATH_REQUIRED).to_string());
     let mut column = div()
         .w_full()
         .flex()
         .flex_col()
         .gap_2()
         .child(stacked_field(
-            "Label",
+            t("Label"),
             "",
             this.node_label_input.clone().into_any_element(),
-            "A short name on the canvas. The path stays the real location.",
+            t("A short name on the canvas. The path stays the real location."),
             None,
         ))
         .child(stacked_field(
-            "Path",
+            t("Path"),
             "",
             div()
                 .w_full()
@@ -2481,7 +2506,7 @@ fn node_basics(
                 )
                 .child(div().flex_shrink_0().child(folder_button(
                     "node-browse",
-                    "Pick the folder in a list instead of typing the path",
+                    t("Pick the folder in a list instead of typing the path"),
                     running,
                     cx.listener({
                         let id = id.clone();
@@ -2496,11 +2521,11 @@ fn node_basics(
                     }),
                 )))
                 .into_any_element(),
-            "A folder on this Mac, or remote:path for a cloud account.",
+            t("A folder on this Mac, or remote:path for a cloud account."),
             path_error,
         ))
         .child(stacked_field(
-            "Account",
+            t("Account"),
             "",
             div()
                 .w_full()
@@ -2508,8 +2533,8 @@ fn node_basics(
                     "node-remote",
                     options,
                     Some(current_remote.as_str()),
-                    "This Mac",
-                    "Choose whether this folder is on this Mac or in a cloud account",
+                    t("This Mac"),
+                    t("Choose whether this folder is on this Mac or in a cloud account"),
                     running,
                     {
                         let id = id.clone();
@@ -2531,7 +2556,7 @@ fn node_basics(
                     },
                 ))
                 .into_any_element(),
-            "This Mac, or a cloud account you have added.",
+            t("This Mac, or a cloud account you have added."),
             None,
         ))
         .child(
@@ -2539,7 +2564,7 @@ fn node_basics(
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .child(field_label_row("Location", ""))
+                .child(field_label_row(t("Location"), ""))
                 .child(
                     crate::text::clip_tip(
                         "node-location",
@@ -2555,12 +2580,12 @@ fn node_basics(
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .child(field_label_row("Shown as", ""))
+                .child(field_label_row(t("Shown as"), ""))
                 .child(crate::text::clip("node-shown-as", node.label.clone()).text_xs()),
         );
     }
     if running {
-        column = column.child(prose("Stop the flow before editing its locations."));
+        column = column.child(prose(t("Stop the flow before editing its locations.")));
     }
     column.into_any_element()
 }
@@ -2607,9 +2632,9 @@ fn edge_link(
     )
     .child(chip(
         match action.as_str() {
-            "bi" => "Two-way",
-            "bi-resync" => "Re-sync",
-            _ => "Push",
+            "bi" => t("Two-way"),
+            "bi-resync" => t("Re-sync"),
+            _ => t("Push"),
         },
         Tone::Neutral,
     ))
@@ -2657,9 +2682,9 @@ fn progress_panel(sync: &SyncProgress) -> AnyElement {
                     human_bytes(sync.transferred),
                     human_bytes(sync.total)
                 ))
-                .child(format!(
-                    "{} / {} files",
-                    sync.files_transferred, sync.total_files
+                .child(tf(
+                    "{1} / {2} files",
+                    &[("1", &sync.files_transferred), ("2", &sync.total_files)],
                 )),
         );
     if !sync.current_file.is_empty() {
@@ -2670,12 +2695,10 @@ fn progress_panel(sync: &SyncProgress) -> AnyElement {
         );
     }
     if sync.eta > 0 && sync.state == "running" {
-        panel = panel.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(format!("About {} left", human_duration(sync.eta as f64))),
-        );
+        panel = panel.child(div().text_xs().text_color(theme.muted).child(tf(
+            "About {1} left",
+            &[("1", &human_duration(sync.eta as f64))],
+        )));
     }
     let ranked = ranked_transfers(&sync.transfers);
     if !ranked.is_empty() {
@@ -2687,7 +2710,7 @@ fn progress_panel(sync: &SyncProgress) -> AnyElement {
     }
     if sync.errors > 0 || !sync.error_message.is_empty() {
         let (shown, full) = if sync.error_message.is_empty() {
-            let text = format!("{} errors.", sync.errors);
+            let text = tf("{1} errors.", &[("1", &sync.errors)]);
             (text.clone(), text)
         } else {
             friendly_error(&sync.error_message)
@@ -2711,11 +2734,11 @@ fn transfer_row(transfer: &FileTransfer, index: usize) -> AnyElement {
         transfer.progress.clamp(0.0, 1.0)
     } as f32;
     let status = if transfer.status == "failed" {
-        "Failed".to_string()
+        t("Failed").to_string()
     } else if transfer.status == "pending" {
-        "Waiting".to_string()
+        t("Waiting").to_string()
     } else if matches!(transfer.status.as_str(), "completed" | "checked") {
-        format!("Done · {}", human_bytes(transfer.size))
+        tf("Done · {1}", &[("1", &human_bytes(transfer.size))])
     } else {
         format!(
             "{} · {}",
@@ -2780,7 +2803,7 @@ fn node_connections(
                     .iter()
                     .find(|node| node.id == edge.source)
                     .map(|node| node.title())
-                    .unwrap_or_else(|| "Unknown".into());
+                    .unwrap_or_else(|| t("Unknown").into());
                 incoming = incoming.child(edge_link(this, &edge.id, &label, "→", cx));
                 in_count += 1;
             }
@@ -2790,30 +2813,30 @@ fn node_connections(
                     .iter()
                     .find(|node| node.id == edge.target)
                     .map(|node| node.title())
-                    .unwrap_or_else(|| "Unknown".into());
+                    .unwrap_or_else(|| t("Unknown").into());
                 outgoing = outgoing.child(edge_link(this, &edge.id, &label, "→", cx));
                 out_count += 1;
             }
         }
     }
     if in_count == 0 {
-        incoming = incoming.child(prose("Nothing copies into this folder yet."));
+        incoming = incoming.child(prose(t("Nothing copies into this folder yet.")));
     }
     if out_count == 0 {
-        outgoing = outgoing.child(prose("This folder does not copy anywhere yet."));
+        outgoing = outgoing.child(prose(t("This folder does not copy anywhere yet.")));
     }
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_xs().text_color(theme.muted).child("From"))
+        .child(div().text_xs().text_color(theme.muted).child(t("From")))
         .child(incoming)
-        .child(div().text_xs().text_color(theme.muted).child("To"))
+        .child(div().text_xs().text_color(theme.muted).child(t("To")))
         .child(outgoing)
-        .child(prose(
+        .child(prose(t(
             "Rename a folder here and every connection that uses it follows.",
-        ))
+        )))
         .into_any_element()
 }
 
@@ -2828,15 +2851,15 @@ fn node_danger(
         .flex()
         .flex_col()
         .gap_2()
-        .child(prose(
+        .child(prose(t(
             "Removing a folder also removes every connection to it. This happens immediately.",
-        ))
+        )))
         .child(tip_button(
             "node-delete",
             "trash",
-            "Remove folder",
-            "Remove this folder and every connection to it. This happens immediately",
-            Some("Delete"),
+            t("Remove folder"),
+            t("Remove this folder and every connection to it. This happens immediately"),
+            Some(t("Delete")),
             Look::OutlineDanger,
             cx.listener(move |this, _, _, cx| this.delete_node(id.clone(), cx)),
         ))
@@ -2918,17 +2941,17 @@ fn edge_basics(
         .text()
         .trim()
         .is_empty()
-        .then(|| inspector::SOURCE_REQUIRED.to_string());
+        .then(|| t(inspector::SOURCE_REQUIRED).to_string());
     let target_error = this
         .edge_target_input
         .read(cx)
         .text()
         .trim()
         .is_empty()
-        .then(|| inspector::TARGET_REQUIRED.to_string());
+        .then(|| t(inspector::TARGET_REQUIRED).to_string());
     let source_browse = folder_button(
         "edge-source-browse",
-        "Pick the source folder in a list",
+        t("Pick the source folder in a list"),
         running,
         cx.listener({
             let id = edge_id.to_string();
@@ -2940,7 +2963,7 @@ fn edge_basics(
     );
     let target_browse = folder_button(
         "edge-target-browse",
-        "Pick the destination folder in a list",
+        t("Pick the destination folder in a list"),
         running,
         cx.listener({
             let id = edge_id.to_string();
@@ -2958,9 +2981,9 @@ fn edge_basics(
         .child(tip_segmented(
             "edge-action",
             [
-                ("push", "Push", "arrow-down-to-line"),
-                ("bi", "Two-way", "sync"),
-                ("bi-resync", "Re-sync", "restart"),
+                ("push", t("Push"), "arrow-down-to-line"),
+                ("bi", t("Two-way"), "sync"),
+                ("bi-resync", t("Re-sync"), "restart"),
             ],
             &current_action,
             action_help(&current_action),
@@ -2971,22 +2994,22 @@ fn edge_basics(
         ))
         .child(prose(action_help(&current_action)))
         .child(stacked_field(
-            "From",
+            t("From"),
             "",
             path_and_browse(&this.edge_source_input, source_browse),
-            "The folder files are copied from.",
+            t("The folder files are copied from."),
             source_error,
         ))
         .child(stacked_field(
-            "To",
+            t("To"),
             "",
             path_and_browse(&this.edge_target_input, target_browse),
-            "The folder files are copied to.",
+            t("The folder files are copied to."),
             target_error,
         ))
-        .child(prose(
+        .child(prose(t(
             "Switches and menus apply immediately. Text applies when you save.",
-        ));
+        )));
     if let Some(sync) = &sync {
         body = body.child(progress_panel(sync));
     }
@@ -3017,13 +3040,15 @@ fn edge_danger(
         .flex()
         .flex_col()
         .gap_2()
-        .child(prose("Removing a connection does not delete the folders."))
+        .child(prose(t(
+            "Removing a connection does not delete the folders.",
+        )))
         .child(tip_button(
             "edge-delete",
             "trash",
-            "Delete connection",
-            "Remove this connection. The folders stay. Press Delete to do the same",
-            Some("Delete"),
+            t("Delete connection"),
+            t("Remove this connection. The folders stay. Press Delete to do the same"),
+            Some(t("Delete")),
             Look::OutlineDanger,
             cx.listener(move |this, _, _, cx| {
                 this.card_dismissed = true;
@@ -3058,9 +3083,9 @@ fn sync_field(
     cx: &mut Context<GnDriveWindow>,
 ) -> AnyElement {
     let meta = inspector::present(def.key);
-    let label = meta.map(|item| item.label).unwrap_or(def.label);
-    let help = meta.map(|item| item.help).unwrap_or("");
-    let unit = meta.map(|item| item.unit).unwrap_or("");
+    let label = t(meta.map(|item| item.label).unwrap_or(def.label));
+    let help = t(meta.map(|item| item.help).unwrap_or(""));
+    let unit = t(meta.map(|item| item.unit).unwrap_or(""));
     match def.kind {
         FieldKind::Bool => {
             let key = def.key;
@@ -3084,7 +3109,7 @@ fn sync_field(
             let current = config.text(def.key);
             let choices: Vec<SelectOption> = options
                 .iter()
-                .map(|(value, name)| SelectOption::new(*value, *name))
+                .map(|(value, name)| SelectOption::new(*value, t(name)))
                 .collect();
             stacked_field(
                 label,
@@ -3095,8 +3120,8 @@ fn sync_field(
                         SharedString::from(format!("sync-select-{}", def.key)),
                         choices,
                         Some(current.as_str()),
-                        "Default",
-                        format!("Choose {label} for this connection"),
+                        t("Default"),
+                        tf("Choose {label} for this connection", &[("label", &label)]),
                         running,
                         move |value: &SharedString, _, cx| {
                             entity.update(cx, |this, cx| {
@@ -3114,8 +3139,8 @@ fn sync_field(
                 return div().into_any_element();
             };
             let edited = input.read(cx).text().to_string();
-            let error =
-                inspector::number_error(def.kind, &edited).map(|text| format!("{label}: {text}"));
+            let error = inspector::number_error(def.kind, &edited)
+                .map(|text| tf("{label}: {text}", &[("label", &label), ("text", &text)]));
             stacked_field(label, unit, input.into_any_element(), help, error)
         }
     }
@@ -3393,7 +3418,7 @@ fn canvas_help() -> AnyElement {
             .cursor_pointer()
             .hover(|style| style.bg(theme.hover).text_color(theme.text))
             .child("?"),
-        CANVAS_HELP,
+        t(CANVAS_HELP),
         None,
     )
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3409,7 +3434,7 @@ fn inspector_divider(cx: &mut Context<GnDriveWindow>) -> AnyElement {
         .on_drag(InspectorResize, |_, _, _, cx| cx.new(|_| NoDragPreview))
         .tab_index(0)
         .focus_visible(|style| style.bg(theme().selected));
-    tip_on(handle, "Drag to resize. Double-click to reset.", None)
+    tip_on(handle, t("Drag to resize. Double-click to reset."), None)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -3456,7 +3481,7 @@ fn sidebar_divider(cx: &mut Context<GnDriveWindow>) -> AnyElement {
         .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| NoDragPreview))
         .tab_index(0)
         .focus_visible(|style| style.bg(theme().selected));
-    tip_on(handle, "Drag to resize. Double-click to reset.", None)
+    tip_on(handle, t("Drag to resize. Double-click to reset."), None)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -3533,7 +3558,7 @@ fn connection_sentence(this: &GnDriveWindow, edge: &GraphEdge) -> String {
         this.node(id)
             .map(|node| node_place(this, node))
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| "the folder".into())
+            .unwrap_or_else(|| t("the folder").into())
     };
     connection_summary(&edge.action, &place(&edge.source), &place(&edge.target))
 }

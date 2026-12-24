@@ -5,6 +5,7 @@
 //! Add remote dialog, which Reconnect opens preset to the remote's name and
 //! type.
 
+use crate::i18n::{t, tf};
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use ns_ui::Tone;
@@ -54,8 +55,10 @@ pub(crate) fn pinned(cx: &mut Context<GnDriveWindow>) -> AnyElement {
     tip_button(
         "remotes-add",
         "plus",
-        "Add cloud account",
-        "Connect a cloud account or server (Google Drive, Dropbox, a NAS…) so your flows can reach it",
+        t("Add cloud account"),
+        t(
+            "Connect a cloud account or server (Google Drive, Dropbox, a NAS…) so your flows can reach it",
+        ),
         Some("⌘⇧R"),
         Look::Primary,
         cx.listener(|this, _, _, cx| this.open_add_remote(cx)),
@@ -102,8 +105,8 @@ fn add_account(id: &'static str, cx: &mut Context<GnDriveWindow>) -> AnyElement 
     tip_button(
         id,
         "plus",
-        "Add cloud account",
-        "Connect a cloud account or server so your flows can reach it",
+        t("Add cloud account"),
+        t("Connect a cloud account or server so your flows can reach it"),
         None,
         Look::Primary,
         cx.listener(|this, _, _, cx| this.open_add_remote(cx)),
@@ -124,8 +127,8 @@ pub(crate) fn body(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
                 tip_button(
                     "remotes-retry",
                     "refresh",
-                    "Retry",
-                    "Load your cloud accounts again",
+                    t("Retry"),
+                    t("Load your cloud accounts again"),
                     None,
                     Look::Primary,
                     cx.listener(|this, _, _, cx| this.reload(cx)),
@@ -143,10 +146,10 @@ pub(crate) fn body(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
                 list = list.child(remote_row(this, remote, index, cx));
             }
             list.child(
-                crate::text::wrap_muted(
+                crate::text::wrap_muted(t(
                     "Signing in only starts when you press Add cloud account. If a test fails, \
                      Reconnect appears so you can sign in again.",
-                )
+                ))
                 .px_2()
                 .py_1(),
             )
@@ -159,7 +162,7 @@ pub(crate) fn body(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
 /// A provider id as a short name. Unknown ids keep a capital and the rest.
 pub(crate) fn provider_label(kind: &str) -> String {
     match kind {
-        "" => "Unknown".into(),
+        "" => t("Unknown").into(),
         "drive" => "Google Drive".into(),
         "dropbox" => "Dropbox".into(),
         "sftp" => "SFTP".into(),
@@ -181,7 +184,7 @@ pub(crate) fn provider_label(kind: &str) -> String {
                     out.push_str(chars.as_str());
                     out
                 }
-                None => "Unknown".into(),
+                None => t("Unknown").into(),
             }
         }
     }
@@ -210,11 +213,11 @@ fn remote_row(
 
     let test_name = name.clone();
     let delete_name = name.clone();
-    let test_label = states::busy_label(testing, "Testing…", "Test connection");
+    let test_label = states::busy_label(testing, t("Testing…"), t("Test connection"));
     let test_tip = if testing {
-        "Checking this cloud account"
+        t("Checking this cloud account")
     } else {
-        "Check that GN Drive can still reach this cloud account"
+        t("Check that GN Drive can still reach this cloud account")
     };
     let mut actions = div().flex().flex_wrap().items_center().gap_1().max_w_full();
     actions = actions.child(if testing {
@@ -240,10 +243,8 @@ fn remote_row(
     actions = actions.child(tip_button(
         format!("remote-delete-{name}"),
         "trash",
-        "Remove…",
-        format!(
-            "Remove cloud account \"{name}\". Flows that use it stop working until you choose another"
-        ),
+        t("Remove…"),
+        tf("Remove cloud account \"{name}\". Flows that use it stop working until you choose another", &[("name", &name)]),
         None,
         Look::QuietDanger,
         cx.listener(move |this, _, _, cx| this.delete_remote(delete_name.clone(), cx)),
@@ -327,8 +328,8 @@ fn remote_row(
             tip_button(
                 format!("remote-retry-{name}"),
                 "refresh",
-                "Retry",
-                "Test this cloud account again",
+                t("Retry"),
+                t("Test this cloud account again"),
                 None,
                 Look::Outline,
                 cx.listener(move |this, _, _, cx| this.test_remote(retry_name.clone(), cx)),
@@ -342,8 +343,8 @@ fn remote_row(
         row = row.child(div().child(tip_button(
             format!("remote-reconnect-{name}"),
             "refresh",
-            "Reconnect",
-            "Sign in again in your browser; GN Drive never sees your password",
+            t("Reconnect"),
+            t("Sign in again in your browser; GN Drive never sees your password"),
             None,
             Look::Outline,
             cx.listener(move |this, _, window, cx| {
