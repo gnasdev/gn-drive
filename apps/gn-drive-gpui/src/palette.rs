@@ -21,6 +21,8 @@ pub(crate) struct Palette {
     pub raised: Rgba,
     pub hover: Rgba,
     pub selected: Rgba,
+    /// `selected` over a card, for surfaces that must hide what is under them.
+    pub selected_solid: Rgba,
     pub border: Rgba,
     pub text: Rgba,
     pub muted: Rgba,
@@ -56,6 +58,7 @@ pub(crate) fn refresh(cx: &App) {
         raised: theme.muted.into(),
         hover: theme.list_hover.into(),
         selected: theme.list_active.into(),
+        selected_solid: theme.popover.blend(theme.list_active).into(),
         border: theme.border.into(),
         text: theme.foreground.into(),
         muted: theme.muted_foreground.into(),

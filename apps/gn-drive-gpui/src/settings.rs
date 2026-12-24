@@ -9,14 +9,14 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     group_box::{GroupBox, GroupBoxVariants as _},
     spinner::Spinner,
-    tab::{Tab, TabBar},
+    tab::TabBar,
 };
 use ns_ui::{Ask, IconTone, LineStyle, Tone};
 
 use crate::format::{human_bytes, human_duration, status_color, status_label};
 use crate::palette::theme;
 use crate::states::{self, Region, chip};
-use crate::tip::{Look, icon_of, tip_button, tip_button_off, tip_icon, tip_on, tip_switch};
+use crate::tip::{Look, tab, tip_button, tip_button_off, tip_icon, tip_on, tip_switch};
 use crate::{AskAction, GnDriveWindow, Overlay, Panel, SettingsTab, Severity};
 
 const TABS: [(SettingsTab, &str, &str, &str); 5] = [
@@ -57,9 +57,7 @@ pub(crate) fn tabs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
         .underline()
         .small()
         .selected_index(at)
-        .children(TABS.map(|(_, glyph, label, tip)| {
-            tip_on(Tab::new().label(label).icon(icon_of(glyph)), tip, None)
-        }))
+        .children(TABS.map(|(_, glyph, label, tip)| tip_on(tab(glyph, label), tip, None)))
         .on_click(cx.listener(|this, index: &usize, _, cx| {
             if let Some((tab, ..)) = TABS.get(*index) {
                 this.pick_settings_tab(*tab, cx);

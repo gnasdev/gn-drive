@@ -466,6 +466,17 @@ pub(crate) fn flow_rail(
         .min_w(px(0.))
         .flex()
         .flex_col()
+        .child(
+            div()
+                .h(px(40.))
+                .flex_shrink_0()
+                .px_3()
+                .flex()
+                .items_center()
+                .text_sm()
+                .font_weight(gpui::FontWeight::BOLD)
+                .child("GN Drive"),
+        )
         .child(header);
     if this.search_open {
         column = column.child(
@@ -498,8 +509,6 @@ pub(crate) fn flow_rail(
         body.into_any_element()
     } else {
         body.relative()
-            .border_r_1()
-            .border_color(theme.border)
             .child(sidebar_divider(cx))
             .into_any_element()
     }
@@ -726,8 +735,6 @@ pub(crate) fn workspace_body(
                 .relative()
                 .h_full()
                 .flex_shrink_0()
-                .border_l_1()
-                .border_color(theme.border)
                 .child(inspector(this, cx))
                 .child(inspector_divider(cx)),
         );
@@ -1269,6 +1276,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
             .relative()
             .w(px(rect.w))
             .h(px(rect.h))
+            .line_height(gpui::relative(1.15))
             .overflow_hidden()
             .rounded(theme.radius_lg)
             .bg(theme.card)
@@ -1688,8 +1696,13 @@ fn edge_card(
         .relative()
         .overflow_hidden()
         .w_full()
+        .line_height(gpui::relative(1.15))
         .rounded_md()
-        .bg(if selected { theme.selected } else { theme.card })
+        .bg(if selected {
+            theme.selected_solid
+        } else {
+            theme.card
+        })
         .border_1()
         .border_color(if selected || running {
             theme.accent

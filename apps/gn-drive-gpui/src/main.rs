@@ -4106,15 +4106,6 @@ impl GnDriveWindow {
         let flows = self.flows();
         let mut columns = div().flex_1().min_h(px(0.)).w_full().flex();
         if nav {
-            let brand = div()
-                .h(px(40.))
-                .flex_shrink_0()
-                .px_3()
-                .flex()
-                .items_center()
-                .text_sm()
-                .font_weight(gpui::FontWeight::BOLD)
-                .child("GN Drive");
             let sidebar = div()
                 .h_full()
                 .min_h(px(0.))
@@ -4122,7 +4113,6 @@ impl GnDriveWindow {
                 .flex()
                 .flex_col()
                 .bg(theme.panel)
-                .child(brand)
                 .child(
                     div()
                         .flex_1()

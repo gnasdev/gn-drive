@@ -7,6 +7,8 @@
 
 use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
 
+use gpui_kit::component::scroll::ScrollableElement as _;
+
 use crate::palette::theme;
 use crate::{GnDriveWindow, Panel};
 
@@ -68,25 +70,30 @@ fn shell(
                 .child(pinned),
         );
     }
-    let scroll = div()
-        .id("page-scroll")
-        .size_full()
-        .min_w(px(0.))
-        .min_h(px(0.))
-        .overflow_y_scroll();
+    // `ns-ui` owns the handle the dev channel's `scroll` command moves.
+    let handle = ns_ui::body_scroll();
     #[cfg(feature = "devtools")]
-    let scroll = if crate::perf::running() {
-        scroll.track_scroll(perf_scroll)
+    let handle = if crate::perf::running() {
+        perf_scroll.clone()
     } else {
-        scroll
+        handle
     };
     column = column.child(
         div()
+            .relative()
             .w_full()
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .child(scroll.child(div().w_full().min_w(px(0.)).py_3().child(body))),
+            .child(
+                div()
+                    .id("page-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(div().w_full().min_w(px(0.)).py_3().child(body)),
+            )
+            .vertical_scrollbar(&handle),
     );
 
     div()

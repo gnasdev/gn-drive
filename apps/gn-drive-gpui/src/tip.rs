@@ -7,11 +7,11 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
+    SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable as _, Selectable as _, Sizable as _,
+    Disableable as _, Icon, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     menu::{DropdownMenu as _, PopupMenuItem},
     switch::Switch,
@@ -52,6 +52,7 @@ pub(crate) fn icon_of(glyph: &str) -> IconName {
         "history" => IconName::RotateCcwClock,
         "lock" => IconName::Lock,
         "lock-open" => IconName::LockOpen,
+        "minus" => IconName::Minus,
         "play" => IconName::Play,
         "plug" => IconName::Zap,
         "plus" => IconName::Plus,
@@ -251,6 +252,22 @@ pub(crate) fn tip_icon_md(
         .into_any_element()
 }
 
+/// A tab that shows its icon and its words. Kit's own `icon` drops the label.
+pub(crate) fn tab(glyph: &str, label: &'static str) -> Tab {
+    let tab = Tab::new().aria_label(label);
+    if glyph.is_empty() {
+        return tab.label(label);
+    }
+    tab.child(
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(Icon::new(icon_of(glyph)).small())
+            .child(label),
+    )
+}
+
 /// A named sidebar destination: icon, label, count, and shortcut.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tip_nav(
@@ -387,12 +404,7 @@ pub(crate) fn tip_segmented(
     let at = segments.iter().position(|(value, ..)| *value == selected);
     let tabs: Vec<Tab> = segments
         .iter()
-        .map(|(_, label, glyph)| {
-            Tab::new()
-                .label(*label)
-                .when(!glyph.is_empty(), |tab| tab.icon(icon_of(glyph)))
-                .disabled(disabled)
-        })
+        .map(|(_, label, glyph)| tab(glyph, label).disabled(disabled))
         .collect();
     let mut bar = TabBar::new(id.clone())
         .segmented()

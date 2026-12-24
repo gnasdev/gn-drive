@@ -243,7 +243,7 @@ pub(crate) fn simulated_engine_fault() -> Fault {
 }
 
 /// A status word on Kit's tag, coloured by its tone.
-pub(crate) fn chip(label: impl Into<SharedString>, tone: Tone) -> Tag {
+pub(crate) fn chip(label: impl Into<SharedString>, tone: Tone) -> gpui::Div {
     let tag = match tone {
         Tone::Neutral => Tag::secondary(),
         Tone::Accent => Tag::primary(),
@@ -251,7 +251,8 @@ pub(crate) fn chip(label: impl Into<SharedString>, tone: Tone) -> Tag {
         Tone::Warn => Tag::warning(),
         Tone::Err => Tag::danger(),
     };
-    tag.child(label.into())
+    // A column would stretch the tag; the row keeps it to its words.
+    div().flex().flex_shrink_0().child(tag.child(label.into()))
 }
 
 /// What it is, one sentence, and one primary action.

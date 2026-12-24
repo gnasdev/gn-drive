@@ -92,7 +92,7 @@ fn open(modal: Modal, entity: Entity<GnDriveWindow>, window: &mut Window, cx: &m
         let closed = entity.clone();
         let entered = entity.clone();
         dialog
-            .title(content.title)
+            .title(div().pr_6().child(content.title))
             .w(px(width))
             .child(
                 div()
@@ -319,13 +319,18 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
                 .flex_wrap()
                 .gap_2()
                 .child(
-                    div().w(px(96.)).max_w_full().min_w(px(0.)).child(
-                        crate::text::clip(
-                            SharedString::from(format!("provider-name-{}", provider.name)),
-                            crate::remotes::provider_label(&provider.name),
-                        )
-                        .font_weight(gpui::FontWeight::MEDIUM),
-                    ),
+                    div()
+                        .w(px(120.))
+                        .max_w_full()
+                        .min_w(px(0.))
+                        .text_sm()
+                        .child(
+                            crate::text::clip(
+                                SharedString::from(format!("provider-name-{}", provider.name)),
+                                crate::remotes::provider_label(&provider.name),
+                            )
+                            .font_weight(gpui::FontWeight::MEDIUM),
+                        ),
                 )
                 .child(
                     div().flex_1().min_w_0().child(
