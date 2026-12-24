@@ -7,6 +7,8 @@ timestamp: 2026-07-11T00:00:00Z
 status: active
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](./README.md).
+
 # GN Drive Overview
 
 ## Purpose
@@ -71,7 +73,7 @@ Config directory: `~/.config/gn-drive/` (Linux: `$XDG_CONFIG_HOME/gn-drive` when
 
 ## Related
 
-- [Architecture](/architecture/overview.md)
-- [API conventions](/shared/api-conventions.md)
-- [Workspace feature](/features/workspace-portal.md)
+- [Architecture](architecture/overview.md)
+- [API conventions](shared/api-conventions.md)
+- [Workspace feature](features/workspace-portal.md)
 - [Developer guide](../DEVELOPER.md)

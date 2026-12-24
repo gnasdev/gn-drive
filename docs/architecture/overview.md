@@ -7,6 +7,8 @@ timestamp: 2026-07-11T00:00:00Z
 status: active
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Architecture Overview
 
 ## Style
@@ -101,6 +103,6 @@ Primary web workflow uses **flows + operations**. Profiles remain for CLI one-sh
 
 ## Related
 
-- [Overview](/overview.md)
-- [API module](/modules/api.md)
-- [App module](/modules/app.md)
+- [Overview](../overview.md)
+- [API module](../modules/api.md)
+- [App module](../modules/app.md)

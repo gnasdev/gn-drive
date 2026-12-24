@@ -7,6 +7,8 @@ timestamp: 2026-07-11T00:00:00Z
 status: implemented
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../../README.md).
+
 # Cleanup toàn bộ dự án GN Drive
 
 ## Bối Cảnh

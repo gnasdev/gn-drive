@@ -7,6 +7,8 @@ timestamp: 2026-07-11T00:00:00Z
 status: active
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Self-Update
 
 ## Behavior
@@ -18,5 +20,5 @@ Downloads the matching platform artifact from GitHub Releases and swaps the bina
 
 ## Related
 
-- [CLI](/modules/cli.md)
+- [CLI](../modules/cli.md)
 - Release workflow: `.github/workflows/release.yml`

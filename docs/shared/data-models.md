@@ -7,6 +7,8 @@ timestamp: 2026-07-11T00:00:00Z
 status: active
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Data Models
 
 Source of truth: `internal/store/models.go` + schema DDL in `internal/store/schema.go`. Frontend mirrors in `frontend/src/api/types.ts`.
@@ -90,5 +92,5 @@ Not persisted as first-class rows for every UI poll; `syncengine` holds active t
 
 ## Related
 
-- [API conventions](/shared/api-conventions.md)
-- [Store module](/modules/store.md)
+- [API conventions](api-conventions.md)
+- [Store module](../modules/store.md)

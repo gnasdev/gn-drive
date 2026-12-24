@@ -7,6 +7,8 @@ timestamp: 2026-07-11T00:00:00Z
 status: active
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Master Password
 
 ## Behavior
@@ -42,5 +44,5 @@ Password protects local at-rest data; it is not multi-user auth over a network.
 
 ## Related
 
-- [Auth module](/modules/auth.md)
-- [API conventions](/shared/api-conventions.md)
+- [Auth module](../modules/auth.md)
+- [API conventions](../shared/api-conventions.md)

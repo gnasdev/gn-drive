@@ -8,6 +8,8 @@ status: active
 compliance: current-state
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # App
 
 Package: `internal/app`.
@@ -44,6 +46,6 @@ Construct and own the process graph for both portal (`run`) and one-shot CLI com
 
 ## Related
 
-- [Architecture](/architecture/overview.md)
-- [Auth](/modules/auth.md)
-- [API](/modules/api.md)
+- [Architecture](../architecture/overview.md)
+- [Auth](auth.md)
+- [API](api.md)

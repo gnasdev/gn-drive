@@ -8,6 +8,8 @@ status: active
 compliance: current-state
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Web UI Embed
 
 Package: `internal/webui`.
@@ -27,4 +29,4 @@ Hand-editing `internal/webui/dist` is not supported; regenerate from `frontend/`
 
 ## Source SPA
 
-`frontend/` — see [frontend/SPEC.md](../../frontend/SPEC.md) and [Workspace feature](/features/workspace-portal.md).
+`frontend/` — see [frontend/SPEC.md](../../frontend/SPEC.md) and [Workspace feature](../features/workspace-portal.md).

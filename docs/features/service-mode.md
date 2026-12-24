@@ -7,6 +7,8 @@ timestamp: 2026-07-11T00:00:00Z
 status: active
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Service Mode
 
 ## Behavior
@@ -32,5 +34,5 @@ When enabled, a health writer updates `service.health` in the config directory o
 
 ## Related
 
-- [Service module](/modules/service.md)
-- [CLI](/modules/cli.md)
+- [Service module](../modules/service.md)
+- [CLI](../modules/cli.md)

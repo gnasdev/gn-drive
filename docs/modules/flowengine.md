@@ -8,6 +8,8 @@ status: active
 compliance: current-state
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Flow Engine
 
 Package: `internal/flowengine`.
@@ -30,5 +32,5 @@ Run a flow's operations **in order** via syncengine; support cancel; retain last
 
 ## Related
 
-- [Flows feature](/features/flows-and-operations.md)
-- [Sync engine](/modules/syncengine.md)
+- [Flows feature](../features/flows-and-operations.md)
+- [Sync engine](syncengine.md)

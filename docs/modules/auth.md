@@ -8,6 +8,8 @@ status: active
 compliance: current-state
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Auth
 
 Package: `internal/auth`.
@@ -43,5 +45,5 @@ Optional master password, at-rest encryption of SQLite DB and `rclone.conf`, unl
 
 ## Related
 
-- [Master password feature](/features/master-password.md)
-- [App module](/modules/app.md)
+- [Master password feature](../features/master-password.md)
+- [App module](app.md)

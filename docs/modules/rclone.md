@@ -8,6 +8,8 @@ status: active
 compliance: current-state
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Rclone Client
 
 Package: `internal/rclone`.
@@ -41,5 +43,5 @@ Invoke the system `rclone` binary with a dedicated config path; parse JSON stats
 
 ## Related
 
-- [Sync engine](/modules/syncengine.md)
-- [Remotes feature](/features/remotes.md)
+- [Sync engine](syncengine.md)
+- [Remotes feature](../features/remotes.md)

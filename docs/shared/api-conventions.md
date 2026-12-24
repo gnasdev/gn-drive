@@ -7,6 +7,8 @@ timestamp: 2026-07-11T00:00:00Z
 status: active
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # API Conventions
 
 Base path: **`/api/v1`**. Router: chi. SPA and static assets are served on `/*` outside the API mount.
@@ -78,5 +80,5 @@ Reflects `Origin` when present; allows credentials. Intended for local tooling, 
 
 ## Related
 
-- [API module](/modules/api.md)
-- [Master password feature](/features/master-password.md)
+- [API module](../modules/api.md)
+- [Master password feature](../features/master-password.md)

@@ -8,6 +8,8 @@ status: active
 compliance: current-state
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Store
 
 Package: `internal/store`.
@@ -42,5 +44,5 @@ Profile column set is wide (Wails-compatible) with additive migrations for newer
 
 ## Related
 
-- [Data models](/shared/data-models.md)
-- [Flows feature](/features/flows-and-operations.md)
+- [Data models](../shared/data-models.md)
+- [Flows feature](../features/flows-and-operations.md)

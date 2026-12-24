@@ -7,6 +7,8 @@ timestamp: 2026-07-11T00:00:00Z
 status: active
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../../README.md).
+
 # Auth Requirements
 
 Phạm vi: master password, encryption, HTTP session. Liên quan: [auth module](../auth.md).
