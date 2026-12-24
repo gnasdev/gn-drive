@@ -264,6 +264,7 @@ public final class AuthService: @unchecked Sendable {
             throw AuthError.invalidPassword
         }
         if new.count < 4 { throw AuthError.passwordTooShort }
+        try dropOldEncryptedCopies()
         try forgetRememberedKey()
 
         let newHash = try Argon2.createHash(password: new)
@@ -362,6 +363,7 @@ public final class AuthService: @unchecked Sendable {
                 try FileManager.default.removeItem(atPath: src)
                 continue
             }
+            if name == "gn-drive.db" { try foldWriteAheadLog(db: src) }
             try FileCrypto.encryptFile(src: src, dst: src + ".enc", key: key)
             try? FileManager.default.removeItem(atPath: src)
             try? FileManager.default.removeItem(atPath: src + "-wal")
@@ -377,6 +379,37 @@ public final class AuthService: @unchecked Sendable {
             try FileCrypto.decryptFile(src: enc, dst: base, key: key)
             try? FileManager.default.removeItem(atPath: enc)
         }
+    }
+
+    /// While unlocked the plaintext is the live copy. An `.enc` that could not
+    /// be deleted at unlock would win over it after a crash, and it needs the
+    /// old password, so it must be gone before the password changes. An `.enc`
+    /// without plaintext was written by another process: open it instead.
+    private func dropOldEncryptedCopies() throws {
+        let fm = FileManager.default
+        for name in ["rclone.conf", "gn-drive.db"] {
+            let base = (configDir as NSString).appendingPathComponent(name)
+            if fm.fileExists(atPath: base), fm.fileExists(atPath: base + ".enc") {
+                try fm.removeItem(atPath: base + ".enc")
+            }
+        }
+        if let key = encKey { try decryptConfigFiles(key: key) }
+    }
+
+    /// Only the last connection to close folds the write-ahead log into the
+    /// database file. If another process has it open, do it here: the caller
+    /// encrypts the database file and deletes the log.
+    private func foldWriteAheadLog(db path: String) throws {
+        func logSize() -> Int {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: path + "-wal")
+            return (attrs?[.size] as? Int) ?? 0
+        }
+        if logSize() == 0 { return }
+        let db = try Database(path: path)
+        _ = try db.query("PRAGMA wal_checkpoint(TRUNCATE)")
+        let left = logSize()
+        db.close()
+        if left > 0 { throw DatabaseError.step("write-ahead log is in use by another process") }
     }
 
     private func cleanupEncryptedFiles() {

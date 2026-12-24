@@ -138,7 +138,7 @@ final class AppState: ObservableObject {
 
     func removePassword(_ password: String) -> Bool {
         do {
-            container.beforeLock()
+            // Moves no live file, and a wrong password must not close the data.
             try container.auth.removePassword(password)
             try container.afterUnlock()
             authStatus = container.auth.status()

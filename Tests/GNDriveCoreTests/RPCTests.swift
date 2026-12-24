@@ -335,6 +335,61 @@ final class RPCTests: XCTestCase {
         XCTAssertEqual(try flowIDs(d), ["kept"])
     }
 
+    func testAnOldEncryptedCopyIsNotReadAfterAPasswordChangeAndACrash() throws {
+        try requireRclone()
+        let dir = try tempDir()
+        let crashed = dir + "-crashed"
+        defer {
+            try? FileManager.default.removeItem(atPath: dir)
+            try? FileManager.default.removeItem(atPath: crashed)
+        }
+        let enc = URL(fileURLWithPath: dir + "/gn-drive.db.enc")
+        let d = makeDispatcher(try makeContainer(dir: dir))
+        _ = try d.handle(method: "auth.setup", params: ["password": "testpass"])
+        _ = try d.handle(method: "auth.lock", params: [:])
+        let old = try Data(contentsOf: enc)
+        _ = try d.handle(method: "auth.unlock", params: ["password": "testpass"])
+        _ = try d.handle(method: "flows.create", params: ["id": "new"])
+        // As if deleting it at unlock had failed.
+        try old.write(to: enc)
+        _ = try d.handle(method: "auth.changePassword",
+                         params: ["oldPassword": "testpass", "newPassword": "newpass"])
+
+        try FileManager.default.copyItem(atPath: dir, toPath: crashed)
+        let d2 = makeDispatcher(try makeContainer(dir: crashed))
+        _ = try d2.handle(method: "auth.unlock", params: ["password": "newpass"])
+        XCTAssertEqual(try flowIDs(d2), ["new"])
+    }
+
+    func testLockKeepsRecentWritesWhileAnotherConnectionIsOpen() throws {
+        try requireRclone()
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let d = makeDispatcher(try makeContainer(dir: dir))
+        let other = try Database(path: dir + "/gn-drive.db")
+        defer { other.close() }
+        _ = try other.query("SELECT count(*) FROM flows")
+        _ = try d.handle(method: "auth.setup", params: ["password": "testpass"])
+        _ = try d.handle(method: "flows.create", params: ["id": "kept"])
+        _ = try d.handle(method: "auth.lock", params: [:])
+        _ = try d.handle(method: "auth.unlock", params: ["password": "testpass"])
+        XCTAssertEqual(try flowIDs(d), ["kept"])
+    }
+
+    func testAWrongPasswordOnRemoveKeepsTheDataOpen() throws {
+        try requireRclone()
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let d = makeDispatcher(try makeContainer(dir: dir))
+        _ = try d.handle(method: "auth.setup", params: ["password": "testpass"])
+        _ = try d.handle(method: "flows.create", params: ["id": "kept"])
+        XCTAssertEqual(rpcError { try d.handle(method: "auth.removePassword", params: ["password": "wrong"]) }?.code,
+                       "invalid_password")
+        XCTAssertEqual(try flowIDs(d), ["kept"])
+        _ = try d.handle(method: "auth.removePassword", params: ["password": "testpass"])
+        XCTAssertEqual(try flowIDs(d), ["kept"])
+    }
+
     func testEmptyRcloneConfDoesNotLockTheFolder() throws {
         try requireRclone()
         let dir = try tempDir()

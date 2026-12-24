@@ -109,15 +109,16 @@ public final class AppContainer: @unchecked Sendable {
             let rc = try RcloneClient(binaryPath: rcloneBinary, configPath: rcloneCfg, logger: log)
             store = st
             rclone = rc
-            syncEngine.attach(store: st, rclone: rc)
-            boardEngine.attach(store: st, sync: rc)
-            flowEngine.attach(store: st, syncEngine: syncEngine)
             // Once only: after a lock and unlock, a run may still be going.
+            // Before the engines attach, because a schedule may fire then.
             if closeInterruptedRuns {
                 closeInterruptedRuns = false
                 do { try st.closeInterruptedHistory() }
                 catch { log.warn("history: close interrupted runs", ("err", "\(error)")) }
             }
+            syncEngine.attach(store: st, rclone: rc)
+            boardEngine.attach(store: st, sync: rc)
+            flowEngine.attach(store: st, syncEngine: syncEngine)
         } catch {
             st.close()
             throw AppError.rcloneMissing(error)
