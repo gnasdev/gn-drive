@@ -630,7 +630,12 @@ impl Inner {
                     ("err", &raw_log),
                 ],
             );
-            let hist_err = truncate_string(&raw, 1000);
+            // History shows rclone's reason when it gave one; the full command
+            // line and output are in the log.
+            let hist_err = match rclone_reason(&err.result.stderr) {
+                Some(_) if !msg.is_empty() => msg.clone(),
+                _ => truncate_string(&raw, 1000),
+            };
             task.set_ended_at(ended_at);
             self.save_history(&history_done(
                 &task,
