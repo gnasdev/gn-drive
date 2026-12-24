@@ -4,6 +4,7 @@
 //! scrolls; the band and the pinned controls stay put. On a narrow window the
 //! band starts with a back arrow, which returns to the flow list.
 
+use crate::i18n::t;
 use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
 
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -21,14 +22,14 @@ pub(crate) fn open_page(
     let (title, description, pinned, body) = match this.panel {
         Panel::Closed => return None,
         Panel::Remotes => (
-            "Cloud accounts",
-            "Accounts your flows can sync with, such as Google Drive or a NAS.",
+            t("Cloud accounts"),
+            t("Accounts your flows can sync with, such as Google Drive or a NAS."),
             crate::remotes::pin_add(this).then(|| crate::remotes::pinned(cx)),
             crate::remotes::body(this, cx),
         ),
         Panel::Settings => (
-            "Settings",
-            "Preferences, the background service, past runs, and logs.",
+            t("Settings"),
+            t("Preferences, the background service, past runs, and logs."),
             Some(crate::settings::tabs(this, cx)),
             crate::settings::body(this, window, cx),
         ),

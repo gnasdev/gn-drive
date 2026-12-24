@@ -5,6 +5,7 @@
 //! and what the pinned save bar says. The view in `workspace.rs` renders this
 //! and does not invent a second grouping.
 
+use crate::i18n::{t, tf};
 use crate::sync_config::{FIELDS, FieldDef, FieldKind, SyncConfig};
 
 /// Preferred inspector width. Compact windows ignore it and use the full pane.
@@ -103,6 +104,7 @@ pub struct Present {
     pub unit: &'static str,
 }
 
+// i18n:table
 const PRESENTS: &[Present] = &[
     Present {
         key: "included_paths",
@@ -441,16 +443,17 @@ const PRESENTS: &[Present] = &[
         unit: "",
     },
 ];
+// i18n:end
 
 pub fn section_title(section: Section) -> &'static str {
     match section {
-        Section::Basics => "Basics",
-        Section::Schedule => "Schedule",
-        Section::WhatToSync => "What to sync",
-        Section::Safety => "Safety",
-        Section::Advanced => "Advanced",
-        Section::Connections => "Connections",
-        Section::Danger => "Danger zone",
+        Section::Basics => t("Basics"),
+        Section::Schedule => t("Schedule"),
+        Section::WhatToSync => t("What to sync"),
+        Section::Safety => t("Safety"),
+        Section::Advanced => t("Advanced"),
+        Section::Connections => t("Connections"),
+        Section::Danger => t("Danger zone"),
     }
 }
 
@@ -505,9 +508,9 @@ pub fn section_starts_open(section: Section) -> bool {
 pub fn section_tip(section: Section, open: bool) -> String {
     let title = section_title(section);
     if open {
-        format!("Hide {title} options")
+        tf("Hide {title} options", &[("title", &title)])
     } else {
-        format!("Show {title} options")
+        tf("Show {title} options", &[("title", &title)])
     }
 }
 
@@ -525,6 +528,7 @@ pub fn field_label(key: &str) -> &str {
                 .find(|def| def.key == key)
                 .map(|def| def.label)
         })
+        .map(t)
         .unwrap_or(key)
 }
 
@@ -573,13 +577,13 @@ pub fn number_error(kind: FieldKind, raw: &str) -> Option<&'static str> {
     match kind {
         FieldKind::Int => match raw.parse::<i64>() {
             Ok(value) if value >= 0 => None,
-            Ok(_) => Some("Use 0 or a positive whole number."),
-            Err(_) => Some("Enter a whole number, or leave this blank."),
+            Ok(_) => Some(t("Use 0 or a positive whole number.")),
+            Err(_) => Some(t("Enter a whole number, or leave this blank.")),
         },
         FieldKind::Double => match raw.parse::<f64>() {
             Ok(value) if value.is_finite() && value >= 0.0 => None,
-            Ok(_) => Some("Use 0 or a positive number."),
-            Err(_) => Some("Enter a number, or leave this blank."),
+            Ok(_) => Some(t("Use 0 or a positive number.")),
+            Err(_) => Some(t("Enter a number, or leave this blank.")),
         },
         _ => None,
     }
@@ -619,16 +623,24 @@ pub fn field_text_differs(kind: FieldKind, stored: &str, edited: &str) -> bool {
 }
 
 /// Tooltip on the unsaved dot beside the flow name.
+// i18n:table
 pub const UNSAVED_DOT_TIP: &str = "Unsaved changes — press ⌘S to save";
+// i18n:end
 
+// i18n:table
 pub const PATH_REQUIRED: &str = "Enter a path for this folder.";
+// i18n:end
+// i18n:table
 pub const SOURCE_REQUIRED: &str = "Enter a path for the source folder.";
+// i18n:end
+// i18n:table
 pub const TARGET_REQUIRED: &str = "Enter a path for the destination folder.";
+// i18n:end
 
 pub fn empty_state_copy() -> (&'static str, &'static str) {
     (
-        "Nothing selected",
-        "Click a folder or a connection on the canvas. Add a folder if the canvas is empty.",
+        t("Nothing selected"),
+        t("Click a folder or a connection on the canvas. Add a folder if the canvas is empty."),
     )
 }
 
@@ -644,31 +656,31 @@ pub struct SaveBar {
 }
 
 pub fn save_bar(unsaved: bool, running: bool, errors: &[String]) -> SaveBar {
-    let discard_tooltip = "Throw away unsaved changes and reload this flow";
+    let discard_tooltip = t("Throw away unsaved changes and reload this flow");
     let status = if unsaved {
-        "Unsaved changes"
+        t("Unsaved changes")
     } else {
-        "All changes saved"
+        t("All changes saved")
     };
     if running {
         return SaveBar {
             status,
-            note: Some("Read-only while running"),
+            note: Some(t("Read-only while running")),
             save_enabled: false,
             discard_enabled: false,
             show_discard: unsaved,
-            save_tooltip: "Stop the flow before saving changes.".into(),
-            discard_tooltip: "Stop the flow before discarding changes.",
+            save_tooltip: t("Stop the flow before saving changes.").into(),
+            discard_tooltip: t("Stop the flow before discarding changes."),
         };
     }
     if let Some(first) = errors.first() {
         return SaveBar {
-            status: "Unsaved changes",
+            status: t("Unsaved changes"),
             note: None,
             save_enabled: false,
             discard_enabled: true,
             show_discard: true,
-            save_tooltip: format!("Save is unavailable. {first}"),
+            save_tooltip: tf("Save is unavailable. {first}", &[("first", &first)]),
             discard_tooltip,
         };
     }
@@ -679,7 +691,7 @@ pub fn save_bar(unsaved: bool, running: bool, errors: &[String]) -> SaveBar {
             save_enabled: true,
             discard_enabled: true,
             show_discard: true,
-            save_tooltip: "Save this flow".into(),
+            save_tooltip: t("Save this flow").into(),
             discard_tooltip,
         }
     } else {
@@ -689,7 +701,7 @@ pub fn save_bar(unsaved: bool, running: bool, errors: &[String]) -> SaveBar {
             save_enabled: false,
             discard_enabled: false,
             show_discard: false,
-            save_tooltip: "Nothing to save.".into(),
+            save_tooltip: t("Nothing to save.").into(),
             discard_tooltip,
         }
     }

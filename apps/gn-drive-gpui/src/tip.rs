@@ -77,7 +77,7 @@ pub(crate) fn icon_of(glyph: &str) -> IconName {
 fn tip_text(text: impl Into<SharedString>, shortcut: Option<&str>) -> SharedString {
     let text = text.into();
     match shortcut {
-        Some(keys) => format!("{text}  {keys}").into(),
+        Some(keys) => format!("{text}  {keys}").into(), // i18n:off Layout only.
         None => text,
     }
 }

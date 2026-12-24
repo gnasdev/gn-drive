@@ -3,6 +3,7 @@
 //! Selected with `GN_DRIVE_BACKEND=stdio`, and the only real backend when the
 //! `core` feature is off. The in-process core is the default otherwise.
 
+use crate::i18n::{t, tf};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -74,8 +75,8 @@ impl Backend for StdioBackend {
                 .write_all(line.as_bytes())
                 .and_then(|_| writer.write_all(b"\n"))
                 .and_then(|_| writer.flush())
-                .map_err(|error| format!("engine write failed: {error}")),
-            None => Err("engine is not connected".into()),
+                .map_err(|error| tf("engine write failed: {error}", &[("error", &error)])),
+            None => Err(t("engine is not connected").into()),
         }
     }
 
@@ -141,8 +142,9 @@ fn resolve_binary() -> Result<PathBuf, String> {
             if candidate.is_file() {
                 return Ok(candidate);
             }
-            return Err(format!(
-                "GN_DRIVE_BIN points at {path}, which is not a file."
+            return Err(tf(
+                "GN_DRIVE_BIN points at {path}, which is not a file.",
+                &[("path", &path)],
             ));
         }
     }
@@ -174,12 +176,12 @@ fn resolve_binary() -> Result<PathBuf, String> {
             }
         }
     }
-    Err(
+    Err(t(
         "The stdio engine fallback needs the `gn-drive` CLI, but it was not found. \
          Put `gn-drive` on PATH or set GN_DRIVE_BIN, or unset GN_DRIVE_BACKEND to use \
-         the built-in engine."
-            .to_string(),
+         the built-in engine.",
     )
+    .to_string())
 }
 
 fn spawn_supervisor(shared: Arc<Shared>) {
@@ -217,7 +219,10 @@ fn spawn_supervisor(shared: Arc<Shared>) {
                 Err(error) => {
                     shared.set_status(LinkStatus::Fatal {
                         code: "spawn_failed".into(),
-                        message: format!("Could not start {}: {error}", binary.display()),
+                        message: tf(
+                            "Could not start {1}: {error}",
+                            &[("1", &binary.display()), ("error", &error)],
+                        ),
                         holder: None,
                     });
                     shared.fatal.store(true, Ordering::SeqCst);
@@ -316,8 +321,8 @@ fn spawn_supervisor(shared: Arc<Shared>) {
             };
             let delay = [1u64, 2, 4, 8, 16, 30][attempt.min(5)];
             let reason = match exit {
-                Some(status) => format!("engine exited ({status})"),
-                None => "engine exited".into(),
+                Some(status) => tf("engine exited ({status})", &[("status", &status)]),
+                None => t("engine exited").into(),
             };
             shared.set_status(LinkStatus::Restarting {
                 delay,

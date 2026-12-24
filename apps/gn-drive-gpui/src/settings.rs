@@ -2,6 +2,10 @@
 //! the engine last reported, a loading state until the first answer, and
 //! `settings_error` when a read failed.
 
+use crate::i18n::{t, tf};
+use crate::prefs::{self, Language};
+use crate::tip::tip_select;
+use ns_ui::SelectOption;
 use std::rc::Rc;
 
 use gpui::{AnyElement, Context, HighlightStyle, SharedString, Window, div, prelude::*, px};
@@ -19,6 +23,7 @@ use crate::states::{self, Region, chip};
 use crate::tip::{Look, tab, tip_button, tip_button_off, tip_icon, tip_on, tip_switch};
 use crate::{AskAction, GnDriveWindow, Overlay, Panel, SettingsTab, Severity};
 
+// i18n:table
 const TABS: [(SettingsTab, &str, &str, &str); 5] = [
     (
         SettingsTab::General,
@@ -46,6 +51,7 @@ const TABS: [(SettingsTab, &str, &str, &str); 5] = [
     ),
     (SettingsTab::About, "globe", "About", "Version and updates"),
 ];
+// i18n:end
 
 /// Labelled tabs, so a narrow page never hides the words. Each has a tooltip.
 pub(crate) fn tabs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
@@ -57,7 +63,7 @@ pub(crate) fn tabs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
         .underline()
         .small()
         .selected_index(at)
-        .children(TABS.map(|(_, glyph, label, tip)| tip_on(tab(glyph, label), tip, None)))
+        .children(TABS.map(|(_, glyph, label, tip)| tip_on(tab(glyph, t(label)), t(tip), None)))
         .on_click(cx.listener(|this, index: &usize, _, cx| {
             if let Some((tab, ..)) = TABS.get(*index) {
                 this.pick_settings_tab(*tab, cx);
@@ -147,22 +153,22 @@ fn sentence_label(raw: &str) -> String {
             out.push_str(chars.as_str());
             out
         }
-        None => "Check".into(),
+        None => t("Check").into(),
     }
 }
 
 fn status_words(status: &str) -> String {
     match status {
-        "" | "unknown" => "Unknown".into(),
-        "ok" | "pass" | "passed" | "healthy" => "Passed".into(),
-        "info" => "Info".into(),
-        "warn" | "warning" => "Needs attention".into(),
-        "skipped" => "Skipped".into(),
-        "running" => "Running".into(),
-        "cancelled" | "canceled" => "Stopped".into(),
-        "completed" => "Completed".into(),
-        "idle" => "Idle".into(),
-        "failed" | "error" | "fail" => "Failed".into(),
+        "" | "unknown" => t("Unknown").into(),
+        "ok" | "pass" | "passed" | "healthy" => t("Passed").into(),
+        "info" => t("Info").into(),
+        "warn" | "warning" => t("Needs attention").into(),
+        "skipped" => t("Skipped").into(),
+        "running" => t("Running").into(),
+        "cancelled" | "canceled" => t("Stopped").into(),
+        "completed" => t("Completed").into(),
+        "idle" => t("Idle").into(),
+        "failed" | "error" | "fail" => t("Failed").into(),
         other => {
             let mut chars = other.chars();
             match chars.next() {
@@ -172,7 +178,7 @@ fn status_words(status: &str) -> String {
                     out.push_str(chars.as_str());
                     out
                 }
-                None => "Unknown".into(),
+                None => t("Unknown").into(),
             }
         }
     }
@@ -187,8 +193,8 @@ fn error_card(message: &str, cx: &mut Context<GnDriveWindow>) -> AnyElement {
         tip_button(
             "settings-retry",
             "refresh",
-            "Retry",
-            "Load this information again",
+            t("Retry"),
+            t("Load this information again"),
             None,
             Look::Primary,
             cx.listener(|this, _, _, cx| {
@@ -213,7 +219,68 @@ fn tone_for_status(status: &str) -> Tone {
     }
 }
 
+// i18n:table
+/// The engine names its health checks in English; its ids do not change.
+const CHECK_LABELS: &[(&str, &str)] = &[
+    ("rclone_binary", "Rclone program"),
+    ("rclone_version", "Rclone version"),
+    ("config_dir", "Settings folder"),
+    ("database", "Database"),
+    ("auth", "Password"),
+    ("remotes", "Cloud accounts"),
+    ("profiles", "Profiles"),
+];
+// i18n:end
+
+/// The check's name in the current language; in English, what the engine said.
+fn check_label(id: &str, engine: String) -> String {
+    CHECK_LABELS
+        .iter()
+        .find(|(known, _)| prefs::is_vi() && *known == id)
+        .map_or(engine, |(_, english)| t(english).to_string())
+}
+
 // MARK: - General
+
+/// The same three choices as View > Language.
+fn language_row(cx: &mut Context<GnDriveWindow>) -> AnyElement {
+    let entity = cx.entity();
+    let hint = t("Match System follows the language set in macOS.");
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_2()
+        .py_1()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(div().text_sm().child(t("Language")))
+                .child(crate::text::wrap_muted(hint)),
+        )
+        .child(div().w(px(180.)).flex_shrink_0().child(tip_select(
+            "set-language",
+            vec![
+                SelectOption::new(Language::System.key(), t("Match System")),
+                SelectOption::new(Language::English.key(), "English"),
+                SelectOption::new(Language::Vietnamese.key(), "Tiếng Việt"),
+            ],
+            Some(prefs::language().key()),
+            t("Language"),
+            hint,
+            false,
+            move |value: &SharedString, _, cx| {
+                let language = Language::from_key(value);
+                entity.update(cx, |this, cx| this.pick_language(language, cx));
+            },
+        )))
+        .into_any_element()
+}
 
 fn switch_row(
     id: &'static str,
@@ -274,7 +341,7 @@ fn path_row(id: &'static str, label: &'static str, path: &str, mono: &SharedStri
                             ns_ui::display_path(path)
                         },
                         if path.is_empty() {
-                            "No path yet".to_string()
+                            t("No path yet").to_string()
                         } else {
                             path.to_string()
                         },
@@ -287,7 +354,7 @@ fn path_row(id: &'static str, label: &'static str, path: &str, mono: &SharedStri
             row.child(tip_icon(
                 id,
                 "reveal",
-                format!("Show “{label}” in Finder"),
+                tf("Show “{label}” in Finder", &[("label", &label)]),
                 None,
                 IconTone::Quiet,
                 move |_, _, _| ns_ui::reveal(&target),
@@ -308,36 +375,37 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
     let paths = this.engine_paths();
 
     let mut body = column()
-        .child(section_label("Preferences"))
+        .child(section_label(t("Preferences")))
+        .child(language_row(cx))
         .child(switch_row(
             "set-notifications",
-            "Notifications",
-            "Tell me when a run finishes or fails.",
+            t("Notifications"),
+            t("Tell me when a run finishes or fails."),
             "notificationsEnabled",
             settings.notifications_enabled,
             cx,
         ))
         .child(switch_row(
             "set-debug",
-            "Debug mode",
-            "Write extra-detailed technical logs. Turn on only if support asks you to.",
+            t("Debug mode"),
+            t("Write extra-detailed technical logs. Turn on only if support asks you to."),
             "debugMode",
             settings.debug_mode,
             cx,
         ))
         .child(switch_row(
             "set-tray",
-            "Minimize to tray",
-            "Closing the window hides GN Drive so syncs keep running. Quit still exits.",
+            t("Minimize to tray"),
+            t("Closing the window hides GN Drive so syncs keep running. Quit still exits."),
             "minimizeToTray",
             settings.minimize_to_tray,
             cx,
         ))
-        .child(section_label("Security"));
+        .child(section_label(t("Security")));
 
     if auth.enabled {
         body = body
-            .child(hint("A password protects GN Drive."))
+            .child(hint(t("A password protects GN Drive.")))
             .child(
                 div()
                     .flex()
@@ -347,18 +415,18 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                     .child(tip_button(
                         "set-lock",
                         "eye-off",
-                        "Lock now",
-                        "Lock GN Drive now; you will need the password to open it again",
+                        t("Lock now"),
+                        t("Lock GN Drive now; you will need the password to open it again"),
                         Some("⌘⇧L"),
                         Look::Quiet,
                         cx.listener(|this, _, _, cx| {
                             this.ask = Some((
                                 Ask {
-                                    title: "Lock GN Drive?".into(),
-                                    message: "You will need the password to open it again. \
-                                              Running flows keep going."
+                                    title: t("Lock GN Drive?").into(),
+                                    message: t("You will need the password to open it again. \
+                                              Running flows keep going.")
                                         .into(),
-                                    confirm: "Lock".into(),
+                                    confirm: t("Lock").into(),
                                     confirm_icon: "eye-off",
                                     destructive: false,
                                 },
@@ -370,8 +438,8 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                     .child(tip_button(
                         "set-change-password",
                         "user",
-                        "Change password",
-                        "Choose a new master password",
+                        t("Change password"),
+                        t("Choose a new master password"),
                         None,
                         Look::Quiet,
                         cx.listener(|this, _, _, cx| {
@@ -386,18 +454,18 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                     .child(tip_button(
                         "set-remove-password",
                         "trash",
-                        "Remove password",
-                        "Stop asking for a password when GN Drive opens. You will confirm your current password first",
+                        t("Remove password"),
+                        t("Stop asking for a password when GN Drive opens. You will confirm your current password first"),
                         None,
                         Look::QuietDanger,
                         cx.listener(|this, _, _, cx| {
                             this.ask = Some((
                                 Ask {
-                                    title: "Remove password?".into(),
-                                    message: "GN Drive opens without a password afterwards. \
-                                              You will confirm the current password next."
+                                    title: t("Remove password?").into(),
+                                    message: t("GN Drive opens without a password afterwards. \
+                                              You will confirm the current password next.")
                                         .into(),
-                                    confirm: "Continue".into(),
+                                    confirm: t("Continue").into(),
                                     confirm_icon: "trash",
                                     destructive: true,
                                 },
@@ -408,33 +476,38 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                     )),
             );
     } else {
-        body = body.child(hint("No password is set. GN Drive opens without one."));
+        body = body.child(hint(t("No password is set. GN Drive opens without one.")));
     }
 
     let mono = cx.theme().mono_font_family.clone();
-    body.child(section_label("Files"))
+    body.child(section_label(t("Files")))
         .child(path_row(
             "reveal-config",
-            "Settings folder",
+            t("Settings folder"),
             &paths.config_dir,
             &mono,
         ))
         .child(path_row(
             "reveal-db",
-            "Run history database",
+            t("Run history database"),
             &paths.db_path,
             &mono,
         ))
         .child(path_row(
             "reveal-rclone",
-            "Connection settings file",
+            t("Connection settings file"),
             &paths.rclone_config_path,
             &mono,
         ))
-        .child(path_row("reveal-logs", "Log folder", &paths.log_dir, &mono))
+        .child(path_row(
+            "reveal-logs",
+            t("Log folder"),
+            &paths.log_dir,
+            &mono,
+        ))
         .child(path_row(
             "reveal-working",
-            "Working folder",
+            t("Working folder"),
             &paths.working_dir,
             &mono,
         ))
@@ -449,15 +522,15 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
     if let Some(error) = &this.settings_error {
         body = body.child(error_card(error, cx));
     }
-    body = body.child(section_label("Background service"));
-    body = body.child(hint(
+    body = body.child(section_label(t("Background service")));
+    body = body.child(hint(t(
         "The background service runs your scheduled flows even when this window is closed.",
-    ));
+    )));
 
     match &this.service {
         None => {
             if this.settings_error.is_none() {
-                body = body.child(working("Reading service status"));
+                body = body.child(working(t("Reading service status")));
                 body = body.child(states::loading_block("service-skeleton", 3));
             }
         }
@@ -467,14 +540,14 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
             let mut chips = div().flex().flex_wrap().gap_1().px_2();
             chips = chips.child(chip(
                 if installed {
-                    "Installed"
+                    t("Installed")
                 } else {
-                    "Not installed"
+                    t("Not installed")
                 },
                 if installed { Tone::Ok } else { Tone::Neutral },
             ));
             chips = chips.child(chip(
-                if running { "Running" } else { "Stopped" },
+                if running { t("Running") } else { t("Stopped") },
                 if running { Tone::Ok } else { Tone::Warn },
             ));
             if !status.mode.is_empty() {
@@ -488,12 +561,12 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                 body = body.child(value_row("PID", status.pid.to_string()));
             }
             if !status.label.is_empty() {
-                body = body.child(value_row("Label", status.label.clone()));
+                body = body.child(value_row(t("Label"), status.label.clone()));
             }
             if !status.plist_path.is_empty() {
                 body = body.child(path_row(
                     "reveal-plist",
-                    "Service file",
+                    t("Service file"),
                     &status.plist_path,
                     &cx.theme().mono_font_family,
                 ));
@@ -504,12 +577,12 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                 actions = actions.child(tip_button(
                     "service-install",
                     "download",
-                    "Install",
-                    "Install the background service so scheduled flows run even when this window is closed",
+                    t("Install"),
+                    t("Install the background service so scheduled flows run even when this window is closed"),
                     None,
                     Look::Primary,
                     cx.listener(|this, _, _, cx| {
-                        this.service_action("service.install", "Service installed", cx)
+                        this.service_action("service.install", t("Service installed"), cx)
                     }),
                 ));
             } else {
@@ -518,53 +591,53 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                         .child(tip_button(
                             "service-stop",
                             "stop",
-                            "Stop",
-                            "Stop the background service. Scheduled flows pause until you start it",
+                            t("Stop"),
+                            t("Stop the background service. Scheduled flows pause until you start it"),
                             None,
                             Look::Quiet,
                             cx.listener(|this, _, _, cx| {
-                                this.service_action("service.stop", "Service stopped", cx)
+                                this.service_action("service.stop", t("Service stopped"), cx)
                             }),
                         ))
                         .child(tip_button(
                             "service-restart",
                             "restart",
-                            "Restart",
-                            "Stop and start the background service again",
+                            t("Restart"),
+                            t("Stop and start the background service again"),
                             None,
                             Look::Quiet,
                             cx.listener(|this, _, _, cx| {
-                                this.service_action("service.restart", "Service restarted", cx)
+                                this.service_action("service.restart", t("Service restarted"), cx)
                             }),
                         ));
                 } else {
                     actions = actions.child(tip_button(
                         "service-start",
                         "play",
-                        "Start",
-                        "Start the background service so scheduled flows run",
+                        t("Start"),
+                        t("Start the background service so scheduled flows run"),
                         None,
                         Look::Primary,
                         cx.listener(|this, _, _, cx| {
-                            this.service_action("service.start", "Service started", cx)
+                            this.service_action("service.start", t("Service started"), cx)
                         }),
                     ));
                 }
                 actions = actions.child(tip_button(
                     "service-uninstall",
                     "trash",
-                    "Uninstall",
-                    "Remove the background service. Scheduled flows stop running when GN Drive is closed",
+                    t("Uninstall"),
+                    t("Remove the background service. Scheduled flows stop running when GN Drive is closed"),
                     None,
                     Look::Danger,
                     cx.listener(|this, _, _, cx| {
                         this.ask = Some((
                             Ask {
-                                title: "Uninstall service?".into(),
-                                message: "Scheduled flows stop running in the background \
-                                          until the service is installed again."
+                                title: t("Uninstall service?").into(),
+                                message: t("Scheduled flows stop running in the background \
+                                          until the service is installed again.")
                                     .into(),
-                                confirm: "Uninstall".into(),
+                                confirm: t("Uninstall").into(),
                                 confirm_icon: "trash",
                                 destructive: true,
                             },
@@ -578,7 +651,7 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         }
     }
 
-    body = body.child(section_label("Health"));
+    body = body.child(section_label(t("Health")));
     match &this.health {
         None => {
             if this.settings_error.is_none() {
@@ -587,11 +660,11 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         }
         Some(health) => {
             let (label, tone) = if !health.present {
-                ("No heartbeat", Tone::Neutral)
+                (t("No heartbeat"), Tone::Neutral)
             } else if health.stale {
-                ("Stale", Tone::Warn)
+                (t("Stale"), Tone::Warn)
             } else {
-                ("Healthy", Tone::Ok)
+                (t("Healthy"), Tone::Ok)
             };
             let mut card = card().child(
                 div()
@@ -614,7 +687,10 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                 let full = if explained.text == health.last_error {
                     explained.text.clone()
                 } else {
-                    format!("{}\nDetails: {}", explained.text, health.last_error)
+                    tf(
+                        "{1}\nDetails: {2}",
+                        &[("1", &explained.text), ("2", &health.last_error)],
+                    )
                 };
                 card = card.child(crate::text::wrap_err_tip(
                     "health-error",
@@ -627,28 +703,28 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                     card = card.child(value_row("PID", health.pid.to_string()));
                 }
                 if !health.mode.is_empty() {
-                    card = card.child(value_row("Mode", sentence_label(&health.mode)));
+                    card = card.child(value_row(t("Mode"), sentence_label(&health.mode)));
                 }
                 if health.uptime_secs > 0 {
                     card = card.child(value_row(
-                        "Uptime",
+                        t("Uptime"),
                         human_duration(health.uptime_secs as f64),
                     ));
                 }
                 if let Some(at) = &health.last_heartbeat {
-                    card = card.child(value_row("Last heartbeat", at.clone()));
+                    card = card.child(value_row(t("Last heartbeat"), at.clone()));
                 }
                 if let Some(at) = &health.last_sync_at {
-                    card = card.child(value_row("Last sync", at.clone()));
+                    card = card.child(value_row(t("Last sync"), at.clone()));
                 }
                 if let Some(at) = &health.next_schedule_at {
-                    card = card.child(value_row("Next scheduled run", at.clone()));
+                    card = card.child(value_row(t("Next scheduled run"), at.clone()));
                 }
                 if !health.active_tasks.is_empty() {
-                    card = card.child(value_row("Active tasks", health.active_tasks.join(", ")));
+                    card = card.child(value_row(t("Active tasks"), health.active_tasks.join(", ")));
                 }
             } else {
-                card = card.child(hint("The service has not reported in."));
+                card = card.child(hint(t("The service has not reported in.")));
             }
             body = body.child(card);
         }
@@ -679,9 +755,9 @@ fn history_empty(cx: &mut Context<GnDriveWindow>) -> AnyElement {
         tip_button(
             "history-empty-back",
             "back",
-            "Show my flows",
-            "Go back to your flows so you can run one",
-            Some("Esc"),
+            t("Show my flows"),
+            t("Go back to your flows so you can run one"),
+            Some(t("Esc")),
             Look::Primary,
             cx.listener(|this, _, _, cx| {
                 this.panel = Panel::Closed;
@@ -695,7 +771,7 @@ fn history_error_block(this: &GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
     let sentence = this
         .history_error
         .clone()
-        .unwrap_or_else(|| "Could not load run history.".into());
+        .unwrap_or_else(|| t("Could not load run history.").into());
     let code = this.history_error_code.clone().unwrap_or_default();
     states::error_block(
         "history-error",
@@ -704,8 +780,8 @@ fn history_error_block(this: &GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
         tip_button(
             "history-retry",
             "refresh",
-            "Retry",
-            "Load run history again",
+            t("Retry"),
+            t("Load run history again"),
             None,
             Look::Primary,
             cx.listener(|this, _, _, cx| {
@@ -732,16 +808,16 @@ fn history(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
     list = list.child(div().flex().justify_end().child(tip_button(
         "history-clear",
         "trash",
-        "Clear history",
-        "Delete the list of past runs. Your flows and cloud accounts are kept",
+        t("Clear history"),
+        t("Delete the list of past runs. Your flows and cloud accounts are kept"),
         None,
         Look::OutlineDanger,
         cx.listener(|this, _, _, cx| {
             this.ask = Some((
                 Ask {
-                    title: "Clear history?".into(),
-                    message: "Every recorded run is removed from this list. Your flows and cloud accounts are kept. This cannot be undone.".into(),
-                    confirm: "Clear history".into(),
+                    title: t("Clear history?").into(),
+                    message: t("Every recorded run is removed from this list. Your flows and cloud accounts are kept. This cannot be undone.").into(),
+                    confirm: t("Clear history").into(),
                     confirm_icon: "trash",
                     destructive: true,
                 },
@@ -770,7 +846,7 @@ fn history(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
             meta.push(human_bytes(entry.bytes));
         }
         if entry.files > 0 {
-            meta.push(format!("{} files", entry.files));
+            meta.push(tf("{1} files", &[("1", &entry.files)]));
         }
         let mut row = card()
             .child(
@@ -786,7 +862,7 @@ fn history(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                     )))
                     .child(chip(
                         if entry.state.is_empty() {
-                            "Idle"
+                            t("Idle")
                         } else {
                             status_label(&entry.state)
                         },
@@ -805,14 +881,17 @@ fn history(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         }
         if entry.errors > 0 || !entry.error_message.is_empty() {
             let (shown, full) = if entry.error_message.is_empty() {
-                let text = format!("{} errors.", entry.errors);
+                let text = tf("{1} errors.", &[("1", &entry.errors)]);
                 (text.clone(), text)
             } else {
                 let explained = crate::format::explain("", &entry.error_message);
                 let full = if explained.text == entry.error_message {
                     explained.text.clone()
                 } else {
-                    format!("{}\nDetails: {}", explained.text, entry.error_message)
+                    tf(
+                        "{1}\nDetails: {2}",
+                        &[("1", &explained.text), ("2", &entry.error_message)],
+                    )
                 };
                 (explained.text, full)
             };
@@ -865,14 +944,14 @@ fn log_text(lines: &[crate::engine::LogLine]) -> String {
         }
         if matches!(level.as_str(), "error" | "fatal" | "panic") {
             let explained = crate::format::explain("", &line.msg);
-            out.push_str(&format!("{time} {} {}", line.level, explained.text));
+            out.push_str(&format!("{time} {} {}", line.level, explained.text)); // i18n:off Layout only.
             if explained.text != line.msg {
                 out.push('\n');
                 out.push_str(DETAILS);
                 out.push_str(&line.msg);
             }
         } else {
-            out.push_str(&format!("{time} {:<5} {}", line.level, line.msg));
+            out.push_str(&format!("{time} {:<5} {}", line.level, line.msg)); // i18n:off Layout only.
         }
     }
     out
@@ -889,30 +968,30 @@ fn logs(
         body = body.child(error_card(error, cx));
     }
 
-    body = body.child(section_label("Health checks"));
+    body = body.child(section_label(t("Health checks")));
     match &this.doctor {
         None => {
             if this.settings_error.is_none() {
-                body = body.child(working("Running checks"));
+                body = body.child(working(t("Running checks")));
                 body = body.child(states::loading_block("doctor-skeleton", 4));
             }
         }
         Some(report) => {
             body = body.child(div().px_2().child(chip(
                 if report.ok {
-                    "All checks passed"
+                    t("All checks passed")
                 } else {
-                    "Needs attention"
+                    t("Needs attention")
                 },
                 if report.ok { Tone::Ok } else { Tone::Warn },
             )));
             if report.checks.is_empty() {
-                body = body.child(hint("The engine returned no checks."));
+                body = body.child(hint(t("The engine returned no checks.")));
             }
             if !report.data_files.is_empty() {
-                body = body.child(section_label("Data files"));
+                body = body.child(section_label(t("Data files")));
                 body = body.child(hint(
-                    "These files live in the settings folder. They hold your password setup, history, and connection settings.",
+                    t("These files live in the settings folder. They hold your password setup, history, and connection settings."),
                 ));
                 for file in &report.data_files {
                     body = body.child(div().px_2().child(crate::text::clip(
@@ -927,7 +1006,7 @@ fn logs(
                 } else {
                     check.label.clone()
                 };
-                let label = sentence_label(&raw_label);
+                let label = check_label(&check.id, sentence_label(&raw_label));
                 body = body.child(
                     card()
                         .child(
@@ -968,11 +1047,11 @@ fn logs(
         "logs-filter",
         "alert",
         if this.log_errors_only {
-            "Showing problems"
+            t("Showing problems")
         } else {
-            "Showing all lines"
+            t("Showing all lines")
         },
-        "Switch between every log line and warnings plus errors",
+        t("Switch between every log line and warnings plus errors"),
         None,
         Look::Quiet,
         cx.listener(|this, _, _, cx| {
@@ -986,11 +1065,11 @@ fn logs(
         .flex()
         .items_center()
         .gap_1()
-        .child(div().flex_1().min_w_0().child(section_label("Log")));
+        .child(div().flex_1().min_w_0().child(section_label(t("Log"))));
     header = header.child(tip_icon(
         "logs-refresh",
         "refresh",
-        "Load the newest log lines",
+        t("Load the newest log lines"),
         None,
         IconTone::Quiet,
         cx.listener(|this, _, _, cx| {
@@ -1003,7 +1082,7 @@ fn logs(
         header = header.child(tip_icon(
             "logs-copy",
             "copy",
-            "Copy the log text to the clipboard so you can paste it into a message",
+            t("Copy the log text to the clipboard so you can paste it into a message"),
             None,
             IconTone::Quiet,
             move |_, _, cx| {
@@ -1016,9 +1095,9 @@ fn logs(
                             Severity::Warning
                         },
                         if copied {
-                            "Log copied"
+                            t("Log copied")
                         } else {
-                            "Could not copy the log"
+                            t("Could not copy the log")
                         },
                         cx,
                     );
@@ -1047,7 +1126,7 @@ fn logs(
             let sentence = this
                 .logs_error
                 .clone()
-                .unwrap_or_else(|| "Could not load the log.".into());
+                .unwrap_or_else(|| t("Could not load the log.").into());
             let code = this.logs_error_code.clone().unwrap_or_default();
             body = body.child(states::error_block(
                 "logs-error",
@@ -1056,8 +1135,8 @@ fn logs(
                 tip_button(
                     "logs-retry",
                     "refresh",
-                    "Retry",
-                    "Load the log again",
+                    t("Retry"),
+                    t("Load the log again"),
                     None,
                     Look::Primary,
                     cx.listener(|this, _, _, cx| {
@@ -1076,8 +1155,8 @@ fn logs(
                 tip_button(
                     "logs-empty-refresh",
                     "refresh",
-                    "Refresh",
-                    "Check again for new log lines",
+                    t("Refresh"),
+                    t("Check again for new log lines"),
                     None,
                     Look::Primary,
                     cx.listener(|this, _, _, cx| {
@@ -1092,7 +1171,10 @@ fn logs(
                 return body.into_any_element();
             };
             if page.dropped > 0 {
-                body = body.child(hint(format!("{} older lines were dropped.", page.dropped)));
+                body = body.child(hint(tf(
+                    "{1} older lines were dropped.",
+                    &[("1", &page.dropped)],
+                )));
             }
             let text = log_text(&page.lines);
             if this.log_shown != text {
@@ -1120,9 +1202,9 @@ fn logs(
 fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
     let mut body = column()
         .child(section_label("GN Drive"))
-        .child(value_row("Version", this.version()))
+        .child(value_row(t("Version"), this.version()))
         .child(value_row("rclone", this.rclone_version()))
-        .child(section_label("Updates"));
+        .child(section_label(t("Updates")));
 
     let available = this
         .update
@@ -1134,8 +1216,8 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
         actions = actions.child(tip_button_off(
             "update-check",
             "refresh",
-            "Checking…",
-            "Looking online for a newer version of GN Drive",
+            t("Checking…"),
+            t("Looking online for a newer version of GN Drive"),
             None,
             Look::Quiet,
         ));
@@ -1143,8 +1225,8 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
         actions = actions.child(tip_button(
             "update-check",
             "refresh",
-            "Check for updates",
-            "Look online for a newer version of GN Drive",
+            t("Check for updates"),
+            t("Look online for a newer version of GN Drive"),
             None,
             Look::Quiet,
             cx.listener(|this, _, _, cx| this.check_update(cx)),
@@ -1154,18 +1236,18 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
         actions = actions.child(tip_button(
             "update-apply",
             "download",
-            "Apply update",
-            "Download the new version and install it over this one",
+            t("Apply update"),
+            t("Download the new version and install it over this one"),
             None,
             Look::Primary,
             cx.listener(|this, _, _, cx| {
                 this.ask = Some((
                     Ask {
-                        title: "Apply update?".into(),
-                        message: "GN Drive downloads the new version and replaces itself. \
-                                  Restart it afterwards to finish."
-                            .into(),
-                        confirm: "Apply update".into(),
+                        title: t("Apply update?").into(),
+                        message: t("GN Drive downloads the new version and replaces itself. \
+                                  Restart it afterwards to finish.")
+                        .into(),
+                        confirm: t("Apply update").into(),
                         confirm_icon: "download",
                         destructive: false,
                     },
@@ -1178,7 +1260,7 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
     body = body.child(actions);
 
     if this.update_text.is_empty() {
-        body = body.child(hint("Check to see whether a newer release exists."));
+        body = body.child(hint(t("Check to see whether a newer release exists.")));
     } else {
         let mut card = card().child(crate::text::wrap(this.update_text.clone()).text_sm());
         if let Some(update) = &this.update {
@@ -1188,9 +1270,9 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
                     .gap_1()
                     .child(chip(
                         if update.update_available {
-                            "Update available"
+                            t("Update available")
                         } else {
-                            "Up to date"
+                            t("Up to date")
                         },
                         if update.update_available {
                             Tone::Accent
@@ -1199,13 +1281,16 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
                         },
                     ))
                     .when(!update.latest.is_empty(), |row| {
-                        row.child(chip(format!("latest {}", update.latest), Tone::Neutral))
+                        row.child(chip(
+                            tf("latest {1}", &[("1", &update.latest)]),
+                            Tone::Neutral,
+                        ))
                     }),
             );
             if !update.checked_at.is_empty() {
-                card = card.child(crate::text::wrap_muted(format!(
-                    "Checked {}",
-                    update.checked_at
+                card = card.child(crate::text::wrap_muted(tf(
+                    "Checked {1}",
+                    &[("1", &update.checked_at)],
                 )));
             }
         }
@@ -1219,8 +1304,8 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
                     .child(tip_button(
                         "update-open",
                         "globe",
-                        "Open release",
-                        "Open the release page in your web browser",
+                        t("Open release"),
+                        t("Open the release page in your web browser"),
                         None,
                         Look::Quiet,
                         move |_, _, _| ns_ui::open_url(&url),
@@ -1228,8 +1313,8 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
                     .child(tip_button(
                         "update-copy",
                         "copy",
-                        "Copy link",
-                        "Copy the download link for this release to the clipboard",
+                        t("Copy link"),
+                        t("Copy the download link for this release to the clipboard"),
                         None,
                         Look::Quiet,
                         move |_, _, _| {

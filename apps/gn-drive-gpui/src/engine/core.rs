@@ -6,6 +6,7 @@
 //! thread, every request runs on a small worker pool, and pushed events are
 //! forwarded by their own thread. All three feed the same [`Inbox`].
 
+use crate::i18n::{t, tf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -170,7 +171,7 @@ impl CoreBackend {
         thread::Builder::new()
             .name("gn-drive.core.start".into())
             .spawn(move || start(shared, config, generation))
-            .expect("spawn engine start-up thread");
+            .expect("spawn engine start-up thread"); // i18n:off Panic text.
     }
 }
 
@@ -191,11 +192,14 @@ impl Backend for CoreBackend {
                 self.shared.in_flight.fetch_add(1, Ordering::SeqCst);
                 running.jobs.send(job).map_err(|_| {
                     self.shared.in_flight.fetch_sub(1, Ordering::SeqCst);
-                    "engine is shutting down".to_string()
+                    t("engine is shutting down").to_string()
                 })
             }
-            Phase::Failed(message) => Err(format!("engine is not running: {message}")),
-            Phase::Stopped => Err("engine is stopped".into()),
+            Phase::Failed(message) => Err(tf(
+                "engine is not running: {message}",
+                &[("message", &message)],
+            )),
+            Phase::Stopped => Err(t("engine is stopped").into()),
         }
     }
 
@@ -242,7 +246,10 @@ impl Backend for CoreBackend {
                 if let Err(error) = config.launchd.stop(&ServiceSpec::default()) {
                     shared.fail(
                         "instance_busy",
-                        format!("The background service did not stop: {error}"),
+                        tf(
+                            "The background service did not stop: {error}",
+                            &[("error", &error)],
+                        ),
                         Some("service".into()),
                     );
                     return;
@@ -251,7 +258,9 @@ impl Backend for CoreBackend {
                 wait_for_lock(&config, SERVICE_STOP_WAIT);
                 start(shared, config, generation);
             })
+            // i18n:off Panic text.
             .expect("spawn service stop thread");
+        // i18n:on
     }
 
     fn shutdown(&self) {
@@ -296,7 +305,9 @@ fn resume_service(shared: &Shared, config: &CoreConfig) {
     if shared.resume_service.swap(false, Ordering::SeqCst)
         && let Err(error) = config.launchd.start(&ServiceSpec::default())
     {
+        // i18n:off Written to the log on the way out.
         eprintln!("gn-drive: the background service did not start again: {error}");
+        // i18n:on
     }
 }
 
@@ -333,7 +344,7 @@ fn start(shared: Arc<Shared>, config: Arc<CoreConfig>, generation: usize) {
             if shared.generation.load(Ordering::SeqCst) == generation {
                 shared.fail(
                     "init_failed",
-                    "initialization failed: the engine panicked during start-up".into(),
+                    t("initialization failed: the engine panicked during start-up").into(),
                     None,
                 );
             }
@@ -387,7 +398,7 @@ fn start(shared: Arc<Shared>, config: Arc<CoreConfig>, generation: usize) {
         thread::Builder::new()
             .name(format!("gn-drive.core.worker-{index}"))
             .spawn(move || work(&shared, &dispatcher, &queue))
-            .expect("spawn engine worker");
+            .expect("spawn engine worker"); // i18n:off Panic text.
     }
     {
         let shared = shared.clone();
@@ -415,7 +426,7 @@ fn start(shared: Arc<Shared>, config: Arc<CoreConfig>, generation: usize) {
                     }
                 }
             })
-            .expect("spawn engine event forwarder");
+            .expect("spawn engine event forwarder"); // i18n:off Panic text.
     }
 
     container.sync_engine.start();
@@ -432,7 +443,7 @@ fn build(config: &CoreConfig) -> Result<Built, StartError> {
     if config.check_legacy_app && RpcService::is_app_running() {
         return Err((
             "instance_busy".into(),
-            "the GN Drive app is running. Close it before starting another window.".into(),
+            t("the GN Drive app is running. Close it before starting another window.").into(),
             Some("app".into()),
         ));
     }
@@ -448,17 +459,22 @@ fn build(config: &CoreConfig) -> Result<Built, StartError> {
             let holder = pid
                 .map(RpcService::classify_holder)
                 .unwrap_or_else(|| "cli".to_string());
-            let mut message = "another gn-drive instance is running".to_string();
+            let mut message = t("another gn-drive instance is running").to_string();
             if let Some(pid) = pid {
-                message.push_str(&format!(" (pid={pid}, holder={holder})"));
+                message.push_str(&tf(
+                    " (pid={pid}, holder={holder})",
+                    &[("pid", &pid), ("holder", &holder)],
+                ));
             }
-            message.push_str(". Stop it with 'gn-drive service stop' or close the other window.");
+            message.push_str(t(
+                ". Stop it with 'gn-drive service stop' or close the other window.",
+            ));
             return Err(("instance_busy".into(), message, Some(holder)));
         }
         Err(error) => {
             return Err(fail(
                 "init_failed",
-                format!("initialization failed: {error}"),
+                tf("initialization failed: {error}", &[("error", &error)]),
             ));
         }
     };
@@ -477,11 +493,15 @@ fn build(config: &CoreConfig) -> Result<Built, StartError> {
         Err(error) => {
             locker.release();
             return Err(match error {
-                AppError::RcloneMissing(error) => {
-                    fail("rclone_missing", format!("rclone unavailable: {error}"))
-                }
-                AppError::Locked => fail("locked", "auth: app is locked".into()),
-                error => fail("init_failed", format!("initialization failed: {error}")),
+                AppError::RcloneMissing(error) => fail(
+                    "rclone_missing",
+                    tf("rclone unavailable: {error}", &[("error", &error)]),
+                ),
+                AppError::Locked => fail("locked", "auth: app is locked".into()), // i18n:off The code is translated instead.
+                error => fail(
+                    "init_failed",
+                    tf("initialization failed: {error}", &[("error", &error)]),
+                ),
             });
         }
     };
@@ -517,7 +537,7 @@ fn work(shared: &Shared, dispatcher: &Dispatcher, queue: &Mutex<Receiver<Job>>) 
             Ok(Err(error)) => error_frame(id, &error),
             Err(_) => error_frame(
                 id,
-                &RpcError::new("internal_error", "request handler panicked"),
+                &RpcError::new("internal_error", t("request handler panicked")),
             ),
         };
         shared.inbox.push(frame);

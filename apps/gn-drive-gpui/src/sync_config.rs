@@ -25,6 +25,7 @@ pub struct FieldDef {
     pub kind: FieldKind,
 }
 
+// i18n:table
 const DELETE_TIMINGS: &[(&str, &str)] = &[
     ("", "Default"),
     ("before", "Before"),
@@ -408,6 +409,7 @@ pub static FIELDS: &[FieldDef] = &[
         FieldGroup::Bisync
     ),
 ];
+// i18n:end
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SyncConfig {
@@ -559,6 +561,7 @@ impl SyncConfig {
 
     /// One-line summary for the inspector header.
     #[cfg(test)]
+    // i18n:off Not shown; read by tests.
     pub fn chips(&self) -> Vec<String> {
         let mut chips = Vec::new();
         if self.flag("dry_run") {
@@ -598,6 +601,7 @@ impl SyncConfig {
         }
         chips
     }
+    // i18n:on
 }
 
 pub fn normalize_action(action: &str) -> String {

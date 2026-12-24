@@ -6,6 +6,7 @@
 //! one sentence with a live countdown. The raw engine text is not shown.
 //! The field and the submit button stay off until that countdown reaches zero.
 
+use crate::i18n::{t, tf};
 use std::time::Instant;
 
 use gpui::{
@@ -43,20 +44,24 @@ pub(crate) fn lockout_ui(remaining_secs: u64, setup: bool) -> LockoutUi {
             field_disabled: false,
             submit_disabled: false,
             submit_tooltip: if setup {
-                "Save this password and open GN Drive".into()
+                t("Save this password and open GN Drive").into()
             } else {
-                "Unlock GN Drive with your master password".into()
+                t("Unlock GN Drive with your master password").into()
             },
         };
     }
     LockoutUi {
         remaining_secs,
-        message: Some(format!(
-            "Too many wrong attempts. Try again in {remaining_secs} s."
+        message: Some(tf(
+            "Too many wrong attempts. Try again in {remaining_secs} s.",
+            &[("remaining_secs", &remaining_secs)],
         )),
         field_disabled: true,
         submit_disabled: true,
-        submit_tooltip: format!("Locked for {remaining_secs} s after too many wrong attempts"),
+        submit_tooltip: tf(
+            "Locked for {remaining_secs} s after too many wrong attempts",
+            &[("remaining_secs", &remaining_secs)],
+        ),
     }
 }
 
@@ -96,11 +101,11 @@ pub(crate) fn lockout_seconds(code: &str, message: &str, retry_after: Option<u64
 /// The engine's own lockout sentence, which must not sit next to the countdown.
 pub(crate) fn is_raw_lockout_copy(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    let mentions = lower.contains("too many")
-        || lower.contains("retry in")
-        || lower.contains("locked out")
+    let mentions = lower.contains("too many") // i18n:off Matches engine output.
+        || lower.contains("retry in") // i18n:off Matches engine output.
+        || lower.contains("locked out") // i18n:off Matches engine output.
         || lower.contains("lockout");
-    mentions && (seconds_in(message).is_some() || lower.contains("too many"))
+    mentions && (seconds_in(message).is_some() || lower.contains("too many")) // i18n:off Matches engine output.
 }
 
 /// The red error, or nothing while a countdown is up or the text is the raw
@@ -114,7 +119,7 @@ pub(crate) fn show_auth_error<'a>(
 
 fn seconds_in(message: &str) -> Option<u64> {
     let lower = message.to_ascii_lowercase();
-    let marker = "retry in ";
+    let marker = "retry in "; // i18n:off Matches engine output.
     let start = lower.find(marker)? + marker.len();
     let rest = lower[start..].trim_start();
     let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
@@ -149,12 +154,12 @@ fn password_row(
     on_reveal: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let (glyph, tip) = if masked {
-        ("eye", "Show password")
+        ("eye", t("Show password"))
     } else {
-        ("eye-off", "Hide password")
+        ("eye-off", t("Hide password"))
     };
     let eye = if disabled {
-        tip_icon_off(reveal_id, glyph, "Unavailable until you can try again")
+        tip_icon_off(reveal_id, glyph, t("Unavailable until you can try again"))
     } else {
         tip_icon(reveal_id, glyph, tip, None, IconTone::Quiet, on_reveal)
     };
@@ -208,14 +213,16 @@ pub(crate) fn screen(
     sync_lock(this, state.field_disabled, window, cx);
 
     let title = if setup {
-        "Set a master password"
+        t("Set a master password")
     } else {
-        "Unlock GN Drive"
+        t("Unlock GN Drive")
     };
     let detail = if setup {
-        "Your flows, cloud accounts, and run history sit behind this password. Use at least four characters. It is stored only on this Mac, so choose one you will remember."
+        t(
+            "Your flows, cloud accounts, and run history sit behind this password. Use at least four characters. It is stored only on this Mac, so choose one you will remember.",
+        )
     } else {
-        "Enter the master password to see your flows. GN Drive asks again whenever it is locked."
+        t("Enter the master password to see your flows. GN Drive asks again whenever it is locked.")
     };
 
     let mut card = div()
@@ -270,7 +277,7 @@ pub(crate) fn screen(
                             column.child(
                                 div()
                                     .flex()
-                                    .child(states::chip("Locked", ns_ui::Tone::Warn)),
+                                    .child(states::chip(t("Locked"), ns_ui::Tone::Warn)),
                             )
                         }),
                 ),
@@ -286,9 +293,13 @@ pub(crate) fn screen(
             .flex_col()
             .gap_2()
             .child(
-                prose(if setup { "Password" } else { "Master password" })
-                    .text_xs()
-                    .text_color(theme.muted),
+                prose(if setup {
+                    t("Password")
+                } else {
+                    t("Master password")
+                })
+                .text_xs()
+                .text_color(theme.muted),
             )
             .child(password_row(
                 "auth-reveal",
@@ -311,7 +322,11 @@ pub(crate) fn screen(
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(prose("Repeat password").text_xs().text_color(theme.muted))
+                .child(
+                    prose(t("Repeat password"))
+                        .text_xs()
+                        .text_color(theme.muted),
+                )
                 .child(password_row(
                     "auth-confirm-reveal",
                     &this.confirm_input,
@@ -328,10 +343,10 @@ pub(crate) fn screen(
 
     if this.auth().plaintext_left {
         card = card.child(
-            prose(
+            prose(t(
                 "Your settings are not encrypted: the last lock did not finish. \
                  Unlock, then lock again.",
-            )
+            ))
             .w_full()
             .min_w_0()
             .text_xs()
@@ -350,7 +365,7 @@ pub(crate) fn screen(
         if let Some(code) = this.auth_error_code.clone() {
             line = line.child(with_tip(
                 "auth-error-details",
-                div().text_xs().text_color(theme.muted).child("Details"),
+                div().text_xs().text_color(theme.muted).child(t("Details")),
                 states::details_tip(&code, error),
                 None,
             ));
@@ -370,8 +385,16 @@ pub(crate) fn screen(
 
     let label: SharedString = states::busy_label(
         busy,
-        if setup { "Saving…" } else { "Unlocking…" },
-        if setup { "Set password" } else { "Unlock" },
+        if setup {
+            t("Saving…")
+        } else {
+            t("Unlocking…")
+        },
+        if setup {
+            t("Set password")
+        } else {
+            t("Unlock")
+        },
     )
     .into();
     let glyph = if setup {
@@ -384,9 +407,9 @@ pub(crate) fn screen(
     let narrow = submit_is_full_width(window.viewport_size().width.as_f32());
     let tip = if busy {
         if setup {
-            "Saving the password on this Mac".into()
+            t("Saving the password on this Mac").into()
         } else {
-            "Unlocking GN Drive".into()
+            t("Unlocking GN Drive").into()
         }
     } else {
         state.submit_tooltip.clone()
@@ -418,9 +441,9 @@ pub(crate) fn screen(
         )
     };
     let hint = if setup {
-        "Local only. Nothing is sent anywhere."
+        t("Local only. Nothing is sent anywhere.")
     } else {
-        "Press Enter to unlock. ⌘⇧L locks the window again."
+        t("Press Enter to unlock. ⌘⇧L locks the window again.")
     };
     let actions = div()
         .w_full()
@@ -489,11 +512,13 @@ pub(crate) fn screen(
             .flex()
             .justify_center()
             .child(
-                prose("Files sync on this Mac · no account needed, nothing is sent to us")
-                    .max_w_full()
-                    .text_center()
-                    .text_xs()
-                    .text_color(theme.muted),
+                prose(t(
+                    "Files sync on this Mac · no account needed, nothing is sent to us",
+                ))
+                .max_w_full()
+                .text_center()
+                .text_xs()
+                .text_color(theme.muted),
             ),
     );
     page.into_any_element()

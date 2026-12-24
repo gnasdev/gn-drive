@@ -20,6 +20,8 @@ core = ["dep:gn-drive-core"]
 devtools = ["ns-ui/devtools"]
 
 [dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
 gn-drive-core = { path = "../../crates/gn-drive-core", optional = true }
 gpui = "=0.3.0"
 gpui-kit = "=1.1.0"

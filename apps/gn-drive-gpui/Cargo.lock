@@ -3101,6 +3101,8 @@ dependencies = [
 name = "gn-drive-gpui"
 version = "0.1.0"
 dependencies = [
+ "core-foundation",
+ "core-foundation-sys",
  "gn-drive-core",
  "gpui",
  "gpui-kit",

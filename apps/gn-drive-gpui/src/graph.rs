@@ -4,6 +4,7 @@
 //! remain the source of truth for execution; the canvas only remembers where
 //! each location sits.
 
+use crate::i18n::t;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Flow, Operation};
@@ -98,7 +99,7 @@ pub fn folder_title(label: &str, path: &str) -> String {
     if heading_readable(&name) {
         name
     } else {
-        "Folder".into()
+        t("Folder").into()
     }
 }
 
@@ -119,7 +120,7 @@ pub fn last_folder_name(path: &str) -> String {
 pub fn place_name(remote: &str, friendly: &str) -> String {
     let remote = remote.trim();
     if remote.is_empty() || remote == "local" {
-        return "This Mac".into();
+        return t("This Mac").into();
     }
     let friendly = friendly.trim();
     if friendly.is_empty() {
@@ -149,7 +150,7 @@ pub fn node_card_copy(label: &str, path: &str, place: &str, path_chars: usize) -
         place: {
             let place = place.trim();
             if place.is_empty() {
-                "This Mac".into()
+                t("This Mac").into()
             } else {
                 place.to_string()
             }
@@ -498,10 +499,10 @@ pub enum ConnectError {
 impl ConnectError {
     pub fn label(self) -> &'static str {
         match self {
-            ConnectError::MissingEndpoint => "Cannot connect an empty endpoint",
-            ConnectError::SelfLoop => "Cannot connect a node to itself",
-            ConnectError::UnknownNode => "Cannot connect",
-            ConnectError::DuplicateEdge => "This connection already exists",
+            ConnectError::MissingEndpoint => t("Cannot connect an empty endpoint"),
+            ConnectError::SelfLoop => t("Cannot connect a node to itself"),
+            ConnectError::UnknownNode => t("Cannot connect"),
+            ConnectError::DuplicateEdge => t("This connection already exists"),
         }
     }
 }

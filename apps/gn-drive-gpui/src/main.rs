@@ -7,6 +7,7 @@ mod engine;
 mod field;
 mod format;
 mod graph;
+mod i18n;
 mod inspector;
 #[cfg(any(feature = "devtools", test))]
 mod mock;
@@ -23,8 +24,11 @@ mod sync_config;
 mod text;
 mod tip;
 mod unlock;
+mod vi;
 mod workspace;
 
+use crate::i18n::{t, tf};
+use crate::prefs::Language;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -68,7 +72,9 @@ gpui::actions!(
         ToggleSettings,
         Lock,
         FindFlow,
-        ToggleLocale,
+        LanguageSystem,
+        LanguageEnglish,
+        LanguageVietnamese,
         ToggleTheme,
         DeleteSelection,
         ZoomIn,
@@ -139,21 +145,24 @@ pub(crate) fn engine_status_word(
     link: &LinkStatus,
     remembered: &str,
 ) -> &'static str {
-    if locked || remembered == "Locked" {
-        return "Locked";
+    // i18n:off A status kept from before a language change.
+    let was_locked = remembered == "Locked";
+    // i18n:on
+    if locked || was_locked {
+        return t("Locked");
     }
     if cancelling {
-        return "Stopping";
+        return t("Stopping");
     }
     if busy {
-        return "Syncing";
+        return t("Syncing");
     }
     match link {
-        LinkStatus::Starting => "Starting",
-        LinkStatus::Ready => "Ready",
-        LinkStatus::Fatal { .. } => "Error",
-        LinkStatus::Restarting { .. } => "Reconnecting",
-        LinkStatus::Stopped => "Stopped",
+        LinkStatus::Starting => t("Starting"),
+        LinkStatus::Ready => t("Ready"),
+        LinkStatus::Fatal { .. } => t("Error"),
+        LinkStatus::Restarting { .. } => t("Reconnecting"),
+        LinkStatus::Stopped => t("Stopped"),
     }
 }
 
@@ -163,7 +172,7 @@ pub(crate) fn compact_back(cx: &mut Context<GnDriveWindow>) -> Option<AnyElement
         tip_icon(
             "editor-back",
             "back",
-            "Back to your flows",
+            t("Back to your flows"),
             None,
             ns_ui::IconTone::Quiet,
             cx.listener(|_, _, _, cx| {
@@ -189,7 +198,7 @@ pub(crate) fn status_meta(version: &str, rclone: &str) -> String {
     let rclone = (!rclone.is_empty()).then_some(rclone);
     let version = version.map(|version| {
         if version == "dev" {
-            "dev build".to_string()
+            t("dev build").to_string()
         } else if version.starts_with('v') || version.starts_with('V') {
             version.to_string()
         } else {
@@ -675,22 +684,24 @@ struct ProvidersResponse {
 
 impl GnDriveWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let password_input = cx.new(|cx| TextInput::secret("Password", window, cx));
-        let confirm_input = cx.new(|cx| TextInput::secret("Repeat password", window, cx));
-        let old_password_input = cx.new(|cx| TextInput::secret("Current password", window, cx));
-        let new_password_input = cx.new(|cx| TextInput::secret("New password", window, cx));
-        let remove_password_input = cx.new(|cx| TextInput::secret("Current password", window, cx));
-        let new_flow_input = cx.new(|cx| TextInput::line("Flow name", window, cx));
-        let add_name_input = cx.new(|cx| TextInput::line("Remote name, e.g. gdrive", window, cx));
+        let password_input = cx.new(|cx| TextInput::secret(t("Password"), window, cx));
+        let confirm_input = cx.new(|cx| TextInput::secret(t("Repeat password"), window, cx));
+        let old_password_input = cx.new(|cx| TextInput::secret(t("Current password"), window, cx));
+        let new_password_input = cx.new(|cx| TextInput::secret(t("New password"), window, cx));
+        let remove_password_input =
+            cx.new(|cx| TextInput::secret(t("Current password"), window, cx));
+        let new_flow_input = cx.new(|cx| TextInput::line(t("Flow name"), window, cx));
+        let add_name_input =
+            cx.new(|cx| TextInput::line(t("Remote name, e.g. gdrive"), window, cx));
         let browse_input =
-            cx.new(|cx| TextInput::line("remote:path or /absolute/path", window, cx));
-        let flow_name_input = cx.new(|cx| TextInput::line("Flow name", window, cx));
+            cx.new(|cx| TextInput::line(t("remote:path or /absolute/path"), window, cx));
+        let flow_name_input = cx.new(|cx| TextInput::line(t("Flow name"), window, cx));
         let cron_input = cx.new(|cx| TextInput::line("0 * * * *", window, cx));
-        let node_label_input = cx.new(|cx| TextInput::line("Label", window, cx));
-        let node_path_input = cx.new(|cx| TextInput::line("remote:path or /path", window, cx));
-        let edge_source_input = cx.new(|cx| TextInput::line("source path", window, cx));
-        let edge_target_input = cx.new(|cx| TextInput::line("target path", window, cx));
-        let search_input = cx.new(|cx| TextInput::line("Find a flow", window, cx));
+        let node_label_input = cx.new(|cx| TextInput::line(t("Label"), window, cx));
+        let node_path_input = cx.new(|cx| TextInput::line(t("remote:path or /path"), window, cx));
+        let edge_source_input = cx.new(|cx| TextInput::line(t("source path"), window, cx));
+        let edge_target_input = cx.new(|cx| TextInput::line(t("target path"), window, cx));
+        let search_input = cx.new(|cx| TextInput::line(t("Find a flow"), window, cx));
         // Enter in either password field unlocks.
         let password_subs = [&password_input, &confirm_input].map(|input| {
             cx.subscribe_in(input, window, |this: &mut Self, _, event, _, cx| {
@@ -699,8 +710,9 @@ impl GnDriveWindow {
                 }
             })
         });
-        let log_view = cx
-            .new(|cx| ns_ui::LogView::new("GN Drive log", settings::log_line_style(), window, cx));
+        let log_view = cx.new(|cx| {
+            ns_ui::LogView::new(t("GN Drive log"), settings::log_line_style(), window, cx)
+        });
 
         let flow_sub = {
             let input = flow_name_input.clone();
@@ -870,7 +882,7 @@ impl GnDriveWindow {
             panel: Panel::Closed,
             settings_tab: SettingsTab::General,
             mobile_inspector: false,
-            status: "Connecting".into(),
+            status: t("Connecting").into(),
             busy: false,
             canvas: CanvasState::new(),
             connect_from: None,
@@ -1276,7 +1288,10 @@ impl GnDriveWindow {
         let text = if explained.code.is_empty() {
             sentence
         } else {
-            format!("{sentence}\nDetails: {}", explained.code)
+            tf(
+                "{sentence}\nDetails: {1}",
+                &[("sentence", &sentence), ("1", &explained.code)],
+            )
         };
         self.notice(Severity::Danger, &text, cx);
     }
@@ -1315,7 +1330,7 @@ impl GnDriveWindow {
                 self.hello = self.engine.hello();
                 self.reload(cx);
                 self.load_providers(cx);
-                self.status = "Ready".into();
+                self.status = t("Ready").into();
             }
         } else {
             self.started = false;
@@ -1383,17 +1398,17 @@ impl GnDriveWindow {
                         let name = name.clone();
                         self.note_remote_failure(
                             name,
-                            "The connection test timed out.".into(),
+                            t("The connection test timed out.").into(),
                             "timeout".into(),
-                            "The engine has not answered in 25 seconds.".into(),
+                            t("The engine has not answered in 25 seconds.").into(),
                         );
                     }
                     Pending::History => {
-                        self.history_error = Some("Loading run history timed out.".into());
+                        self.history_error = Some(t("Loading run history timed out.").into());
                         self.history_error_code = Some("timeout".into());
                     }
                     Pending::Logs => {
-                        self.logs_error = Some("Loading the log timed out.".into());
+                        self.logs_error = Some(t("Loading the log timed out.").into());
                         self.logs_error_code = Some("timeout".into());
                     }
                     Pending::SaveFlow { .. } => self.layout_saving = false,
@@ -1402,7 +1417,10 @@ impl GnDriveWindow {
                 let what = pending_label(&pending);
                 self.notice(
                     Severity::Warning,
-                    &format!("{what} timed out\nThe engine has not answered in 25 seconds."),
+                    &tf(
+                        "{what} timed out\nThe engine has not answered in 25 seconds.",
+                        &[("what", &what)],
+                    ),
                     cx,
                 );
             }
@@ -1486,7 +1504,7 @@ impl GnDriveWindow {
                 self.password_error = None;
                 self.ask = None;
                 self.overlay = Overlay::None;
-                self.status = "Unlocked".into();
+                self.status = t("Unlocked").into();
                 self.reload(cx);
             }
             "auth:locked" => {
@@ -1496,7 +1514,7 @@ impl GnDriveWindow {
                 self.panel = Panel::Closed;
                 self.runtime = Runtime::default();
                 self.refresh_runtime_cache();
-                self.status = "Locked".into();
+                self.status = t("Locked").into();
                 self.reload(cx);
             }
             "runtime:snapshot" => {
@@ -1556,7 +1574,11 @@ impl GnDriveWindow {
                         }
                     }
                     if status == "failed" && !error.is_empty() {
-                        self.toast_error(&RpcError::new("flow_failed", error), "Flow failed", cx);
+                        self.toast_error(
+                            &RpcError::new("flow_failed", error),
+                            t("Flow failed"),
+                            cx,
+                        );
                     }
                     self.refresh_runtime_cache();
                 }
@@ -1620,7 +1642,7 @@ impl GnDriveWindow {
                         let error = data
                             .get("error")
                             .and_then(Value::as_str)
-                            .unwrap_or("Authorization failed");
+                            .unwrap_or(t("Authorization failed"));
                         self.notice(Severity::Danger, error, cx);
                         self.overlay = Overlay::None;
                     }
@@ -1715,7 +1737,7 @@ impl GnDriveWindow {
         if state == "failed" {
             let message = format::humanize_error(&progress.error_message);
             if !message.is_empty() {
-                self.toast_error(&RpcError::new("sync_failed", message), "Sync failed", cx);
+                self.toast_error(&RpcError::new("sync_failed", message), t("Sync failed"), cx);
             }
         }
         self.refresh_runtime_cache();
@@ -1752,7 +1774,7 @@ impl GnDriveWindow {
             }
             Pending::SaveFlow { .. } => {
                 self.layout_saving = false;
-                self.toast_error(&error, "Save failed", cx);
+                self.toast_error(&error, t("Save failed"), cx);
             }
             Pending::RemoteAdd | Pending::OAuthStart | Pending::OAuthComplete => {
                 self.add_busy = false;
@@ -1770,12 +1792,15 @@ impl GnDriveWindow {
                 );
                 self.toast_error(
                     &error,
-                    &format!("{name} needs a reconnect. Press Reconnect when you are ready"),
+                    &tf(
+                        "{name} needs a reconnect. Press Reconnect when you are ready",
+                        &[("name", &name)],
+                    ),
                     cx,
                 );
             }
             Pending::RemoteDelete { .. } => {
-                self.toast_error(&error, "Could not remove the cloud account", cx);
+                self.toast_error(&error, t("Could not remove the cloud account"), cx);
             }
             Pending::UpdateCheck => {
                 self.update_busy = false;
@@ -1783,7 +1808,7 @@ impl GnDriveWindow {
                 self.update_text = format::explain(&error.code, &error.message).display();
             }
             Pending::UpdateApply => {
-                self.toast_error(&error, "Update failed", cx);
+                self.toast_error(&error, t("Update failed"), cx);
             }
             Pending::ServiceAction { label } => {
                 self.toast_error(&error, label, cx);
@@ -1803,16 +1828,16 @@ impl GnDriveWindow {
                 self.settings_error = Some(format::explain(&error.code, &error.message).display());
             }
             Pending::Execute | Pending::Stop => {
-                self.toast_error(&error, "Flow", cx);
+                self.toast_error(&error, t("Flow"), cx);
             }
             Pending::CreateFlow => {
-                self.toast_error(&error, "New flow", cx);
+                self.toast_error(&error, t("New flow"), cx);
             }
             Pending::DeleteFlow => {
-                self.toast_error(&error, "Delete flow", cx);
+                self.toast_error(&error, t("Delete flow"), cx);
             }
             Pending::ClearHistory => {
-                self.toast_error(&error, "Clear history", cx);
+                self.toast_error(&error, t("Clear history"), cx);
             }
             Pending::SettingsSet => {
                 self.settings_error = Some(format::explain(&error.code, &error.message).display());
@@ -1842,7 +1867,10 @@ impl GnDriveWindow {
                 match serde_json::from_value::<Snapshot>(result.clone()) {
                     Ok(snapshot) => self.apply_snapshot(snapshot, cx),
                     Err(error) => {
-                        self.load_error = Some(format!("The snapshot did not parse: {error}"));
+                        self.load_error = Some(tf(
+                            "The snapshot did not parse: {error}",
+                            &[("error", &error)],
+                        ));
                     }
                 }
             }
@@ -1873,8 +1901,8 @@ impl GnDriveWindow {
                             self.touch_graph();
                             self.dirty = false;
                             if !quiet {
-                                self.status = "Saved".into();
-                                self.notice(Severity::Success, "Flow saved", cx);
+                                self.status = t("Saved").into();
+                                self.notice(Severity::Success, t("Flow saved"), cx);
                             }
                         }
                         if let Some(warnings) = result.get("warnings").and_then(Value::as_array)
@@ -1894,7 +1922,10 @@ impl GnDriveWindow {
                     Err(error) => {
                         self.notice(
                             Severity::Warning,
-                            &format!("Saved, but the reply did not parse: {error}"),
+                            &tf(
+                                "Saved, but the reply did not parse: {error}",
+                                &[("error", &error)],
+                            ),
                             cx,
                         );
                         self.reload(cx);
@@ -1913,12 +1944,12 @@ impl GnDriveWindow {
                         // `pick_flow` reads the cached list, so rebuild it first.
                         self.refresh_snapshot_caches();
                         self.pick_flow(id, cx);
-                        self.notice(Severity::Success, "Flow created", cx);
+                        self.notice(Severity::Success, t("Flow created"), cx);
                     }
                     Err(error) => {
                         self.notice(
                             Severity::Warning,
-                            &format!("Could not read the new flow: {error}"),
+                            &tf("Could not read the new flow: {error}", &[("error", &error)]),
                             cx,
                         );
                     }
@@ -1926,15 +1957,15 @@ impl GnDriveWindow {
                 self.reload(cx);
             }
             Pending::DeleteFlow => {
-                self.status = "Flow deleted".into();
+                self.status = t("Flow deleted").into();
                 self.reload(cx);
             }
             Pending::Execute => {
-                self.status = "Syncing".into();
+                self.status = t("Syncing").into();
                 self.reload(cx);
             }
             Pending::Stop => {
-                self.status = "Stopping".into();
+                self.status = t("Stopping").into();
                 self.reload(cx);
             }
             Pending::Auth => {
@@ -1954,14 +1985,14 @@ impl GnDriveWindow {
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.new_password_input
                     .update(cx, |input, cx| input.set_text("", cx));
-                self.notice(Severity::Success, "Password changed", cx);
+                self.notice(Severity::Success, t("Password changed"), cx);
                 // The new password takes effect on the next unlock.
                 self.lock_now(cx);
             }
             Pending::RemovePassword => {
                 self.password_error = None;
                 self.overlay = Overlay::None;
-                self.notice(Severity::Success, "Password removed", cx);
+                self.notice(Severity::Success, t("Password removed"), cx);
                 self.reload(cx);
             }
             Pending::FsList => {
@@ -2001,7 +2032,7 @@ impl GnDriveWindow {
                 self.oauth_busy = false;
                 self.add_busy = false;
                 self.overlay = Overlay::None;
-                self.notice(Severity::Success, "Cloud account connected", cx);
+                self.notice(Severity::Success, t("Cloud account connected"), cx);
                 self.reload(cx);
             }
             Pending::RemoteAdd => {
@@ -2010,7 +2041,7 @@ impl GnDriveWindow {
                 self.overlay = Overlay::None;
                 self.add_name_input
                     .update(cx, |input, cx| input.set_text("", cx));
-                self.notice(Severity::Success, "Remote added", cx);
+                self.notice(Severity::Success, t("Remote added"), cx);
                 self.reload(cx);
             }
             Pending::RemoteTest { name } => {
@@ -2019,12 +2050,16 @@ impl GnDriveWindow {
                     self.remote_failed.remove(&name);
                     self.remote_faults.remove(&name);
                     self.remote_ok.insert(name.clone());
-                    self.notice(Severity::Success, &format!("{name} is connected"), cx);
+                    self.notice(
+                        Severity::Success,
+                        &tf("{name} is connected", &[("name", &name)]),
+                        cx,
+                    );
                 } else {
                     let raw = result
                         .get("error")
                         .and_then(Value::as_str)
-                        .unwrap_or("connection test failed");
+                        .unwrap_or(t("connection test failed"));
                     let explained = format::explain("sync_failed", raw);
                     self.note_remote_failure(
                         name.clone(),
@@ -2034,13 +2069,20 @@ impl GnDriveWindow {
                     );
                     self.notice(
                         Severity::Warning,
-                        &format!("{name} needs a reconnect. Press Reconnect when you are ready."),
+                        &tf(
+                            "{name} needs a reconnect. Press Reconnect when you are ready.",
+                            &[("name", &name)],
+                        ),
                         cx,
                     );
                 }
             }
             Pending::RemoteDelete { name } => {
-                self.notice(Severity::Success, &format!("{name} deleted"), cx);
+                self.notice(
+                    Severity::Success,
+                    &tf("{name} deleted", &[("name", &name)]),
+                    cx,
+                );
                 self.reload(cx);
             }
             Pending::Doctor => {
@@ -2053,7 +2095,7 @@ impl GnDriveWindow {
                     self.logs_error_code = None;
                 }
                 Err(_) => {
-                    self.logs_error = Some("The log reply could not be read.".into());
+                    self.logs_error = Some(t("The log reply could not be read.").into());
                     self.logs_error_code = None;
                 }
             },
@@ -2077,7 +2119,7 @@ impl GnDriveWindow {
                     self.history_error_code = None;
                 } else {
                     self.history_loaded = true;
-                    self.history_error = Some("The history reply could not be read.".into());
+                    self.history_error = Some(t("The history reply could not be read.").into());
                     self.history_error_code = None;
                 }
             }
@@ -2086,7 +2128,7 @@ impl GnDriveWindow {
                 self.history_loaded = true;
                 self.history_error = None;
                 self.history_error_code = None;
-                self.notice(Severity::Success, "History cleared", cx);
+                self.notice(Severity::Success, t("History cleared"), cx);
             }
             Pending::SettingsSet => {
                 if let Some(settings) = result.get("settings").cloned()
@@ -2113,20 +2155,26 @@ impl GnDriveWindow {
                 let hint = result
                     .get("restartHint")
                     .and_then(Value::as_str)
-                    .unwrap_or("Restart GN Drive to finish the update.");
+                    .unwrap_or(t("Restart GN Drive to finish the update."));
                 let new_version = result
                     .get("newVersion")
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 self.notice(
                     Severity::Success,
-                    &format!(
-                        "Update applied{}.\n{hint}",
-                        if new_version.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" to {new_version}")
-                        }
+                    &tf(
+                        "Update applied{1}.\n{hint}",
+                        &[
+                            (
+                                "1",
+                                &if new_version.is_empty() {
+                                    String::new()
+                                } else {
+                                    tf(" to {new_version}", &[("new_version", &new_version)])
+                                },
+                            ),
+                            ("hint", &hint),
+                        ],
                     ),
                     cx,
                 );
@@ -2162,7 +2210,7 @@ impl GnDriveWindow {
             self.selection = Selection::Flow;
             self.panel = Panel::Closed;
             self.mobile_inspector = false;
-            self.status = "Locked".into();
+            self.status = t("Locked").into();
             self.clear_sync_fields();
             self.form_flow = None;
             self.form_selection = None;
@@ -2170,7 +2218,7 @@ impl GnDriveWindow {
         }
 
         if was_locked {
-            self.status = "Unlocked".into();
+            self.status = t("Unlocked").into();
             self.panel = Panel::Closed;
         }
 
@@ -2265,21 +2313,19 @@ impl GnDriveWindow {
                 .draft
                 .as_ref()
                 .map(|draft| draft.title())
-                .unwrap_or_else(|| "This flow".into());
+                .unwrap_or_else(|| t("This flow").into());
             let next = self
                 .flows()
                 .iter()
                 .find(|flow| flow.id == id)
                 .map(|flow| flow.title())
-                .unwrap_or_else(|| "the other flow".into());
+                .unwrap_or_else(|| t("the other flow").into());
             self.ask = Some((
                 Ask {
-                    title: "Discard unsaved changes?".into(),
-                    message: format!(
-                        "\"{current}\" has changes that are not saved. Discard them and open \"{next}\"?"
-                    )
+                    title: t("Discard unsaved changes?").into(),
+                    message: tf("\"{current}\" has changes that are not saved. Discard them and open \"{next}\"?", &[("current", &current), ("next", &next)])
                     .into(),
-                    confirm: "Discard and switch".into(),
+                    confirm: t("Discard and switch").into(),
                     confirm_icon: "trash",
                     destructive: true,
                 },
@@ -2350,7 +2396,7 @@ impl GnDriveWindow {
         self.adopt_flow(&flow, false);
         self.form_flow = None;
         self.form_selection = None;
-        self.notice(Severity::Success, "Changes discarded", cx);
+        self.notice(Severity::Success, t("Changes discarded"), cx);
         cx.notify();
     }
 
@@ -2364,7 +2410,7 @@ impl GnDriveWindow {
     pub(crate) fn submit_new_flow(&mut self, cx: &mut Context<Self>) {
         let name = self.new_flow_input.read(cx).text().trim().to_string();
         if name.is_empty() {
-            self.notice(Severity::Warning, "Give the flow a name first.", cx);
+            self.notice(Severity::Warning, t("Give the flow a name first."), cx);
             return;
         }
         self.overlay = Overlay::None;
@@ -2389,7 +2435,7 @@ impl GnDriveWindow {
             if !quiet {
                 self.notice(
                     Severity::Warning,
-                    "Stop the flow before saving changes.",
+                    t("Stop the flow before saving changes."),
                     cx,
                 );
             }
@@ -2421,7 +2467,7 @@ impl GnDriveWindow {
         if flow.operations.is_empty() {
             self.notice(
                 Severity::Warning,
-                "This flow has no connections to run.",
+                t("This flow has no connections to run."),
                 cx,
             );
             return;
@@ -2443,7 +2489,7 @@ impl GnDriveWindow {
     }
 
     fn execute_flow(&mut self, id: String, cx: &mut Context<Self>) {
-        self.status = "Starting".into();
+        self.status = t("Starting").into();
         self.pick_selection(Selection::Flow, cx);
         self.send("flows.execute", json!({ "id": id }), Pending::Execute, cx);
     }
@@ -2471,15 +2517,13 @@ impl GnDriveWindow {
                     .find(|flow| flow.id == id)
                     .map(|flow| flow.title())
             })
-            .unwrap_or_else(|| "this flow".into());
+            .unwrap_or_else(|| t("this flow").into());
         self.ask = Some((
             Ask {
-                title: format!("Delete flow \"{name}\"?").into(),
-                message: format!(
-                    "\"{name}\" and its connections, schedule, and canvas are removed. Run history stays."
-                )
+                title: tf("Delete flow \"{name}\"?", &[("name", &name)]).into(),
+                message: tf("\"{name}\" and its connections, schedule, and canvas are removed. Run history stays.", &[("name", &name)])
                 .into(),
-                confirm: "Delete flow".into(),
+                confirm: t("Delete flow").into(),
                 confirm_icon: "trash",
                 destructive: true,
             },
@@ -2779,7 +2823,7 @@ impl GnDriveWindow {
         }
         let (center_x, center_y) = self.canvas.center_graph();
         let mut index = 1;
-        let mut path = format!("{}/New folder", ns_ui::home_dir().display());
+        let mut path = tf("{1}/New folder", &[("1", &ns_ui::home_dir().display())]);
         loop {
             let key = graph::location_key("local", &path);
             let id = graph::stable_node_id(&key);
@@ -2794,7 +2838,7 @@ impl GnDriveWindow {
                     id: id.clone(),
                     remote: "local".into(),
                     path: path.clone(),
-                    label: "New folder".into(),
+                    label: t("New folder").into(),
                     x: center_x - NODE_W / 2.0,
                     y: center_y - NODE_H / 2.0,
                 });
@@ -2806,7 +2850,10 @@ impl GnDriveWindow {
                 return;
             }
             index += 1;
-            path = format!("{}/New folder {index}", ns_ui::home_dir().display());
+            path = tf(
+                "{1}/New folder {index}",
+                &[("1", &ns_ui::home_dir().display()), ("index", &index)],
+            );
         }
     }
 
@@ -2855,7 +2902,7 @@ impl GnDriveWindow {
         self.sync_graph_to_draft();
         self.pick_selection(Selection::Edge(id), cx);
         self.schedule_layout_save();
-        self.status = "Connected".into();
+        self.status = t("Connected").into();
         cx.notify();
     }
 
@@ -2968,15 +3015,15 @@ impl GnDriveWindow {
         match &self.selection {
             Selection::Node(_) => {
                 if self.node_path_input.read(cx).text().trim().is_empty() {
-                    issues.push(crate::inspector::PATH_REQUIRED.into());
+                    issues.push(t(crate::inspector::PATH_REQUIRED).into());
                 }
             }
             Selection::Edge(_) => {
                 if self.edge_source_input.read(cx).text().trim().is_empty() {
-                    issues.push(crate::inspector::SOURCE_REQUIRED.into());
+                    issues.push(t(crate::inspector::SOURCE_REQUIRED).into());
                 }
                 if self.edge_target_input.read(cx).text().trim().is_empty() {
-                    issues.push(crate::inspector::TARGET_REQUIRED.into());
+                    issues.push(t(crate::inspector::TARGET_REQUIRED).into());
                 }
                 let action = self
                     .sync_config
@@ -2996,7 +3043,10 @@ impl GnDriveWindow {
                     let text = input.read(cx).text().to_string();
                     if let Some(error) = crate::inspector::number_error(def.kind, &text) {
                         let label = crate::inspector::field_label(def.key);
-                        issues.push(format!("{label}: {error}"));
+                        issues.push(tf(
+                            "{label}: {error}",
+                            &[("label", &label), ("error", &error)],
+                        ));
                     }
                 }
             }
@@ -3179,7 +3229,7 @@ impl GnDriveWindow {
                 }
                 FieldKind::Bool => (None, false),
             };
-            let placeholder = def.hint.to_string();
+            let placeholder = t(def.hint).to_string();
             let input = if multi {
                 cx.new(|cx| TextInput::area(placeholder, 3, 6, window, cx))
             } else {
@@ -3216,7 +3266,7 @@ impl GnDriveWindow {
         if self.selected_running() {
             self.notice(
                 Severity::Warning,
-                "Stop the flow before choosing a different folder.",
+                t("Stop the flow before choosing a different folder."),
                 cx,
             );
             return;
@@ -3376,13 +3426,13 @@ impl GnDriveWindow {
             return;
         }
         let Some(kind) = self.add_provider.clone() else {
-            self.add_error = Some("Choose a service first.".into());
+            self.add_error = Some(t("Choose a service first.").into());
             cx.notify();
             return;
         };
         let name = self.add_name_input.read(cx).text().trim().to_string();
         if name.is_empty() {
-            self.add_error = Some("Give the account a name.".into());
+            self.add_error = Some(t("Give the account a name.").into());
             cx.notify();
             return;
         }
@@ -3396,7 +3446,7 @@ impl GnDriveWindow {
                 .map(|input| input.read(cx).text().trim().is_empty())
                 .unwrap_or(true);
             if missing {
-                self.add_error = Some(format!("Enter {}.", option.name));
+                self.add_error = Some(tf("Enter {1}.", &[("1", &option.name)]));
                 cx.notify();
                 return;
             }
@@ -3476,19 +3526,17 @@ impl GnDriveWindow {
         if self.any_running() {
             self.notice(
                 Severity::Warning,
-                "Stop the running flow before removing a cloud account.",
+                t("Stop the running flow before removing a cloud account."),
                 cx,
             );
             return;
         }
         self.ask = Some((
             Ask {
-                title: format!("Remove cloud account \"{name}\"?").into(),
-                message: format!(
-                    "Removing \"{name}\" disconnects it from GN Drive. Flows that use it stay and fail until you pick another account. Files already in the cloud stay there."
-                )
+                title: tf("Remove cloud account \"{name}\"?", &[("name", &name)]).into(),
+                message: tf("Removing \"{name}\" disconnects it from GN Drive. Flows that use it stay and fail until you pick another account. Files already in the cloud stay there.", &[("name", &name)])
                 .into(),
-                confirm: "Remove account".into(),
+                confirm: t("Remove account").into(),
                 confirm_icon: "trash",
                 destructive: true,
             },
@@ -3512,7 +3560,7 @@ impl GnDriveWindow {
         }
         let password = self.password_input.read(cx).text().to_string();
         if password.is_empty() {
-            self.auth_error = Some("Enter the password.".into());
+            self.auth_error = Some(t("Enter the password.").into());
             self.auth_error_code = None;
             self.auth_error_simulated = false;
             cx.notify();
@@ -3521,14 +3569,14 @@ impl GnDriveWindow {
         if !self.auth().setup {
             let confirm = self.confirm_input.read(cx).text().to_string();
             if password.chars().count() < 4 {
-                self.auth_error = Some("Use at least 4 characters.".into());
+                self.auth_error = Some(t("Use at least 4 characters.").into());
                 self.auth_error_code = None;
                 self.auth_error_simulated = false;
                 cx.notify();
                 return;
             }
             if password != confirm {
-                self.auth_error = Some("The passwords do not match.".into());
+                self.auth_error = Some(t("The passwords do not match.").into());
                 self.auth_error_code = None;
                 self.auth_error_simulated = false;
                 cx.notify();
@@ -3563,7 +3611,7 @@ impl GnDriveWindow {
             "auth.lock",
             json!({}),
             Pending::Generic {
-                label: "Lock".into(),
+                label: t("Lock").into(),
             },
             cx,
         );
@@ -3573,7 +3621,7 @@ impl GnDriveWindow {
         let old = self.old_password_input.read(cx).text().to_string();
         let new = self.new_password_input.read(cx).text().to_string();
         if new.chars().count() < 4 {
-            self.password_error = Some("Use at least 4 characters.".into());
+            self.password_error = Some(t("Use at least 4 characters.").into());
             cx.notify();
             return;
         }
@@ -3674,9 +3722,9 @@ impl GnDriveWindow {
             self.notice(
                 Severity::Success,
                 if value {
-                    "Closing the window hides GN Drive and syncs keep running. Quit still exits."
+                    t("Closing the window hides GN Drive and syncs keep running. Quit still exits.")
                 } else {
-                    "Closing the window closes GN Drive. Syncs stop when you quit."
+                    t("Closing the window closes GN Drive. Syncs stop when you quit.")
                 },
                 cx,
             );
@@ -3722,9 +3770,9 @@ impl GnDriveWindow {
         }
         self.ask = Some((
             Ask {
-                title: "Lock GN Drive?".into(),
-                message: "Your flows hide until you enter the master password again.".into(),
-                confirm: "Lock".into(),
+                title: t("Lock GN Drive?").into(),
+                message: t("Your flows hide until you enter the master password again.").into(),
+                confirm: t("Lock").into(),
                 confirm_icon: "eye-off",
                 destructive: false,
             },
@@ -3774,7 +3822,7 @@ impl GnDriveWindow {
                 self.send("history.clear", json!({}), Pending::ClearHistory, cx);
             }
             AskAction::UninstallService => {
-                self.service_action("service.uninstall", "Service uninstalled", cx);
+                self.service_action("service.uninstall", t("Service uninstalled"), cx);
             }
             AskAction::RemovePassword => {
                 self.overlay = Overlay::RemovePassword;
@@ -3882,12 +3930,17 @@ impl GnDriveWindow {
                 cx.notify();
             });
         });
-        let locale = entity.clone();
-        app.on_action(move |_: &ToggleLocale, app| {
-            locale.update(app, |_, cx| {
-                prefs::set_locale(!prefs::is_vi());
-                cx.notify();
-            });
+        let language = entity.clone();
+        app.on_action(move |_: &LanguageSystem, app| {
+            language.update(app, |this, cx| this.pick_language(Language::System, cx));
+        });
+        let language = entity.clone();
+        app.on_action(move |_: &LanguageEnglish, app| {
+            language.update(app, |this, cx| this.pick_language(Language::English, cx));
+        });
+        let language = entity.clone();
+        app.on_action(move |_: &LanguageVietnamese, app| {
+            language.update(app, |this, cx| this.pick_language(Language::Vietnamese, cx));
         });
         let theme_toggle = entity.clone();
         app.on_action(move |_: &ToggleTheme, app| {
@@ -3942,10 +3995,40 @@ impl GnDriveWindow {
         self.publish_menus(cx);
     }
 
+    /// Switch language now: inputs, menus and the status line were built with
+    /// the old one.
+    pub(crate) fn pick_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        prefs::set_language(language);
+        for (input, hint) in [
+            (&self.password_input, t("Password")),
+            (&self.confirm_input, t("Repeat password")),
+            (&self.old_password_input, t("Current password")),
+            (&self.new_password_input, t("New password")),
+            (&self.remove_password_input, t("Current password")),
+            (&self.new_flow_input, t("Flow name")),
+            (&self.add_name_input, t("Remote name, e.g. gdrive")),
+            (&self.browse_input, t("remote:path or /absolute/path")),
+            (&self.flow_name_input, t("Flow name")),
+            (&self.node_label_input, t("Label")),
+            (&self.node_path_input, t("remote:path or /path")),
+            (&self.edge_source_input, t("source path")),
+            (&self.edge_target_input, t("target path")),
+            (&self.search_input, t("Find a flow")),
+        ] {
+            input.update(cx, |input, cx| input.set_placeholder(hint, cx));
+        }
+        self.status = self.link.label();
+        self.publish_menus(cx);
+        cx.notify();
+    }
+
+    // i18n:table
+    // Menu titles stay English here; `localized` translates the built list.
     fn publish_menus(&self, cx: &mut Context<Self>) {
         let remotes = self.panel == Panel::Remotes;
         let settings = self.panel == Panel::Settings;
-        cx.set_menus(
+        let language = prefs::language();
+        cx.set_menus(localized(
             ns_ui::keys::StandardMenus::new("GN Drive", cx)
                 .app_items([MenuItem::action("Lock", Lock)])
                 .quit_action(Quit)
@@ -3966,18 +4049,26 @@ impl GnDriveWindow {
                     MenuItem::action("Zoom In", ZoomIn),
                     MenuItem::action("Zoom Out", ZoomOut),
                     MenuItem::separator(),
-                    MenuItem::action("English / Tiếng Việt", ToggleLocale),
+                    MenuItem::submenu(Menu::new("Language").items(vec![
+                            MenuItem::action("Match System", LanguageSystem)
+                                .checked(language == Language::System),
+                            MenuItem::action("English", LanguageEnglish)
+                                .checked(language == Language::English),
+                            MenuItem::action("Tiếng Việt", LanguageVietnamese)
+                                .checked(language == Language::Vietnamese),
+                        ])),
                     MenuItem::action("Light / Dark", ToggleTheme),
                 ]))
                 .build(),
-        );
+        ));
     }
+    // i18n:end
 
     pub(crate) fn request_delete_selection(&mut self, cx: &mut Context<Self>) {
         if self.selected_running() {
             self.notice(
                 Severity::Warning,
-                "Stop the flow before removing a node or connection.",
+                t("Stop the flow before removing a node or connection."),
                 cx,
             );
             return;
@@ -4017,7 +4108,7 @@ impl GnDriveWindow {
             self.ask = None;
         } else if self.connect_from.is_some() {
             self.connect_from = None;
-            self.status = "Connection cancelled".into();
+            self.status = t("Connection cancelled").into();
         } else if self.panel != Panel::Closed {
             self.panel = Panel::Closed;
         } else if self.mobile_inspector {
@@ -4039,7 +4130,7 @@ impl GnDriveWindow {
                     "remotes.oauth.cancel",
                     json!({ "sessionID": session }),
                     Pending::Generic {
-                        label: "Cancel authorization".into(),
+                        label: t("Cancel authorization").into(),
                     },
                     cx,
                 );
@@ -4193,14 +4284,17 @@ impl GnDriveWindow {
                 .child(tip_rail(
                     "rail-remotes",
                     "globe",
-                    format!("Cloud accounts ({remote_count})  ⌘⇧R"),
+                    tf(
+                        "Cloud accounts ({remote_count})  ⌘⇧R",
+                        &[("remote_count", &remote_count)],
+                    ),
                     self.panel == Panel::Remotes,
                     cx.listener(|this, _, _, cx| this.set_panel(Panel::Remotes, cx)),
                 ))
                 .child(tip_rail(
                     "rail-settings",
                     "settings",
-                    "Settings  ⌘,".to_string(),
+                    t("Settings  ⌘,").to_string(),
                     self.panel == Panel::Settings,
                     cx.listener(|this, _, _, cx| this.set_panel(Panel::Settings, cx)),
                 )),
@@ -4240,14 +4334,11 @@ impl GnDriveWindow {
             .flex()
             .items_center()
             .gap_2()
-            .children(
-                self.is_mock()
-                    .then(|| chip(prefs::t("Demo data"), Tone::Warn)),
-            )
+            .children(self.is_mock().then(|| chip(t("Demo data"), Tone::Warn)))
             .child(tip_icon(
                 "status-lock",
                 "eye-off",
-                "Lock GN Drive. You will need the password to open it again",
+                t("Lock GN Drive. You will need the password to open it again"),
                 Some("⌘⇧L"),
                 ns_ui::IconTone::Quiet,
                 cx.listener(|this, _, _, cx| this.ask_lock(cx)),
@@ -4288,9 +4379,12 @@ impl GnDriveWindow {
         let theme = theme();
         let message = if let LinkStatus::Restarting { delay, reason } = &self.link {
             let why = format::explain("", reason).text;
-            format!("Reconnecting in {delay}s. {why}")
+            tf(
+                "Reconnecting in {delay}s. {why}",
+                &[("delay", &delay), ("why", &why)],
+            )
         } else {
-            "Starting the GN Drive engine…".into()
+            t("Starting the GN Drive engine…").into()
         };
         div()
             .size_full()
@@ -4346,12 +4440,14 @@ impl GnDriveWindow {
         let mut sentence = explained.text;
         let service_holds = code == "instance_busy" && holder.as_deref() == Some("service");
         if service_holds {
-            sentence = "The background service is running, so the window cannot open beside it. \
+            sentence = t(
+                "The background service is running, so the window cannot open beside it. \
                         Stop it while this window is open? It starts again when you quit. \
-                        A run in progress is cancelled."
-                .into();
+                        A run in progress is cancelled.",
+            )
+            .into();
         } else if let Some(holder) = &holder {
-            sentence.push_str(&format!(" Held by process {holder}."));
+            sentence.push_str(&tf(" Held by process {holder}.", &[("holder", &holder)]));
         }
         let mut raw = message.clone();
         if let Some(error) = &self.load_error
@@ -4365,16 +4461,16 @@ impl GnDriveWindow {
         let _ = window;
         let hint = match code.as_str() {
             "instance_busy" if service_holds => {
-                "If the window is closed by force, the service starts again at your next login."
+                t("If the window is closed by force, the service starts again at your next login.")
             }
             "instance_busy" => {
-                "Close the other GN Drive window or stop the service, then try again."
+                t("Close the other GN Drive window or stop the service, then try again.")
             }
-            "rclone_missing" => "Install rclone or put it on PATH, then try again.",
-            "binary_missing" | "spawn_failed" => {
-                "GN_DRIVE_BACKEND=stdio needs the `gn-drive` CLI: put it on PATH or set GN_DRIVE_BIN."
-            }
-            _ => "Check the details above, then try again.",
+            "rclone_missing" => t("Install rclone or put it on PATH, then try again."),
+            "binary_missing" | "spawn_failed" => t(
+                "GN_DRIVE_BACKEND=stdio needs the `gn-drive` CLI: put it on PATH or set GN_DRIVE_BIN.",
+            ),
+            _ => t("Check the details above, then try again."),
         };
         div()
             .size_full()
@@ -4403,7 +4499,7 @@ impl GnDriveWindow {
                             .gap_2()
                             .text_base()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("The engine did not start"),
+                            .child(t("The engine did not start")),
                     )
                     .child(states::error_block(
                         "engine-error",
@@ -4412,8 +4508,8 @@ impl GnDriveWindow {
                         tip_button(
                             "engine-retry",
                             "refresh",
-                            "Retry",
-                            "Start the engine again",
+                            t("Retry"),
+                            t("Start the engine again"),
                             None,
                             Look::Primary,
                             cx.listener(|this, _, _, cx| {
@@ -4421,7 +4517,7 @@ impl GnDriveWindow {
                                 this.engine.retry();
                                 this.started = false;
                                 this.load_error = None;
-                                this.status = "Connecting".into();
+                                this.status = t("Connecting").into();
                                 cx.notify();
                             }),
                         ),
@@ -4430,15 +4526,15 @@ impl GnDriveWindow {
                         div().flex().child(tip_button(
                             "engine-stop-service",
                             "stop",
-                            "Stop service and open",
-                            "Stop the background service until this window quits",
+                            t("Stop service and open"),
+                            t("Stop the background service until this window quits"),
                             None,
                             Look::Primary,
                             cx.listener(|this, _, _, cx| {
                                 this.engine.stop_service();
                                 this.started = false;
                                 this.load_error = None;
-                                this.status = "Stopping the service".into();
+                                this.status = t("Stopping the service").into();
                                 cx.notify();
                             }),
                         ))
@@ -4489,7 +4585,7 @@ impl Render for GnDriveWindow {
                         div()
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("GN Drive could not load your flows"),
+                            .child(t("GN Drive could not load your flows")),
                     )
                     .child(
                         div()
@@ -4503,8 +4599,8 @@ impl Render for GnDriveWindow {
                                 tip_button(
                                     "snapshot-retry",
                                     "refresh",
-                                    "Retry",
-                                    "Ask the engine for your flows again",
+                                    t("Retry"),
+                                    t("Ask the engine for your flows again"),
                                     None,
                                     Look::Primary,
                                     cx.listener(|this, _, _, cx| {
@@ -4619,31 +4715,31 @@ fn expand_home(path: &str) -> String {
 
 fn pending_label(pending: &Pending) -> String {
     match pending {
-        Pending::Snapshot => "Loading".into(),
-        Pending::SaveFlow { .. } => "Saving the flow".into(),
-        Pending::Execute => "Starting the flow".into(),
-        Pending::Stop => "Stopping the flow".into(),
-        Pending::CreateFlow => "Creating the flow".into(),
-        Pending::DeleteFlow => "Deleting the flow".into(),
-        Pending::Providers => "Loading remote types".into(),
-        Pending::FsList => "Listing the folder".into(),
-        Pending::OAuthStart | Pending::OAuthComplete => "Authorization".into(),
-        Pending::RemoteAdd => "Adding the remote".into(),
-        Pending::RemoteTest { name } => format!("Testing {name}"),
-        Pending::RemoteDelete { name } => format!("Deleting {name}"),
-        Pending::Auth => "Unlocking".into(),
-        Pending::ChangePassword => "Changing the password".into(),
-        Pending::RemovePassword => "Removing the password".into(),
-        Pending::Doctor => "Running doctor".into(),
-        Pending::Logs => "Reading logs".into(),
-        Pending::Health => "Reading service health".into(),
-        Pending::ServiceStatus => "Reading the service".into(),
+        Pending::Snapshot => t("Loading").into(),
+        Pending::SaveFlow { .. } => t("Saving the flow").into(),
+        Pending::Execute => t("Starting the flow").into(),
+        Pending::Stop => t("Stopping the flow").into(),
+        Pending::CreateFlow => t("Creating the flow").into(),
+        Pending::DeleteFlow => t("Deleting the flow").into(),
+        Pending::Providers => t("Loading remote types").into(),
+        Pending::FsList => t("Listing the folder").into(),
+        Pending::OAuthStart | Pending::OAuthComplete => t("Authorization").into(),
+        Pending::RemoteAdd => t("Adding the remote").into(),
+        Pending::RemoteTest { name } => tf("Testing {name}", &[("name", &name)]),
+        Pending::RemoteDelete { name } => tf("Deleting {name}", &[("name", &name)]),
+        Pending::Auth => t("Unlocking").into(),
+        Pending::ChangePassword => t("Changing the password").into(),
+        Pending::RemovePassword => t("Removing the password").into(),
+        Pending::Doctor => t("Running doctor").into(),
+        Pending::Logs => t("Reading logs").into(),
+        Pending::Health => t("Reading service health").into(),
+        Pending::ServiceStatus => t("Reading the service").into(),
         Pending::ServiceAction { label } => label.to_string(),
-        Pending::History => "Loading history".into(),
-        Pending::ClearHistory => "Clearing history".into(),
-        Pending::SettingsSet => "Saving settings".into(),
-        Pending::UpdateCheck => "Checking for updates".into(),
-        Pending::UpdateApply => "Applying the update".into(),
+        Pending::History => t("Loading history").into(),
+        Pending::ClearHistory => t("Clearing history").into(),
+        Pending::SettingsSet => t("Saving settings").into(),
+        Pending::UpdateCheck => t("Checking for updates").into(),
+        Pending::UpdateApply => t("Applying the update").into(),
         Pending::Generic { label } => label.clone(),
     }
 }
@@ -4666,6 +4762,22 @@ fn discover_exec_path() -> String {
         }
     }
     "gn-drive".into()
+}
+
+/// Every menu and item title in the current language.
+fn localized(mut menus: Vec<Menu>) -> Vec<Menu> {
+    fn walk(menu: &mut Menu) {
+        menu.name = t(&menu.name).to_string().into();
+        for item in &mut menu.items {
+            match item {
+                MenuItem::Action { name, .. } => *name = t(name).to_string().into(),
+                MenuItem::Submenu(menu) => walk(menu),
+                _ => {}
+            }
+        }
+    }
+    menus.iter_mut().for_each(walk);
+    menus
 }
 
 fn main() {
@@ -4712,7 +4824,7 @@ impl GnDriveWindow {
         self.canvas.pan_moved = false;
         if self.connect_from.is_some() {
             self.connect_from = None;
-            self.status = "Connection cancelled".into();
+            self.status = t("Connection cancelled").into();
         }
         if self.selection != Selection::None || self.mobile_inspector {
             self.commit_open_editors(cx);
@@ -4794,7 +4906,7 @@ impl GnDriveWindow {
                     Some(target) => self.connect_nodes(source, target, cx),
                     None => {
                         self.connect_from = None;
-                        self.status = "Connection cancelled".into();
+                        self.status = t("Connection cancelled").into();
                     }
                 }
             }
@@ -4874,7 +4986,7 @@ impl GnDriveWindow {
             return;
         }
         self.connect_from = Some(id);
-        self.status = "Pick a target node".into();
+        self.status = t("Pick a target node").into();
         cx.notify();
     }
 
@@ -4910,6 +5022,7 @@ impl GnDriveWindow {
 }
 
 /// Names `dev` handles. `spec()` lists these, and the match fallthrough checks them.
+// i18n:off Dev builds only: command help for the control socket.
 #[cfg(feature = "devtools")]
 const DEV_COMMANDS: &[&str] = &[
     "perf",
@@ -5821,6 +5934,7 @@ impl GnDriveWindow {
     }
 }
 
+// i18n:on
 // Source-scanning tests treat the first cfg(test) as the production boundary.
 #[cfg(test)]
 mod bench;
