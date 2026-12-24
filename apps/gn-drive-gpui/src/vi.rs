@@ -1602,8 +1602,8 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Service chạy nền đang hoạt động nên cửa sổ không mở cùng được. Dừng nó trong lúc cửa sổ này mở? Service sẽ bật lại khi bạn thoát. Lần chạy đang dở sẽ bị huỷ.",
     ),
     (
-        "If the window is closed by force, the service starts again at your next login.",
-        "Nếu cửa sổ bị buộc đóng, service sẽ bật lại ở lần đăng nhập sau.",
+        "If the window crashes or is closed by force, the service starts again by itself.",
+        "Nếu cửa sổ bị lỗi hoặc bị buộc đóng, service sẽ tự bật lại.",
     ),
     ("Stop service and open", "Dừng service và mở"),
     (

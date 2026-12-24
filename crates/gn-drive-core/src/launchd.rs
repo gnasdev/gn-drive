@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +87,46 @@ pub enum ServiceError {
 /// Runs `launchctl <args>`; `Ok(stdout)` on exit 0, otherwise `Err(stderr or stdout)`.
 pub trait LaunchctlRunner: Send + Sync {
     fn run(&self, args: &[String]) -> Result<String, String>;
+
+    /// Run `launchctl <args>` when this process ends without calling
+    /// [`ExitGuard::cancel`]. Fakes have nothing to run.
+    fn run_on_exit(&self, _args: &[String]) -> Option<ExitGuard> {
+        None
+    }
+}
+
+/// A small helper process that waits on a pipe only this process holds. The
+/// pipe closes however this process ends, a crash and `kill -9` included, and
+/// the helper then runs its command.
+pub struct ExitGuard(Child);
+
+impl ExitGuard {
+    pub fn spawn(program: &str, args: &[String]) -> std::io::Result<ExitGuard> {
+        use std::os::unix::process::CommandExt;
+        Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"trap '' HUP; read done; [ -n "$done" ] || exec "$0" "$@""#,
+            ])
+            .arg(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // Not killed together with this process's group.
+            .process_group(0)
+            .spawn()
+            .map(ExitGuard)
+    }
+
+    /// The command is no longer needed.
+    pub fn cancel(mut self) {
+        use std::io::Write;
+        if let Some(mut pipe) = self.0.stdin.take() {
+            let _ = pipe.write_all(b"done\n");
+        }
+        let _ = self.0.wait();
+    }
 }
 
 /// Real implementation: `/bin/launchctl`.
@@ -104,6 +144,10 @@ impl LaunchctlRunner for SystemLaunchctl {
             return Err(if stderr.is_empty() { stdout } else { stderr });
         }
         Ok(stdout)
+    }
+
+    fn run_on_exit(&self, args: &[String]) -> Option<ExitGuard> {
+        ExitGuard::spawn("/bin/launchctl", args).ok()
     }
 }
 
@@ -220,8 +264,17 @@ impl LaunchdService {
             return Ok(());
         }
         // `stop` unloads the job, so it has to be loaded again (RunAtLoad).
-        self.run(&["bootstrap".into(), self.domain(spec), self.plist_path(spec)])
-            .map(|_| ())
+        self.run(&self.load_args(spec)).map(|_| ())
+    }
+
+    fn load_args(&self, spec: &ServiceSpec) -> [String; 3] {
+        ["bootstrap".into(), self.domain(spec), self.plist_path(spec)]
+    }
+
+    /// Load a stopped service again if this process dies before it does so
+    /// itself, so its schedules do not stay off until the next login.
+    pub fn load_on_exit(&self, spec: &ServiceSpec) -> Option<ExitGuard> {
+        self.runner.run_on_exit(&self.load_args(spec))
     }
 
     pub fn stop(&self, spec: &ServiceSpec) -> Result<(), ServiceError> {
@@ -621,6 +674,24 @@ mod tests {
         assert_eq!(delete_last_component("/a/b/c"), "/a/b");
         assert_eq!(delete_last_component("/a"), "/");
         assert_eq!(delete_last_component("a"), "");
+    }
+
+    #[test]
+    fn the_exit_guard_runs_only_without_a_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = |name: &str| {
+            let file = dir.path().join(name);
+            let args = [file.to_string_lossy().into_owned()];
+            (ExitGuard::spawn("/usr/bin/touch", &args).unwrap(), file)
+        };
+        let (cancelled, untouched) = guard("cancelled");
+        cancelled.cancel();
+        assert!(!untouched.exists());
+        // What the system does with the pipe when this process dies.
+        let (mut dead, touched) = guard("dead");
+        drop(dead.0.stdin.take());
+        dead.0.wait().unwrap();
+        assert!(touched.exists());
     }
 
     #[test]

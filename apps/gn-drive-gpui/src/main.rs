@@ -4486,9 +4486,9 @@ impl GnDriveWindow {
         }
         let _ = window;
         let hint = match code.as_str() {
-            "instance_busy" if service_holds => {
-                t("If the window is closed by force, the service starts again at your next login.")
-            }
+            "instance_busy" if service_holds => t(
+                "If the window crashes or is closed by force, the service starts again by itself.",
+            ),
             "instance_busy" => {
                 t("Close the other GN Drive window or stop the service, then try again.")
             }

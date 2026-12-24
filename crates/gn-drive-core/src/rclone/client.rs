@@ -1708,10 +1708,9 @@ mod tests {
         // Silent for 500 ms, then done. Stopped at 200 and 400, not at 800.
         fake.on(&["copy"], Response::new().stderr("done"));
         fake.set_line_hook(|_, _, _| std::thread::sleep(Duration::from_millis(500)));
-        let run = || c.sync(&cfg(RcloneAction::Copy), None, None);
-        assert!(run().is_err() && run().is_err());
-        run().unwrap();
-        assert!(run().is_err(), "a run that worked resets the wait");
+        let worked = || c.sync(&cfg(RcloneAction::Copy), None, None).is_ok();
+        // The last one: a run that worked resets the wait.
+        assert_eq!([(); 4].map(|_| worked()), [false, false, true, false]);
     }
 
     fn resends(fake: &FakeRunner) -> usize {

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use gn_drive_core::container::{AppContainer, AppError, ContainerOptions};
 use gn_drive_core::instance_lock::{InstanceError, InstanceLocker};
 use gn_drive_core::keychain::{KeychainStore, SecureStore};
-use gn_drive_core::launchd::{LaunchdService, ServiceSpec};
+use gn_drive_core::launchd::{ExitGuard, LaunchdService, ServiceSpec};
 use gn_drive_core::logger::LogMode;
 use gn_drive_core::paths::Paths;
 use gn_drive_core::rpc::stdio::RpcService;
@@ -107,6 +107,8 @@ struct Shared {
     stopped: AtomicBool,
     /// This window stopped the service and owes it a start.
     resume_service: AtomicBool,
+    /// Pays that debt if this window dies first.
+    service_guard: Mutex<Option<ExitGuard>>,
 }
 
 impl Shared {
@@ -157,6 +159,7 @@ impl CoreBackend {
                 generation: AtomicUsize::new(0),
                 stopped: AtomicBool::new(false),
                 resume_service: AtomicBool::new(false),
+                service_guard: Mutex::new(None),
             }),
             config: Arc::new(config),
         };
@@ -243,6 +246,9 @@ impl Backend for CoreBackend {
         thread::Builder::new()
             .name("gn-drive.core.stop-service".into())
             .spawn(move || {
+                // Before the stop: a crash right after it must not leave the
+                // schedules off.
+                let guard = config.launchd.load_on_exit(&ServiceSpec::default());
                 if let Err(error) = config.launchd.stop(&ServiceSpec::default()) {
                     shared.fail(
                         "instance_busy",
@@ -252,8 +258,12 @@ impl Backend for CoreBackend {
                         ),
                         Some("service".into()),
                     );
+                    if let Some(guard) = guard {
+                        guard.cancel();
+                    }
                     return;
                 }
+                *shared.service_guard.lock().unwrap() = guard;
                 shared.resume_service.store(true, Ordering::SeqCst);
                 wait_for_lock(&config, SERVICE_STOP_WAIT);
                 start(shared, config, generation);
@@ -302,12 +312,21 @@ fn wait_for_lock(config: &CoreConfig, limit: Duration) {
 
 /// Start the service again if this window stopped it. Call after the lock is free.
 fn resume_service(shared: &Shared, config: &CoreConfig) {
-    if shared.resume_service.swap(false, Ordering::SeqCst)
-        && let Err(error) = config.launchd.start(&ServiceSpec::default())
-    {
+    if !shared.resume_service.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let guard = shared.service_guard.lock().unwrap().take();
+    match config.launchd.start(&ServiceSpec::default()) {
+        Ok(()) => {
+            if let Some(guard) = guard {
+                guard.cancel();
+            }
+        }
+        // The guard is dropped here, and so tries once more.
         // i18n:off Written to the log on the way out.
-        eprintln!("gn-drive: the background service did not start again: {error}");
-        // i18n:on
+        Err(error) => {
+            eprintln!("gn-drive: the background service did not start again: {error}")
+        } // i18n:on
     }
 }
 
