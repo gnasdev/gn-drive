@@ -232,7 +232,7 @@ The default engine is in-process `gn-drive-core` (feature `core`, on by default)
 | UC | Status | Evidence / reason |
 |---|---|---|
 | UC-143 | done | Security: Lock now, Change password, Remove password, or "No password is set" |
-| UC-144 | done | Notifications gate success toasts (errors still show). Start at login sends `service.install` with `execPath`; turning it off sends `service.uninstall`. With Minimize to tray on, the close button hides the app (`on_window_should_close` + `hide`) so syncs keep running; the Dock icon brings it back and Quit still exits. GPUI has no status-bar item, so there is no tray icon |
+| UC-144 | done | Notifications gate success toasts (errors still show). Start at login sends `service.install` with `execPath`; turning it off sends `service.uninstall`. With Hide window on close on, the close button hides the app (`on_window_should_close` + `hide`) so syncs keep running; the Dock icon brings it back and Quit still exits. GPUI has no status-bar item, so there is no tray icon |
 | UC-145 | done | Service chips (Installed, Running, Stopped, pid) and Install / Start / Stop / Restart / Uninstall |
 | UC-146 | done | `service.install` sends `{scope: user, execPath}`. `discover_exec_path` prefers a sibling `gn-drive`, then `GN_DRIVE_BIN`, then `gn-drive` on PATH |
 | UC-147 | done | Uninstall confirms, then `service.uninstall` |

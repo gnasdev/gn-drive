@@ -1019,7 +1019,7 @@ impl GnDriveWindow {
         };
         window_state.install_actions(cx);
         window_state.spawn_tick(cx);
-        // Minimize to tray (UC-144): the close button hides GN Drive instead of
+        // Hide window on close (UC-144): the close button hides GN Drive instead of
         // closing it, so syncs keep running. The Dock icon brings it back and
         // Quit still exits. GPUI has no status-bar item, so there is no tray icon.
         let view = cx.entity().downgrade();
@@ -3774,7 +3774,7 @@ impl GnDriveWindow {
             self.notice(
                 Severity::Success,
                 if value {
-                    t("Closing the window hides GN Drive and syncs keep running. Quit still exits.")
+                    t("Closing the window only hides GN Drive, and syncs keep running. Click its Dock icon to show it again. Quit still exits.")
                 } else {
                     t("Closing the window closes GN Drive. Syncs stop when you quit.")
                 },

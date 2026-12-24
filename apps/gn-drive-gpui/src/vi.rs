@@ -211,12 +211,8 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Đóng cửa sổ sẽ đóng GN Drive. Việc đồng bộ dừng khi bạn thoát.",
     ),
     (
-        "Closing the window hides GN Drive and syncs keep running. Quit still exits.",
-        "Đóng cửa sổ chỉ ẩn GN Drive, việc đồng bộ vẫn chạy. Lệnh Thoát vẫn thoát hẳn.",
-    ),
-    (
-        "Closing the window hides GN Drive so syncs keep running. Quit still exits.",
-        "Đóng cửa sổ chỉ ẩn GN Drive để việc đồng bộ vẫn chạy. Lệnh Thoát vẫn thoát hẳn.",
+        "Closing the window only hides GN Drive, and syncs keep running. Click its Dock icon to show it again. Quit still exits.",
+        "Đóng cửa sổ chỉ ẩn GN Drive, việc đồng bộ vẫn chạy. Bấm biểu tượng GN Drive trên Dock để hiện lại. Lệnh Thoát vẫn thoát hẳn.",
     ),
     ("Cloud account connected", "Đã kết nối tài khoản đám mây"),
     ("Cloud accounts", "Tài khoản đám mây"),
@@ -674,7 +670,7 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ),
     ("Min age", "Tuổi tối thiểu"),
     ("Min size", "Cỡ tối thiểu"),
-    ("Minimize to tray", "Thu xuống khay"),
+    ("Hide window on close", "Ẩn cửa sổ khi đóng"),
     ("Mode", "Chế độ"),
     (
         "Move replaced files here instead of deleting them.",
