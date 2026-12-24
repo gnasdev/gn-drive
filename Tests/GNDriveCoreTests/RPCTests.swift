@@ -274,6 +274,148 @@ final class RPCTests: XCTestCase {
         XCTAssertFalse(d.isLocked())
     }
 
+    // MARK: - 0.6.1 regressions
+
+    private func flowIDs(_ d: RPCDispatcher) throws -> [String] {
+        let out = try d.handle(method: "flows.list", params: [:])
+        return (out["flows"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }.sorted()
+    }
+
+    func testChangePasswordKeepsFlowsAlsoAfterACrash() throws {
+        try requireRclone()
+        let dir = try tempDir()
+        let crashed = dir + "-crashed"
+        defer {
+            try? FileManager.default.removeItem(atPath: dir)
+            try? FileManager.default.removeItem(atPath: crashed)
+        }
+        let d = makeDispatcher(try makeContainer(dir: dir))
+
+        _ = try d.handle(method: "auth.setup", params: ["password": "testpass"])
+        _ = try d.handle(method: "auth.lock", params: [:])
+        _ = try d.handle(method: "auth.unlock", params: ["password": "testpass"])
+        _ = try d.handle(method: "flows.create", params: ["id": "before"])
+        _ = try d.handle(method: "auth.changePassword",
+                         params: ["oldPassword": "testpass", "newPassword": "newpass"])
+        _ = try d.handle(method: "flows.create", params: ["id": "after"])
+        XCTAssertEqual(try flowIDs(d), ["after", "before"])
+
+        // A process killed here leaves exactly these files behind.
+        try FileManager.default.copyItem(atPath: dir, toPath: crashed)
+        let d2 = makeDispatcher(try makeContainer(dir: crashed))
+        XCTAssertEqual(rpcError { try d2.handle(method: "auth.unlock", params: ["password": "testpass"]) }?.code,
+                       "invalid_password")
+        _ = try d2.handle(method: "auth.unlock", params: ["password": "newpass"])
+        XCTAssertEqual(try flowIDs(d2), ["after", "before"])
+
+        _ = try d.handle(method: "auth.lock", params: [:])
+        _ = try d.handle(method: "auth.unlock", params: ["password": "newpass"])
+        XCTAssertEqual(try flowIDs(d), ["after", "before"])
+    }
+
+    func testFailedPasswordSaveKeepsTheOldPasswordAndData() throws {
+        try requireRclone()
+        let dir = try tempDir()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+            try? FileManager.default.removeItem(atPath: dir)
+        }
+        let d = makeDispatcher(try makeContainer(dir: dir))
+        _ = try d.handle(method: "auth.setup", params: ["password": "testpass"])
+        _ = try d.handle(method: "flows.create", params: ["id": "kept"])
+
+        // A read-only folder makes the atomic write of auth.json fail.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir)
+        XCTAssertNotNil(rpcError { try d.handle(method: "auth.changePassword",
+            params: ["oldPassword": "testpass", "newPassword": "newpass"]) })
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+
+        _ = try d.handle(method: "auth.lock", params: [:])
+        _ = try d.handle(method: "auth.unlock", params: ["password": "testpass"])
+        XCTAssertEqual(try flowIDs(d), ["kept"])
+    }
+
+    func testEmptyRcloneConfDoesNotLockTheFolder() throws {
+        try requireRclone()
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let conf = dir + "/rclone.conf"
+        let d = makeDispatcher(try makeContainer(dir: dir))
+
+        _ = try d.handle(method: "auth.setup", params: ["password": "testpass"])
+        try Data().write(to: URL(fileURLWithPath: conf))
+        _ = try d.handle(method: "auth.lock", params: [:])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: conf + ".enc"))
+        _ = try d.handle(method: "auth.unlock", params: ["password": "testpass"])
+    }
+
+    /// The exact state 0.6.0 left behind: an .enc holding only nonce and tag.
+    func testFolderLockedByAnEmptyRcloneConfOpens() throws {
+        try requireRclone()
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let conf = dir + "/rclone.conf"
+        let d = makeDispatcher(try makeContainer(dir: dir))
+
+        _ = try d.handle(method: "auth.setup", params: ["password": "testpass"])
+        _ = try d.handle(method: "flows.create", params: ["id": "kept"])
+        _ = try d.handle(method: "auth.lock", params: [:])
+        let auth = try JSONDecoder().decode(
+            AuthData.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/auth.json")))
+        let key = Argon2.deriveKey(password: "testpass",
+                                   salt: try Argon2.extractSalt(encoded: auth.passwordHash))
+        try Data().write(to: URL(fileURLWithPath: conf))
+        try FileCrypto.encryptFile(src: conf, dst: conf + ".enc", key: key)
+        try FileManager.default.removeItem(atPath: conf)
+
+        _ = try d.handle(method: "auth.unlock", params: ["password": "testpass"])
+        XCTAssertEqual(try flowIDs(d), ["kept"])
+    }
+
+    func testInterruptedRunsAreClosedOnlyByTheLockHolder() throws {
+        try requireRclone()
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let first = try makeContainer(dir: dir)
+        try first.store?.saveHistory(HistoryEntry(
+            id: "h1", profileName: "flow:op", action: "push", state: "running",
+            startedAt: "2026-01-01T00:00:00Z"))
+
+        let oneShot = try makeContainer(dir: dir)
+        XCTAssertEqual(try oneShot.store?.listHistory(limit: 1, offset: 0).first?.state, "running")
+
+        var opts = AppContainer.Options()
+        opts.rcloneBinary = Self.guardedRclone
+        opts.configDir = dir
+        opts.closeInterruptedRuns = true
+        let owner = try AppContainer(opts: opts)
+        containers.append(owner)
+        let row = try XCTUnwrap(owner.store?.listHistory(limit: 1, offset: 0).first)
+        XCTAssertEqual(row.state, "failed")
+        XCTAssertEqual(row.finishedAt, row.startedAt)
+        XCTAssertEqual(row.errors, 1)
+        XCTAssertFalse(row.errorMessage.isEmpty)
+    }
+
+    // MARK: - Self-update
+
+    func testSelfUpdateFindsThePublishedAssetNames() throws {
+        func release(_ names: [String]) -> GitHubRelease {
+            let json: [String: Any] = ["tag_name": "v9.8.7", "assets": names.map {
+                ["name": $0, "browser_download_url": "https://example.invalid/" + $0]
+            }]
+            return try! JSONDecoder().decode(
+                GitHubRelease.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        #if arch(arm64)
+        let versioned = "gn-drive-9.8.7-macos-arm64.tar.gz"
+        let (bin, sum) = try SelfUpdate.pickAssets(release([versioned, versioned + ".sha256"]))
+        XCTAssertEqual(bin.name, versioned)
+        XCTAssertEqual(sum.name, versioned + ".sha256")
+        #endif
+        XCTAssertThrowsError(try SelfUpdate.pickAssets(release(["GNDrive-9.8.7-macos.zip"])))
+    }
+
     // MARK: - Flows and operations
 
     func testFlowAndOperationRoundTrip() throws {
