@@ -2164,10 +2164,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakeRunner::new());
         let mut c = guarded_client(&fake, dir.path());
-        c.set_stall_limit(Duration::from_millis(200));
-        // Silent for 500 ms, then done. Stopped at 200 and 400, not at 800.
+        c.set_stall_limit(Duration::from_millis(300));
+        // Silent for 900 ms, then done. Stopped at 300 and 600, not at 1200:
+        // far enough apart for a busy machine.
         fake.on(&["copy"], Response::new().stderr("done"));
-        fake.set_line_hook(|_, _, _| std::thread::sleep(Duration::from_millis(500)));
+        fake.set_line_hook(|_, _, _| std::thread::sleep(Duration::from_millis(900)));
         let worked = || c.sync(&cfg(RcloneAction::Copy), None, None).is_ok();
         // The last one: a run that worked resets the wait.
         assert_eq!([(); 4].map(|_| worked()), [false, false, true, false]);
