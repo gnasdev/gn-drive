@@ -24,7 +24,7 @@ const TABS: [(SettingsTab, &str, &str, &str); 5] = [
         SettingsTab::General,
         "settings",
         "General",
-        "Startup, notifications, password, and where GN Drive keeps its files",
+        "Notifications, password, and where GN Drive keeps its files",
     ),
     (
         SettingsTab::Service,
@@ -331,14 +331,6 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
             "Closing the window hides GN Drive so syncs keep running. Quit still exits.",
             "minimizeToTray",
             settings.minimize_to_tray,
-            cx,
-        ))
-        .child(switch_row(
-            "set-login",
-            "Start at login",
-            "Open GN Drive when you sign in. Turning it off removes the background service.",
-            "startAtLogin",
-            settings.start_at_login,
             cx,
         ))
         .child(section_label("Security"));
@@ -1249,4 +1241,20 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
         body = body.child(card);
     }
     body.into_any_element()
+}
+
+#[cfg(test)]
+mod service_switch_tests {
+    #[test]
+    fn no_settings_switch_installs_the_service() {
+        // The service takes the instance lock, so the window could not open
+        // after the next login.
+        assert!(!include_str!("settings.rs").contains(concat!("\"startAt", "Login\",")));
+        let body = include_str!("main.rs")
+            .split("fn set_setting")
+            .nth(1)
+            .and_then(|rest| rest.split("fn service_action").next())
+            .expect("set_setting");
+        assert!(!body.contains("service.install"));
+    }
 }

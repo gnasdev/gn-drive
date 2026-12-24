@@ -1107,6 +1107,8 @@ Conventions:
   Engine: `settings.get`, `settings.set`.
   Notes: these values are persisted but only Debug mode currently has a
   plausible engine consumer; the window is responsible for acting on the rest.
+  The GPUI window does not show Start at login: installing the background
+  service from that switch left the window unable to open (`instance_busy`).
 
 - [ ] UC-145 Service control — the Settings section shows launchd status
   ("Not installed" / "Installed" / "Installed, not running" / "Running (pid N)")

@@ -395,6 +395,7 @@ Auth:
 | `invalid_password` | `AuthError.invalidPassword` |
 | `password_too_short` | `AuthError.passwordTooShort` |
 | `locked_out` | `AuthError.locked(retryAfterSecs:)`; `data.retryAfterSecs` |
+| `database_in_use` | `auth.lock` while another connection has `gn-drive.db` open (Rust only) |
 
 Flows / operations:
 
@@ -990,8 +991,9 @@ client calls `state.snapshot`.
 
 Params: none.
 Result: AuthStatus (`unlocked:false`).
-Errors: `internal_error` only (encrypt failures are logged, not thrown; see
-`AuthService.lockInternal`, `AuthService.swift:248-257`).
+Errors: `database_in_use`, `internal_error`. When the files cannot be encrypted
+the app stays unlocked, its data stays open and nothing on disk changes. (Swift
+logs the failure and reports locked.)
 
 Sequence, mirroring `AppState.lockNow` (`AppState.swift:109-120`):
 
@@ -1011,8 +1013,10 @@ Result: AuthStatus (still unlocked).
 Errors: `not_setup`, `not_unlocked`, `invalid_password`, `password_too_short`.
 
 Behavior: `AuthService.changePassword` verifies the old password, rotates the
-Argon2id hash, derives a new key, re-encrypts the config files, replaces the
-Keychain key, and stays unlocked (`AuthService.swift:259-297`).
+Argon2id hash, derives a new key, forgets the Keychain key, and stays unlocked.
+The files are plaintext while unlocked, so none is rewritten: they are encrypted
+with the new key at the next lock. (Swift re-encrypts them in place,
+`AuthService.swift:259-297`, which loses recent writes.)
 
 Parity note: the SwiftUI `AppState.changePassword` does not call `beforeLock`
 and does not force a re-lock. Per UC-11, the Rust window should call
@@ -1028,11 +1032,10 @@ Errors: `not_setup`, `not_unlocked`, `invalid_password`.
 
 Sequence (mirror `AppState.removePassword`, `AppState.swift:133-145`):
 
-1. `container.beforeLock()`.
-2. `auth.removePassword(password)` — decrypts, deletes `.enc` files and
+1. `auth.removePassword(password)` — decrypts, deletes `.enc` files and
    `auth.json`, sets `enabled=false` (`AuthService.swift:299-312`).
-3. `container.afterUnlock()`.
-4. Publish `auth:unlocked` (deliberate: the app becomes usable without a
+2. `container.afterUnlock()` — opens the data plane if it was not open.
+3. Publish `auth:unlocked` (deliberate: the app becomes usable without a
    password; the SwiftUI app silently reloads, but the window needs the event
    to leave the settings screen).
 
@@ -2075,4 +2078,5 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2026-12-24 — No method or shape changes; one new error code. `auth.changePassword` only replaces the hash (it re-encrypted the open database before, which lost writes) and does not close the data plane. A refused `auth.removePassword` leaves the data plane open. `auth.lock` returns an error and stays unlocked when it cannot encrypt, with `database_in_use` when another process has the database open. Portal processes close history rows a killed process left `running`, not those of their own live runs. A failed sync's message now carries rclone's reason, with secrets masked.
 - 2026-10-22 — Rust port. `gn_drive_core::rpc::Dispatcher::handle(method, params) -> Result<Value, RpcError>` and `subscribe()` are unchanged. Pushed frames serialize with keys in the documented order `event`, `ts`, `data`. `remotes.oauth.start` still returns the consent URL (`…/auth?state=`); a quoted redirect-root notice on the same stderr chunk is not that URL. OAuth still starts only from `remotes.oauth.start` (one in-flight session, cancellable); `remotes.add` stays `--non-interactive` and returns `oauth_required` instead of launching a browser.

@@ -256,6 +256,118 @@ fn auth_lifecycle_and_locked_gate() {
 }
 
 #[test]
+fn password_change_keeps_what_was_written_before_and_after() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    f.ok("flows.create", json!({"id": "before", "name": "before"}));
+    assert_eq!(
+        f.code(
+            "auth.changePassword",
+            json!({"oldPassword": "wrong", "newPassword": "newpass"})
+        ),
+        "invalid_password"
+    );
+    f.ok(
+        "auth.changePassword",
+        json!({"oldPassword": "testpass", "newPassword": "newpass"}),
+    );
+    f.ok("flows.create", json!({"id": "after", "name": "after"}));
+    f.ok("auth.lock", json!({}));
+    f.ok("auth.unlock", json!({"password": "newpass"}));
+    let flows = f.ok("flows.list", json!({}));
+    let mut ids: Vec<&str> = flows["flows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["after", "before"]);
+}
+
+#[test]
+fn a_wrong_password_on_remove_keeps_the_data_open() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    f.ok("flows.create", json!({"id": "a", "name": "a"}));
+    assert_eq!(
+        f.code("auth.removePassword", json!({"password": "wrong"})),
+        "invalid_password"
+    );
+    assert_eq!(
+        f.ok("flows.list", json!({}))["flows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_running_sync_is_not_marked_as_cut_off_by_a_password_change() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let open = gate.clone();
+    f.runner.on(&["sync"], Response::new().stderr("line"));
+    f.runner.set_line_hook(move |_, _, _| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !open.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    f.container
+        .sync_engine
+        .start_path_sync("push", "p", "/tmp/a", "/tmp/b", None)
+        .unwrap();
+    let state = || {
+        let rows = f.container.store()?.list_history(1, 0).ok()?;
+        rows.first().map(|h| h.state.clone())
+    };
+    poll(1000, || state().filter(|s| s == "running")).expect("running row");
+    f.ok(
+        "auth.changePassword",
+        json!({"oldPassword": "testpass", "newPassword": "newpass"}),
+    );
+    assert_eq!(state().unwrap(), "running");
+    f.ok("auth.lock", json!({}));
+    f.ok("auth.unlock", json!({"password": "newpass"}));
+    assert_eq!(state().unwrap(), "running");
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+    poll(4000, || state().filter(|s| s == "completed")).expect("completed row");
+}
+
+#[test]
+fn a_refused_lock_keeps_the_data_open() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    f.ok("flows.create", json!({"id": "a", "name": "a"}));
+    let db = std::path::Path::new(&f.dir).join("gn-drive.db");
+    let other = rusqlite::Connection::open(&db).unwrap();
+    other
+        .query_row("SELECT count(*) FROM flows", [], |_| Ok(()))
+        .unwrap();
+    assert_eq!(f.code("auth.lock", json!({})), "database_in_use");
+    assert!(!f.d.is_locked());
+    f.ok("flows.list", json!({}));
+    drop(other);
+    f.ok("auth.lock", json!({}));
+    assert!(f.d.is_locked());
+}
+
+#[test]
+fn an_empty_rclone_conf_does_not_lock_the_user_out() {
+    let f = fixture();
+    let conf = std::path::Path::new(&f.dir).join("rclone.conf");
+    let enc = std::path::Path::new(&f.dir).join("rclone.conf.enc");
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    std::fs::write(&conf, "").unwrap();
+    f.ok("auth.lock", json!({}));
+    assert!(!enc.exists() && !conf.exists());
+    f.ok("auth.unlock", json!({"password": "testpass"}));
+}
+
+#[test]
 fn auth_setup_validation_and_events() {
     let f = fixture();
     assert_eq!(f.code("auth.setup", json!({})), "invalid_params");

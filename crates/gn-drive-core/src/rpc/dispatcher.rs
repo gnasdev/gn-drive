@@ -640,7 +640,12 @@ impl Dispatcher {
 
     fn auth_lock(&self) -> Res {
         self.container.before_lock();
-        self.container.auth.lock()?;
+        let locked = self.container.auth.lock();
+        // Refused, or there is no password: the app goes on, so do its data.
+        if self.container.auth.is_unlocked() {
+            self.container.after_unlock()?;
+        }
+        locked?;
         self.publish_state(BusEvent::auth_locked());
         Ok(json::auth_status(&self.container.auth.status()))
     }
@@ -648,13 +653,13 @@ impl Dispatcher {
     fn auth_change_password(&self, p: &Params) -> Res {
         let old = p.require_string("oldPassword")?;
         let new = p.require_string("newPassword")?;
+        // Touches no data file, so the database and running syncs stay open.
         self.container.auth.change_password(&old, &new)?;
         Ok(json::auth_status(&self.container.auth.status()))
     }
 
     fn auth_remove_password(&self, p: &Params) -> Res {
         let password = p.require_string("password")?;
-        self.container.before_lock();
         self.container.auth.remove_password(&password)?;
         self.container.after_unlock()?;
         self.publish_state(BusEvent::auth_unlocked());

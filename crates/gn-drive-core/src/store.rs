@@ -514,6 +514,19 @@ impl Store {
         Ok(())
     }
 
+    /// Close rows a killed process left `running`, except the `active` ids.
+    pub fn close_interrupted_history(&self, active: &[String]) -> Result<()> {
+        let ids: Vec<SqlValue> = active.iter().map(|id| t(id)).collect();
+        let sql = format!(
+            "UPDATE history SET status='failed', end_time=start_time, errors=1,
+                    error_message='Interrupted: GN Drive closed before this run finished.'
+              WHERE status='running' AND id NOT IN ({})",
+            vec!["?"; ids.len()].join(",")
+        );
+        self.db.exec(&sql, &ids)?;
+        Ok(())
+    }
+
     pub fn clear_history(&self) -> Result<()> {
         self.db.exec("DELETE FROM history", &[])?;
         Ok(())
@@ -1345,6 +1358,25 @@ mod tests {
             started_at: start.into(),
             ..HistoryEntry::default()
         }
+    }
+
+    #[test]
+    fn interrupted_history_rows_are_closed() {
+        let (_dir, s) = open_store();
+        let mut done = hist("done", "p", "2026-01-01T00:00:00Z");
+        done.state = "completed".into();
+        s.save_history(&done).unwrap();
+        s.save_history(&hist("stale", "p", "2026-01-02T00:00:00Z"))
+            .unwrap();
+        s.save_history(&hist("live", "p", "2026-01-03T00:00:00Z"))
+            .unwrap();
+        s.close_interrupted_history(&["live".into()]).unwrap();
+        let rows = s.list_history(10, 0).unwrap();
+        assert_eq!(rows[0].state, "running");
+        assert_eq!(rows[1].state, "failed");
+        assert!(rows[1].error_message.starts_with("Interrupted"));
+        assert_eq!(rows[2].state, "completed");
+        assert!(rows[2].error_message.is_empty());
     }
 
     #[test]

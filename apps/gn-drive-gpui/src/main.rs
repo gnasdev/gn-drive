@@ -3670,15 +3670,6 @@ impl GnDriveWindow {
             Pending::SettingsSet,
             cx,
         );
-        if key == "startAtLogin" && value {
-            self.service_action("service.install", "Start at login", cx);
-            self.notice(Severity::Success, "GN Drive will open when you log in.", cx);
-        }
-        if key == "startAtLogin" && !value {
-            // The login item is the user service: turning it off removes it.
-            self.service_action("service.uninstall", "Stop at login", cx);
-            self.notice(Severity::Success, "GN Drive will not open at login.", cx);
-        }
         if key == "minimizeToTray" {
             self.notice(
                 Severity::Success,

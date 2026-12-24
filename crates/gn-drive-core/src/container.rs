@@ -89,6 +89,7 @@ pub struct AppContainer {
     rclone: Mutex<Option<Arc<RcloneClient>>>,
     rclone_binary: Option<String>,
     rclone_runner: Option<Arc<dyn RcloneRunner>>,
+    portal_mode: bool,
     mu: Mutex<()>,
 }
 
@@ -158,6 +159,7 @@ impl AppContainer {
             } else {
                 Some(opts.rclone_binary)
             },
+            portal_mode: opts.portal_mode,
             rclone_runner: opts.rclone_runner,
             mu: Mutex::new(()),
         });
@@ -211,6 +213,11 @@ impl AppContainer {
             }
         };
 
+        // Portal processes hold the instance lock, so a `running` row is stale.
+        if self.portal_mode {
+            self.close_interrupted_runs(&st);
+        }
+
         *self.store.lock() = Some(st.clone());
         *self.rclone.lock() = Some(rc.clone());
         let sync_client: Arc<dyn SyncClient> = rc.clone();
@@ -219,6 +226,22 @@ impl AppContainer {
         self.flow_engine.attach(st, self.sync_engine.clone());
         self.log.info("data plane ready", &[("db", &db_path)]);
         Ok(())
+    }
+
+    /// Close history rows no live run owns. Only for a process that holds the
+    /// instance lock: CLI one-shots write no history, so every other `running`
+    /// row is from a killed process. Runs that outlived a lock are still ours.
+    pub fn close_interrupted_runs(&self, store: &Store) {
+        let active: Vec<String> = self
+            .sync_engine
+            .active_tasks()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        if let Err(e) = store.close_interrupted_history(&active) {
+            self.log
+                .warn_err("history: close interrupted runs", &e, &[]);
+        }
     }
 
     fn open_rclone(&self, config_path: &str) -> Result<Arc<RcloneClient>, RcloneError> {
@@ -278,6 +301,7 @@ fn child(dir: &str, name: &str) -> String {
 mod tests {
     use super::*;
     use crate::keychain::MemorySecureStore;
+    use crate::models::HistoryEntry;
     use crate::rclone::testing::FakeRunner;
 
     fn opts(dir: &std::path::Path, runner: Arc<FakeRunner>) -> ContainerOptions {
@@ -322,6 +346,39 @@ mod tests {
             Ok(_) => panic!("expected rclone missing"),
             Err(other) => panic!("unexpected {other}"),
         }
+    }
+
+    #[test]
+    fn only_a_portal_closes_runs_left_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FakeRunner::new());
+        let open = |portal_mode| {
+            AppContainer::new(ContainerOptions {
+                portal_mode,
+                ..opts(dir.path(), runner.clone())
+            })
+            .unwrap()
+        };
+        let state = |app: &AppContainer| {
+            app.store().unwrap().list_history(1, 0).unwrap()[0]
+                .state
+                .clone()
+        };
+        let app = open(false);
+        app.store()
+            .unwrap()
+            .save_history(&HistoryEntry {
+                id: "h".into(),
+                state: "running".into(),
+                ..HistoryEntry::default()
+            })
+            .unwrap();
+        app.close();
+
+        let cli = open(false);
+        assert_eq!(state(&cli), "running");
+        cli.close();
+        assert_eq!(state(&open(true)), "failed");
     }
 
     #[test]

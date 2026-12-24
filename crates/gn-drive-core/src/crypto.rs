@@ -80,7 +80,8 @@ pub fn encrypt_file(src: &str, dst: &str, key: &[u8]) -> Result<(), CryptoError>
 /// Decrypt `.enc` file at `src` into `dst`.
 pub fn decrypt_file(src: &str, dst: &str, key: &[u8]) -> Result<(), CryptoError> {
     let blob = fs::read(src)?;
-    if blob.len() <= NONCE_LEN + TAG_LEN {
+    // An encrypted empty file is exactly the nonce and the tag.
+    if blob.len() < NONCE_LEN + TAG_LEN {
         return Err(CryptoError::DecryptionFailed);
     }
     let c = cipher(key)?;
@@ -209,5 +210,17 @@ mod tests {
         let mut v = vec![1u8, 2, 3];
         zero_bytes(&mut v);
         assert!(v.is_empty());
+    }
+
+    #[test]
+    fn an_encrypted_empty_file_decrypts() {
+        // Written by Swift 0.6.0 and by earlier builds: nonce and tag only.
+        let dir = tempfile::tempdir().unwrap();
+        let path = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+        let key = [7u8; 32];
+        std::fs::write(path("plain"), b"").unwrap();
+        encrypt_file(&path("plain"), &path("enc"), &key).unwrap();
+        decrypt_file(&path("enc"), &path("out"), &key).unwrap();
+        assert!(std::fs::read(path("out")).unwrap().is_empty());
     }
 }

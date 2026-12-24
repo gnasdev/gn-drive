@@ -99,6 +99,10 @@ pub fn run(a: RunArgs) -> CliResult {
     let locker = InstanceLocker::acquire(&dir)?;
 
     let app = App(AppContainer::new(opts)?);
+    // `run` holds the instance lock. Before the engine starts: a schedule may fire.
+    if let Some(store) = app.store() {
+        app.close_interrupted_runs(&store);
+    }
     app.sync_engine.start();
 
     if a.service {

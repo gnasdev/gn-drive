@@ -951,12 +951,14 @@ impl RcloneClient {
             });
         }
         if code != 0 {
-            let message = format!(
+            // Shown, logged and kept in history. A remote can be a connection
+            // string with a password, and rclone quotes request URLs.
+            let message = crate::rpc::error::sanitize(&format!(
                 "rclone {}: exit {} (stderr: {})",
                 args.join(" "),
                 code,
                 truncate_string(&result.stderr, 500)
-            );
+            ));
             return Err(SyncFailedError {
                 result,
                 message,
