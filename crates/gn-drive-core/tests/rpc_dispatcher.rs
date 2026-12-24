@@ -286,6 +286,42 @@ fn password_change_keeps_what_was_written_before_and_after() {
 }
 
 #[test]
+fn a_wrong_password_on_remove_keeps_the_data_open() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    f.ok("flows.create", json!({"id": "a", "name": "a"}));
+    assert_eq!(
+        f.code("auth.removePassword", json!({"password": "wrong"})),
+        "invalid_password"
+    );
+    assert_eq!(
+        f.ok("flows.list", json!({}))["flows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_refused_lock_keeps_the_data_open() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    f.ok("flows.create", json!({"id": "a", "name": "a"}));
+    let db = std::path::Path::new(&f.dir).join("gn-drive.db");
+    let other = rusqlite::Connection::open(&db).unwrap();
+    other
+        .query_row("SELECT count(*) FROM flows", [], |_| Ok(()))
+        .unwrap();
+    assert_eq!(f.code("auth.lock", json!({})), "database_in_use");
+    assert!(!f.d.is_locked());
+    f.ok("flows.list", json!({}));
+    drop(other);
+    f.ok("auth.lock", json!({}));
+    assert!(f.d.is_locked());
+}
+
+#[test]
 fn an_empty_rclone_conf_does_not_lock_the_user_out() {
     let f = fixture();
     let conf = std::path::Path::new(&f.dir).join("rclone.conf");

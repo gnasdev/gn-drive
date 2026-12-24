@@ -457,6 +457,9 @@ pub fn explain(code: &str, message: &str) -> Explained {
         "not_running" => "This flow is not running.".into(),
         "flow_not_found" => "That flow is no longer there.".into(),
         "invalid_password" => "That password is not right.".into(),
+        "database_in_use" => {
+            "Another program is using GN Drive's data. Close it, then lock again.".into()
+        }
         "not_setup" => "Set a password before locking GN Drive.".into(),
         "locked" => "GN Drive is locked.".into(),
         "locked_out" | "lockout" => "Too many wrong attempts.".into(),
@@ -874,6 +877,10 @@ mod tests {
         assert_eq!(
             busy.display(),
             "Stop the flow before changing it.\nDetails: flow_busy"
+        );
+        assert_eq!(
+            explain("database_in_use", "auth: x").text,
+            "Another program is using GN Drive's data. Close it, then lock again."
         );
         assert_eq!(
             explain("invalid_password", "auth: invalid password").text,

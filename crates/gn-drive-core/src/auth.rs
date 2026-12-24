@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,6 +40,10 @@ pub enum AuthError {
     AlreadySetup,
     #[error("auth: password must be at least 4 characters")]
     PasswordTooShort,
+    #[error("auth: another program has the GN Drive database open; close it and lock again")]
+    DatabaseInUse,
+    #[error("auth: database: {0}")]
+    Database(rusqlite::Error),
     #[error("{0}")]
     Crypto(#[from] CryptoError),
     #[error("{0}")]
@@ -309,12 +314,16 @@ impl AuthService {
         Ok(())
     }
 
-    /// Re-encrypt files, remove remembered key, zero the key.
+    /// Re-encrypt files, remove remembered key, zero the key. When the files
+    /// cannot be encrypted the app stays unlocked and nothing on disk changes.
     pub fn lock(&self) -> Result<(), AuthError> {
         {
             let mut st = self.state.lock();
-            if st.unlocked {
-                self.lock_internal(&mut st);
+            if st.unlocked
+                && let Some(key) = &st.enc_key
+            {
+                self.encrypt_config_files(key)?;
+                Self::drop_key(&mut st);
             }
         }
         self.forget_remembered_key()
@@ -324,63 +333,53 @@ impl AuthService {
     /// process owned by the same OS user can resume.
     pub fn suspend(&self) {
         let mut st = self.state.lock();
-        if st.unlocked {
-            self.lock_internal(&mut st);
+        if !st.unlocked {
+            return;
         }
-    }
-
-    fn lock_internal(&self, st: &mut State) {
-        let Some(mut key) = st.enc_key.take() else {
+        let Some(key) = &st.enc_key else {
             return;
         };
-        if let Err(e) = self.encrypt_config_files(&key) {
-            self.logger
-                .error_err("auth: encrypt on lock failed", &e, &[]);
+        match self.encrypt_config_files(key) {
+            Ok(()) => {}
+            // The process that still has the database open encrypts it later.
+            Err(AuthError::DatabaseInUse) => self
+                .logger
+                .info("auth: config left open for another process", &[]),
+            Err(e) => self
+                .logger
+                .error_err("auth: encrypt on lock failed", &e, &[]),
         }
-        crypto::zero_bytes(&mut key);
+        Self::drop_key(&mut st);
+    }
+
+    fn drop_key(st: &mut State) {
+        if let Some(mut key) = st.enc_key.take() {
+            crypto::zero_bytes(&mut key);
+        }
         st.unlocked = false;
         st.locked_at = Some(Utc::now());
     }
 
+    /// The files are plaintext while unlocked, so only the hash changes: there
+    /// is no moment at which a file needs a password `auth.json` does not hold.
     pub fn change_password(&self, old: &str, new: &str) -> Result<(), AuthError> {
         let mut st = self.state.lock();
-        if !st.auth_data.enabled {
-            return Err(AuthError::NotSetup);
-        }
-        if !st.unlocked {
-            return Err(AuthError::NotUnlocked);
-        }
-        if !argon2id::verify(old, &st.auth_data.password_hash) {
-            return Err(AuthError::InvalidPassword);
-        }
+        self.check_password(&st, old)?;
         if new.chars().count() < 4 {
             return Err(AuthError::PasswordTooShort);
         }
+        self.reclaim_config_files(old, &st.auth_data.password_hash)?;
         self.forget_remembered_key()?;
 
         let new_hash = argon2id::create_hash(new)?;
         let new_salt = argon2id::extract_salt(&new_hash)?;
         let new_key = argon2id::derive_key(new, &new_salt)?;
-
-        if let Err(e) = self.encrypt_config_files(&new_key) {
-            // Recover: decrypt with new key.
-            if self.decrypt_config_files(&new_key).is_err() {
-                if let Some(mut k) = st.enc_key.take() {
-                    crypto::zero_bytes(&mut k);
-                }
-                st.unlocked = false;
-            }
-            return Err(e);
-        }
-
-        let old_hash = std::mem::replace(&mut st.auth_data.password_hash, new_hash);
-        if let Err(e) = self.save_auth_data(&st.auth_data) {
-            st.auth_data.password_hash = old_hash;
-            let _ = self.decrypt_config_files(&new_key);
-            return Err(e);
-        }
-
-        self.decrypt_config_files(&new_key)?;
+        let data = AuthData {
+            password_hash: new_hash,
+            ..st.auth_data.clone()
+        };
+        self.save_auth_data(&data)?;
+        st.auth_data = data;
         if let Some(mut old_k) = st.enc_key.replace(new_key) {
             crypto::zero_bytes(&mut old_k);
         }
@@ -390,6 +389,22 @@ impl AuthService {
 
     pub fn remove_password(&self, password: &str) -> Result<(), AuthError> {
         let mut st = self.state.lock();
+        self.check_password(&st, password)?;
+        self.reclaim_config_files(password, &st.auth_data.password_hash)?;
+        match fs::remove_file(&self.auth_file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        if let Some(mut k) = st.enc_key.take() {
+            crypto::zero_bytes(&mut k);
+        }
+        st.auth_data = AuthData::default();
+        st.unlocked = true;
+        self.logger.info("auth: password removed", &[]);
+        Ok(())
+    }
+
+    fn check_password(&self, st: &State, password: &str) -> Result<(), AuthError> {
         if !st.auth_data.enabled {
             return Err(AuthError::NotSetup);
         }
@@ -399,14 +414,6 @@ impl AuthService {
         if !argon2id::verify(password, &st.auth_data.password_hash) {
             return Err(AuthError::InvalidPassword);
         }
-        self.cleanup_encrypted_files();
-        let _ = fs::remove_file(&self.auth_file);
-        if let Some(mut k) = st.enc_key.take() {
-            crypto::zero_bytes(&mut k);
-        }
-        st.auth_data = AuthData::default();
-        st.unlocked = true;
-        self.logger.info("auth: password removed", &[]);
         Ok(())
     }
 
@@ -435,6 +442,8 @@ impl AuthService {
     /// If both plaintext and .enc exist: auth enabled → keep .enc; disabled →
     /// keep plaintext.
     fn recover_from_crash(&self, st: &State) {
+        let _files = self.lock_files();
+        self.remove_leftover_temp_files();
         for name in CONFIG_FILES {
             let base = self.config_dir.join(name);
             let enc = with_suffix(&base, ".enc");
@@ -457,44 +466,134 @@ impl AuthService {
         }
     }
 
+    /// Keeps other processes away from the config files while they are moved
+    /// between plaintext and `.enc`. Released on drop.
+    fn lock_files(&self) -> Option<fs::File> {
+        let dir = fs::File::open(&self.config_dir).ok()?;
+        // SAFETY: valid open fd owned by `dir`.
+        unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX) };
+        Some(dir)
+    }
+
+    /// A kill during a write leaves `.<name>.<random>.tmp`, maybe in plaintext.
+    /// Writers hold `lock_files`, so under it every such file is a leftover.
+    fn remove_leftover_temp_files(&self) {
+        for entry in fs::read_dir(&self.config_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".tmp")
+                && CONFIG_FILES
+                    .iter()
+                    .any(|c| name.starts_with(&format!(".{c}.")))
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// Write every `.enc`, then remove the plaintext. On error the plaintext is
+    /// untouched and no `.enc` is left.
     fn encrypt_config_files(&self, key: &[u8]) -> Result<(), AuthError> {
-        for name in CONFIG_FILES {
-            let src = self.config_dir.join(name);
-            if !src.exists() {
-                continue;
+        let files = self.lock_files();
+        let sources: Vec<PathBuf> = CONFIG_FILES
+            .iter()
+            .map(|n| self.config_dir.join(n))
+            .filter(|p| p.exists())
+            .collect();
+        let write_all = || -> Result<(), AuthError> {
+            for src in &sources {
+                if src.extension().is_some_and(|e| e == "db") {
+                    fold_write_ahead_log(src)?;
+                }
+                let enc = with_suffix(src, ".enc");
+                // rclone leaves an empty `rclone.conf` once the last remote
+                // goes. Swift 0.6.0 cannot decrypt an empty `.enc`, so do not
+                // write one.
+                if fs::metadata(src)?.len() == 0 {
+                    let _ = fs::remove_file(&enc);
+                    continue;
+                }
+                crypto::encrypt_file(&path_str(src), &path_str(&enc), key)?;
             }
-            // rclone leaves an empty `rclone.conf` once the last remote goes.
-            // Swift 0.6.0 cannot decrypt an empty `.enc`, so do not write one.
-            if fs::metadata(&src).is_ok_and(|m| m.len() == 0) {
-                fs::remove_file(&src)?;
-                continue;
+            Ok(())
+        };
+        if let Err(e) = write_all() {
+            for src in &sources {
+                let _ = fs::remove_file(with_suffix(src, ".enc"));
             }
-            let enc = with_suffix(&src, ".enc");
-            crypto::encrypt_file(&path_str(&src), &path_str(&enc), key)?;
-            let _ = fs::remove_file(&src);
-            let _ = fs::remove_file(with_suffix(&src, "-wal"));
-            let _ = fs::remove_file(with_suffix(&src, "-shm"));
+            return Err(e);
+        }
+        if let Some(dir) = &files {
+            let _ = dir.sync_all();
+        }
+        for src in &sources {
+            // Both copies are complete here, and the next start keeps `.enc`.
+            if let Err(e) = fs::remove_file(src) {
+                self.logger
+                    .error_err("auth: plaintext not removed on lock", &e, &[]);
+            }
+            let _ = fs::remove_file(with_suffix(src, "-wal"));
+            let _ = fs::remove_file(with_suffix(src, "-shm"));
         }
         Ok(())
     }
 
+    /// Decrypt every `.enc` beside its target, then move them all into place.
+    /// On a decryption error no plaintext is left.
     fn decrypt_config_files(&self, key: &[u8]) -> Result<(), AuthError> {
+        let _files = self.lock_files();
+        let bases: Vec<PathBuf> = CONFIG_FILES
+            .iter()
+            .map(|n| self.config_dir.join(n))
+            .filter(|b| with_suffix(b, ".enc").exists())
+            .collect();
+        let temp = |base: &Path| {
+            let name = base.file_name().unwrap_or_default().to_string_lossy();
+            base.with_file_name(format!(".{name}.unlock.tmp"))
+        };
+        let run = || -> Result<(), AuthError> {
+            for base in &bases {
+                let enc = with_suffix(base, ".enc");
+                crypto::decrypt_file(&path_str(&enc), &path_str(&temp(base)), key)?;
+            }
+            for base in &bases {
+                fs::rename(temp(base), base)?;
+                let _ = fs::remove_file(with_suffix(base, ".enc"));
+            }
+            Ok(())
+        };
+        let res = run();
+        if res.is_err() {
+            for base in &bases {
+                let _ = fs::remove_file(temp(base));
+            }
+        }
+        res
+    }
+
+    /// While unlocked the plaintext is the live copy, so an `.enc` beside it is
+    /// stale. An `.enc` on its own was written by another process (a
+    /// one-shot of an earlier build encrypts on exit): decrypt it before its key goes away.
+    fn reclaim_config_files(&self, password: &str, hash: &str) -> Result<(), AuthError> {
         for name in CONFIG_FILES {
             let base = self.config_dir.join(name);
-            let enc = with_suffix(&base, ".enc");
-            if !enc.exists() {
-                continue;
+            if base.exists() {
+                match fs::remove_file(with_suffix(&base, ".enc")) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
             }
-            crypto::decrypt_file(&path_str(&enc), &path_str(&base), key)?;
-            let _ = fs::remove_file(&enc);
         }
-        Ok(())
-    }
-
-    fn cleanup_encrypted_files(&self) {
-        for name in ENC_FILES {
-            let _ = fs::remove_file(self.config_dir.join(name));
+        if !self.has_encrypted_config() {
+            return Ok(());
         }
+        let mut key = argon2id::derive_key(password, &argon2id::extract_salt(hash)?)?;
+        let res = self.decrypt_config_files(&key);
+        crypto::zero_bytes(&mut key);
+        res
     }
 
     fn resume_remembered_key(&self, st: &mut State) {
@@ -539,6 +638,30 @@ impl AuthService {
             ks.delete(&self.key_account)?;
         }
         Ok(())
+    }
+}
+
+/// Put everything in the write-ahead log into the database file and prove that
+/// no other connection is open: SQLite leaves WAL mode only for the last one.
+/// Encrypting under another connection would drop what it wrote.
+fn fold_write_ahead_log(db: &Path) -> Result<(), AuthError> {
+    use rusqlite::{Connection, ErrorCode, OpenFlags};
+    let left_wal =
+        Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE).and_then(|c| {
+            c.busy_timeout(Duration::from_millis(500))?;
+            c.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get::<_, String>(0))
+        });
+    match left_wal {
+        Ok(mode) if mode == "wal" => Err(AuthError::DatabaseInUse),
+        Ok(_) => Ok(()),
+        Err(e) => match e.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+                Err(AuthError::DatabaseInUse)
+            }
+            // Not SQLite, so there is no log to lose.
+            Some(ErrorCode::NotADatabase) => Ok(()),
+            _ => Err(AuthError::Database(e)),
+        },
     }
 }
 
@@ -1260,5 +1383,157 @@ mod tests {
         assert_eq!(parse_rfc3339(&s).unwrap().timestamp(), now.timestamp());
         assert!(parse_rfc3339("2026-01-02T03:04:05+07:00").is_some());
         assert!(parse_rfc3339("garbage").is_none());
+    }
+
+    /// A database with one row that is only in the write-ahead log.
+    fn wal_db(t: &tempfile::TempDir) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open(t.path().join("gn-drive.db")).unwrap();
+        c.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE t(x); INSERT INTO t VALUES (1);",
+        )
+        .unwrap();
+        c
+    }
+
+    fn rows(t: &tempfile::TempDir) -> i64 {
+        rusqlite::Connection::open(t.path().join("gn-drive.db"))
+            .and_then(|c| c.query_row("SELECT count(*) FROM t", [], |r| r.get(0)))
+            .unwrap_or(-1)
+    }
+
+    fn mode(t: &tempfile::TempDir, writable: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let m = if writable { 0o700 } else { 0o500 };
+        fs::set_permissions(t.path(), fs::Permissions::from_mode(m)).unwrap();
+    }
+
+    #[test]
+    fn changing_the_password_never_leaves_files_no_password_opens() {
+        // The old hash is on disk until auth.json is replaced. A crash before
+        // that must not find a file encrypted with the new key.
+        let t = dir();
+        let s = new_svc(&t, None);
+        s.setup_password("testpass").unwrap();
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        // Make auth.json impossible to replace, so the change stops there.
+        fs::remove_file(t.path().join("auth.json")).unwrap();
+        fs::create_dir_all(t.path().join("auth.json/x")).unwrap();
+        // Any file work done before that point shows as a changed inode.
+        use std::os::unix::fs::MetadataExt;
+        let ino = |n: &str| fs::metadata(t.path().join(n)).unwrap().ino();
+        let before = ino("rclone.conf");
+        assert!(s.change_password("testpass", "newpass").is_err());
+        assert_eq!(ino("rclone.conf"), before);
+        assert_eq!(read(&t, "rclone.conf"), RC);
+        // Still the old password, in memory too.
+        s.change_password("newpass", "other").unwrap_err();
+        assert!(s.is_unlocked());
+    }
+
+    #[test]
+    fn locking_refuses_while_another_connection_has_the_database_open() {
+        let t = dir();
+        let s = new_svc(&t, None);
+        s.setup_password("testpass").unwrap();
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        let other = wal_db(&t);
+        assert!(matches!(s.lock(), Err(AuthError::DatabaseInUse)));
+        assert!(s.is_unlocked() && !s.has_encrypted_config());
+        assert_eq!(read(&t, "rclone.conf"), RC);
+        other.execute("INSERT INTO t VALUES (2)", []).unwrap();
+        drop(other);
+        s.lock().unwrap();
+        s.unlock("testpass").unwrap();
+        assert_eq!(rows(&t), 2);
+    }
+
+    #[test]
+    fn locking_folds_in_a_write_ahead_log_left_by_a_crash() {
+        let t = dir();
+        let s = new_svc(&t, None);
+        s.setup_password("testpass").unwrap();
+        // Copy a live database with its log: what a kill leaves behind.
+        let live = dir();
+        let c = wal_db(&live);
+        for n in ["gn-drive.db", "gn-drive.db-wal"] {
+            fs::copy(live.path().join(n), t.path().join(n)).unwrap();
+        }
+        drop(c);
+        s.lock().unwrap();
+        assert!(!exists(&t, "gn-drive.db-wal"));
+        s.unlock("testpass").unwrap();
+        assert_eq!(rows(&t), 1);
+    }
+
+    #[test]
+    fn a_lock_that_cannot_write_keeps_everything_readable_and_says_so() {
+        let t = dir();
+        let s = new_svc(&t, None);
+        s.setup_password("testpass").unwrap();
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        mode(&t, false);
+        let res = s.lock();
+        mode(&t, true);
+        assert!(res.is_err());
+        assert!(s.is_unlocked());
+        assert_eq!(read(&t, "rclone.conf"), RC);
+        s.lock().unwrap();
+        assert!(!exists(&t, "rclone.conf"));
+    }
+
+    #[test]
+    fn plaintext_left_by_a_kill_during_unlock_is_removed() {
+        let t = dir();
+        write_auth(&t, &seeded(0, ""));
+        for n in [".rclone.conf.unlock.tmp", ".gn-drive.db.0123.tmp"] {
+            fs::write(t.path().join(n), RC).unwrap();
+        }
+        fs::write(t.path().join("notes.tmp"), "mine").unwrap();
+        new_svc(&t, None);
+        assert!(!exists(&t, ".rclone.conf.unlock.tmp"));
+        assert!(!exists(&t, ".gn-drive.db.0123.tmp"));
+        assert!(exists(&t, "notes.tmp"));
+    }
+
+    #[test]
+    fn a_failed_unlock_leaves_no_plaintext() {
+        let t = dir();
+        let s = new_svc(&t, None);
+        s.setup_password("testpass").unwrap();
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        fs::write(t.path().join("gn-drive.db"), "dbbytes").unwrap();
+        s.lock().unwrap();
+        let db = fs::read(t.path().join("gn-drive.db.enc")).unwrap();
+        fs::write(t.path().join("gn-drive.db.enc"), &db[..db.len() - 1]).unwrap();
+        assert!(s.unlock("testpass").is_err());
+        assert!(!exists(&t, "rclone.conf") && exists(&t, "rclone.conf.enc"));
+        assert_eq!(fs::read_dir(t.path()).unwrap().count(), 3);
+        fs::write(t.path().join("gn-drive.db.enc"), &db).unwrap();
+        s.unlock("testpass").unwrap();
+        assert_eq!(read(&t, "rclone.conf"), RC);
+    }
+
+    #[test]
+    fn files_encrypted_by_another_process_survive_change_and_remove() {
+        // One-shots of earlier builds encrypt on exit, under a running window.
+        for remove in [false, true] {
+            let t = dir();
+            let s = new_svc(&t, None);
+            s.setup_password("testpass").unwrap();
+            fs::write(t.path().join("rclone.conf"), RC).unwrap();
+            let other = new_svc(&t, None);
+            other.unlock("testpass").unwrap();
+            other.suspend();
+            assert!(exists(&t, "rclone.conf.enc"));
+            if remove {
+                s.remove_password("testpass").unwrap();
+            } else {
+                s.change_password("testpass", "newpass").unwrap();
+                s.lock().unwrap();
+                s.unlock("newpass").unwrap();
+            }
+            assert_eq!(read(&t, "rclone.conf"), RC);
+        }
     }
 }

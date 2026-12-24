@@ -292,6 +292,7 @@ fn from_auth(e: &AuthError) -> RpcError {
             "password_too_short",
             "auth: password must be at least 4 characters",
         ),
+        AuthError::DatabaseInUse => RpcError::new("database_in_use", e.to_string()),
         other => RpcError::new("internal_error", other.to_string()),
     }
 }
