@@ -1001,7 +1001,7 @@ fn rclone_reason(stderr: &str) -> Option<String> {
             failed = Some(text);
         }
     }
-    let reason = first_error.or(failed)?;
+    let reason = crate::rpc::error::sanitize(&first_error.or(failed)?);
     Some(if resync {
         format!("Run a re-sync. {reason}")
     } else {
@@ -1371,5 +1371,29 @@ mod tests {
             "d/two.txt: Failed to copy: permission denied"
         );
         assert_eq!(rclone_reason("boom\nplain text"), None);
+    }
+
+    #[test]
+    fn a_failed_run_never_records_secrets() {
+        let (_dir, store, fake, sync, _bus) = engine();
+        profile(&store, "p1");
+        fake.on(
+            &["sync"],
+            Response::new()
+                .stderr(concat!(
+                    r#"{"level":"error","msg":"Get \"https://u:HUNTER1@h.example/x?access_token=HUNTER2&X-Amz-Signature=HUNTER3\": "#,
+                    r#"Authorization: Bearer HUNTER4, {\"refresh_token\":\"HUNTER5\"} pass=HUNTER6","object":":sftp,pass=HUNTER7:a","objectType":"*x"}"#
+                ))
+                .exit(1),
+        );
+        sync.start();
+        let id = sync.start_sync("push", "p1").unwrap();
+        let err = sync.wait_task(&id, &|| false).unwrap_err().to_string();
+        let row = store.list_history(1, 0).unwrap().remove(0).error_message;
+        for text in [&err, &row] {
+            assert!(!text.contains("HUNTER"), "{text}");
+        }
+        assert!(row.contains("h.example"), "{row}");
+        sync.stop();
     }
 }

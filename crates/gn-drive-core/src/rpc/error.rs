@@ -182,6 +182,85 @@ fn match_flag(b: &[u8], i: usize) -> Option<(usize, usize)> {
     Some((e, k))
 }
 
+const SECRET_KEYS: [&str; 14] = [
+    "authorization",
+    "access_key",
+    "access-key",
+    "api_key",
+    "api-key",
+    "apikey",
+    "private_key",
+    "passphrase",
+    "passwd",
+    "password",
+    "signature",
+    "secret",
+    "token",
+    "pass",
+];
+
+/// What the ported patterns miss in rclone's own log text: quoted, JSON-escaped
+/// or cut-off values, signed URLs and `Authorization` headers.
+fn match_logged_secret(b: &[u8], i: usize) -> Option<(usize, usize)> {
+    let quote = |c: u8| matches!(c, b'"' | b'\'');
+    let escape = |k: usize| b[k] == b'\\' && b.get(k + 1).is_some_and(|&c| quote(c));
+    let past_quotes = |mut k: usize| {
+        while k < b.len() && (quote(b[k]) || escape(k)) {
+            k += 1;
+        }
+        k
+    };
+    let word_start = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+    // `sig` is the signature of an Azure signed URL.
+    let sig = ["sig"].iter().filter(|_| word_start);
+    for kw in SECRET_KEYS.iter().chain(sig) {
+        if !starts_with_ci(b, i, kw) {
+            continue;
+        }
+        let key_end = i + kw.len();
+        let sep = skip_space(b, past_quotes(key_end));
+        if sep >= b.len() || !matches!(b[sep], b'=' | b':') {
+            continue;
+        }
+        let open = skip_space(b, sep + 1);
+        let start = past_quotes(open);
+        let quoted = start > open;
+        let mut k = start;
+        if *kw == "authorization" {
+            // `Bearer <value>`: the scheme and the value.
+            while k < b.len() && !is_space(b[k]) && !quote(b[k]) {
+                k += 1;
+            }
+            k = skip_space(b, k);
+        }
+        while k < b.len() && !quote(b[k]) && !escape(k) {
+            let ends = is_space(b[k]) || matches!(b[k], b',' | b';' | b'}' | b'&');
+            if ends && !quoted {
+                break;
+            }
+            k += 1;
+        }
+        if k > start && !b[start..].starts_with(b"***") && !b[start..].starts_with(b"=***") {
+            return Some((key_end, k));
+        }
+    }
+    None
+}
+
+/// The user and password of `scheme://user:password@host`.
+fn match_url_user(b: &[u8], i: usize) -> Option<(usize, usize)> {
+    if !b[i..].starts_with(b"://") {
+        return None;
+    }
+    let s = i + 3;
+    let len = b[s..]
+        .iter()
+        .take_while(|&&c| !is_space(c) && !matches!(c, b'/' | b'"' | b'\'' | b'?'))
+        .count();
+    let at = b[s..s + len].iter().rposition(|&c| c == b'@')?;
+    (!b[s..].starts_with(b"=***@")).then_some((s, s + at))
+}
+
 fn replace_all(text: &str, m: Matcher) -> String {
     let b = text.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -210,7 +289,9 @@ pub mod redact {
     pub fn sanitize(text: &str) -> String {
         let a = replace_all(text, match_kv);
         let b = replace_all(&a, match_json_kv);
-        replace_all(&b, match_flag)
+        let c = replace_all(&b, match_flag);
+        let d = replace_all(&c, match_logged_secret);
+        replace_all(&d, match_url_user)
     }
 
     pub fn stderr_field(text: &str) -> String {
@@ -491,6 +572,31 @@ mod tests {
         assert_eq!(sanitize("config_token: abc,def"), "config_token=***,def");
         assert_eq!(sanitize("PASS = x;y"), "PASS=***;y");
         assert_eq!(sanitize("nothing here"), "nothing here");
+    }
+
+    #[test]
+    fn sanitize_log_text() {
+        for text in [
+            r#"password="HUNTER""#,
+            r#"{\"refresh_token\":\"HUNTER\"}"#,
+            r#"{"access_token":"HUNTER"#,
+            "Authorization: Bearer HUNTER",
+            r#"Get "https://u:HUNTER@h/x": EOF"#,
+            "https://h/x?sv=1&sig=HUNTER&se=2",
+            "https://h/x?X-Amz-Signature=HUNTER",
+            "secret_access_key = HUNTER",
+            ":sftp,host=h,pass=HUNTER:dir",
+        ] {
+            let out = sanitize(text);
+            assert!(!out.contains("HUNTER"), "{out}");
+        }
+        for text in [
+            "design: x",
+            "https://h.example/a@b",
+            "d/two.txt: Failed to copy: permission denied",
+        ] {
+            assert_eq!(sanitize(text), text);
+        }
     }
 
     #[test]
