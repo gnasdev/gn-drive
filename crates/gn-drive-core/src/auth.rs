@@ -463,6 +463,12 @@ impl AuthService {
             if !src.exists() {
                 continue;
             }
+            // rclone leaves an empty `rclone.conf` once the last remote goes.
+            // Swift 0.6.0 cannot decrypt an empty `.enc`, so do not write one.
+            if fs::metadata(&src).is_ok_and(|m| m.len() == 0) {
+                fs::remove_file(&src)?;
+                continue;
+            }
             let enc = with_suffix(&src, ".enc");
             crypto::encrypt_file(&path_str(&src), &path_str(&enc), key)?;
             let _ = fs::remove_file(&src);
