@@ -413,6 +413,17 @@ public final class Store: @unchecked Sendable {
             .int(Int64(e.files)), .int(e.bytes), .int(Int64(e.errors)), .text(e.errorMessage))
     }
 
+    /// Fail the runs still marked "running": their process is gone. Only the
+    /// holder of the instance lock may call this.
+    @discardableResult
+    public func closeInterruptedHistory() throws -> Int64 {
+        try db.exec("""
+            UPDATE history SET status = 'failed', end_time = start_time, errors = 1,
+              error_message = 'Interrupted: GN Drive closed before this run finished.'
+            WHERE status = 'running'
+            """)
+    }
+
     public func clearHistory() throws {
         _ = try db.exec("DELETE FROM history")
     }

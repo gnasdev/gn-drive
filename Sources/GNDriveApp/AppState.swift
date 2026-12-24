@@ -44,6 +44,7 @@ final class AppState: ObservableObject {
 
         var opts = AppContainer.Options()
         opts.portalMode = true
+        opts.closeInterruptedRuns = true
         opts.keyStore = KeychainStore(service: "gn-drive")
         opts.version = BuildVersion.current
         container = try AppContainer(opts: opts)
@@ -137,7 +138,7 @@ final class AppState: ObservableObject {
 
     func removePassword(_ password: String) -> Bool {
         do {
-            container.beforeLock()
+            // Moves no live file, and a wrong password must not close the data.
             try container.auth.removePassword(password)
             try container.afterUnlock()
             authStatus = container.auth.status()

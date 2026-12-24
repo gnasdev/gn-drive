@@ -24,7 +24,8 @@ public enum FileCrypto {
     /// Decrypt .enc file at src to dst.
     public static func decryptFile(src: String, dst: String, key: Data) throws {
         let blob = try Data(contentsOf: URL(fileURLWithPath: src))
-        guard blob.count > 12 + 16 else { throw CryptoError.decryptionFailed }
+        // Nonce and tag alone is a valid empty file (an empty rclone.conf).
+        guard blob.count >= 12 + 16 else { throw CryptoError.decryptionFailed }
         let box = try AES.GCM.SealedBox(combined: blob)
         let plain = try AES.GCM.open(box, using: SymmetricKey(data: key))
         try plain.write(to: URL(fileURLWithPath: dst), options: .atomic)

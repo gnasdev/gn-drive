@@ -8,7 +8,7 @@ Local-only sync engine and macOS app for cloud storage, powered by [rclone](http
 |---|---|
 | Engine and CLI: `crates/gn-drive-core`, `crates/gn-drive-cli` | Current (Rust) |
 | Window: `apps/gn-drive-gpui` | Current (GPUI), links the engine in-process |
-| Swift: `Sources/`, `Tests/`, `Package.swift` | Old, but **releases are still built from it** (up to v0.6.0); removed once releases switch to Rust |
+| Swift: `Sources/`, `Tests/`, `Package.swift` | Old, but **releases are still built from it** (up to v0.6.1); removed once releases switch to Rust |
 | Go: `cmd/`, `internal/`; Vue portal: `frontend/` | Reference only |
 
 The Rust engine has no HTTP server and no web UI.
@@ -38,7 +38,7 @@ shasum -a 256 -c gn-drive-$VER-macos-arm64.tar.gz.sha256
 tar -xzf gn-drive-$VER-macos-arm64.tar.gz    # gn-drive and rclone
 ```
 
-Update by installing the newer release the same way: the v0.6.0 `self-update` looks for an asset name the releases do not publish.
+Update the CLI with `gn-drive self-update` (from 0.6.0, once 0.6.1 is out). It replaces only the `gn-drive` command; it does **not** update the app or rclone. Update the app by downloading the new zip.
 
 ## Build from source
 

@@ -264,33 +264,27 @@ public final class AuthService: @unchecked Sendable {
             throw AuthError.invalidPassword
         }
         if new.count < 4 { throw AuthError.passwordTooShort }
+        try dropOldEncryptedCopies()
         try forgetRememberedKey()
 
         let newHash = try Argon2.createHash(password: new)
         let newSalt = try Argon2.extractSalt(encoded: newHash)
         let newKey = Argon2.deriveKey(password: new, salt: newSalt)
 
-        do {
-            try encryptConfigFiles(key: newKey)
-        } catch {
-            // Recover: decrypt with new key.
-            if (try? decryptConfigFiles(key: newKey)) == nil {
-                var k: Data? = encKey; zeroBytes(&k); encKey = nil; unlocked = false
-            }
-            throw error
-        }
-
+        // While unlocked the config files are plaintext on disk and SQLite may
+        // be writing to them, so they are left alone: they are the readable
+        // copy, and the next lock encrypts them under the new key. Saving the
+        // hash is the single step that changes the password. (0.6.0 encrypted
+        // and decrypted here, which deleted the open database and its WAL.)
         let oldHash = authData.passwordHash
         authData.passwordHash = newHash
         do {
             try saveAuthData()
         } catch {
             authData.passwordHash = oldHash
-            try? decryptConfigFiles(key: newKey)
             throw error
         }
 
-        try decryptConfigFiles(key: newKey)
         var oldK: Data? = encKey; zeroBytes(&oldK)
         encKey = newKey
         logger.info("auth: password changed")
@@ -333,7 +327,9 @@ public final class AuthService: @unchecked Sendable {
             atPath: (authFile as NSString).deletingLastPathComponent,
             withIntermediateDirectories: true)
         try data.write(to: URL(fileURLWithPath: authFile), options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: authFile)
+        // The new contents are already on disk, so a chmod failure must not
+        // make the caller think the save did not happen.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: authFile)
     }
 
     /// If both plaintext and .enc exist: auth enabled → keep .enc; disabled →
@@ -360,6 +356,14 @@ public final class AuthService: @unchecked Sendable {
         for name in ["rclone.conf", "gn-drive.db"] {
             let src = (configDir as NSString).appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: src) else { continue }
+            // An empty file holds nothing, and 0.6.0 cannot decrypt the result
+            // of encrypting one, so it is removed instead.
+            let size = (try? FileManager.default.attributesOfItem(atPath: src)[.size] as? Int) ?? nil
+            if name == "rclone.conf", size == 0 {
+                try FileManager.default.removeItem(atPath: src)
+                continue
+            }
+            if name == "gn-drive.db" { try foldWriteAheadLog(db: src) }
             try FileCrypto.encryptFile(src: src, dst: src + ".enc", key: key)
             try? FileManager.default.removeItem(atPath: src)
             try? FileManager.default.removeItem(atPath: src + "-wal")
@@ -375,6 +379,37 @@ public final class AuthService: @unchecked Sendable {
             try FileCrypto.decryptFile(src: enc, dst: base, key: key)
             try? FileManager.default.removeItem(atPath: enc)
         }
+    }
+
+    /// While unlocked the plaintext is the live copy. An `.enc` that could not
+    /// be deleted at unlock would win over it after a crash, and it needs the
+    /// old password, so it must be gone before the password changes. An `.enc`
+    /// without plaintext was written by another process: open it instead.
+    private func dropOldEncryptedCopies() throws {
+        let fm = FileManager.default
+        for name in ["rclone.conf", "gn-drive.db"] {
+            let base = (configDir as NSString).appendingPathComponent(name)
+            if fm.fileExists(atPath: base), fm.fileExists(atPath: base + ".enc") {
+                try fm.removeItem(atPath: base + ".enc")
+            }
+        }
+        if let key = encKey { try decryptConfigFiles(key: key) }
+    }
+
+    /// Only the last connection to close folds the write-ahead log into the
+    /// database file. If another process has it open, do it here: the caller
+    /// encrypts the database file and deletes the log.
+    private func foldWriteAheadLog(db path: String) throws {
+        func logSize() -> Int {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: path + "-wal")
+            return (attrs?[.size] as? Int) ?? 0
+        }
+        if logSize() == 0 { return }
+        let db = try Database(path: path)
+        _ = try db.query("PRAGMA wal_checkpoint(TRUNCATE)")
+        let left = logSize()
+        db.close()
+        if left > 0 { throw DatabaseError.step("write-ahead log is in use by another process") }
     }
 
     private func cleanupEncryptedFiles() {
