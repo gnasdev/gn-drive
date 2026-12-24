@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use unicode_normalization::UnicodeNormalization;
 
 /// A target's clock may be behind ours by this much.
 const CLOCK_SLACK_SECS: i64 = 600;
@@ -16,6 +17,10 @@ pub(super) fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Present while an operation has a run that was not verified as clean. It
@@ -35,7 +40,7 @@ pub(super) struct Window {
 impl Marker {
     pub(super) fn new(config_path: &str, kind: &str, from: &str, to: &str) -> Marker {
         let digest = Sha256::digest(format!("{kind}\0{from}\0{to}").as_bytes());
-        let name: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+        let name = hex(&digest[..16]);
         let dir = Path::new(config_path)
             .parent()
             .unwrap_or_else(|| Path::new("."));
@@ -57,6 +62,11 @@ impl Marker {
             since: times.next()??,
             until: times.next().flatten(),
         })
+    }
+
+    /// Also true for a record a crash left empty.
+    pub(super) fn is_set(&self) -> bool {
+        self.path.exists()
     }
 
     pub(super) fn set(&self, w: Window) -> std::io::Result<()> {
@@ -181,29 +191,54 @@ pub(super) fn filter_flags(p: &ProfileFlags, source: bool) -> Vec<String> {
     f
 }
 
-/// Target files that are shorter than their source and were written during the
-/// unclean run: what a cut connection or a killed process leaves behind. Also
-/// what an edit there can look like, so the content is compared before use.
+/// A file whose copy on the target is shorter. The two names differ when one
+/// side spells accents in another Unicode form.
+#[derive(Debug, PartialEq)]
+pub(super) struct ShortFile {
+    pub(super) source: String,
+    pub(super) target: String,
+    /// What the target holds.
+    pub(super) size: i64,
+}
+
+/// Target files that are shorter than their source and, given a `window`, were
+/// written during the unclean run: what a cut connection or a killed process
+/// leaves behind. Also what an edit there can look like, so the content is
+/// compared before use. `nfc` pairs names the way rclone does by default.
 pub(super) fn short_files(
     source: &[FileEntry],
     target: &[FileEntry],
-    window: Window,
-) -> Vec<(String, i64)> {
-    let sizes: HashMap<&str, i64> = source.iter().map(|e| (e.path.as_str(), e.size)).collect();
+    window: Option<Window>,
+    nfc: bool,
+) -> Vec<ShortFile> {
+    let exact: HashMap<&str, &FileEntry> = source.iter().map(|e| (e.path.as_str(), e)).collect();
+    let plain = |s: &str| -> String { s.nfc().collect() };
+    let mut folded: HashMap<String, &FileEntry> = HashMap::new();
+    if nfc {
+        folded.extend(source.iter().map(|e| (plain(&e.path), e)));
+    }
     let in_window = |t: i64| {
-        t >= window.since - CLOCK_SLACK_SECS
-            && window.until.is_none_or(|end| t <= end + CLOCK_SLACK_SECS)
+        window.is_none_or(|w| {
+            t >= w.since - CLOCK_SLACK_SECS && w.until.is_none_or(|end| t <= end + CLOCK_SLACK_SECS)
+        })
     };
     target
         .iter()
+        // Unknown time: treat it as possibly ours.
         .filter(|t| {
             t.size >= 0
-                && sizes.get(t.path.as_str()).is_some_and(|s| t.size < *s)
-                // Unknown time: treat it as possibly ours.
                 && DateTime::parse_from_rfc3339(&t.mod_time)
                     .map_or(true, |d| in_window(d.timestamp()))
         })
-        .map(|t| (t.path.clone(), t.size))
+        .filter_map(|t| {
+            let same = exact.get(t.path.as_str()).copied();
+            let s = same.or_else(|| folded.get(&plain(&t.path)).copied())?;
+            (t.size < s.size).then(|| ShortFile {
+                source: s.path.clone(),
+                target: t.path.clone(),
+                size: t.size,
+            })
+        })
         .collect()
 }
 
@@ -285,13 +320,30 @@ mod tests {
             entry("only-on-target", 1, "2026-05-01T12:00:05Z"),
         ];
         let open = Window { since, until: None };
-        assert_eq!(short_files(&src, &dst, open), [("cut".to_string(), 40)]);
+        assert_eq!(names(short_files(&src, &dst, Some(open), true)), ["cut"]);
         // Written long after the run was seen to end: someone else's edit.
         let ended = Window {
             since: since - 7200,
             until: Some(since - 3600),
         };
-        assert!(short_files(&src, &dst, ended).is_empty());
+        assert!(short_files(&src, &dst, Some(ended), true).is_empty());
+        // A re-sync looks at every shorter file.
+        let all = names(short_files(&src, &dst, None, true));
+        assert_eq!(all, ["cut", "edited-before"]);
+    }
+
+    fn names(files: Vec<ShortFile>) -> Vec<String> {
+        files.into_iter().map(|f| f.target).collect()
+    }
+
+    #[test]
+    fn a_name_spelled_in_another_unicode_form_is_the_same_file() {
+        let src = [entry("tie\u{302}\u{301}ng", 100, "2026-01-01T00:00:00Z")];
+        let dst = [entry("ti\u{1ebf}ng", 40, "2026-01-01T00:00:00Z")];
+        let found = short_files(&src, &dst, None, true);
+        assert_eq!(found[0].source, src[0].path);
+        assert_eq!(found[0].target, dst[0].path);
+        assert!(short_files(&src, &dst, None, false).is_empty());
     }
 
     #[test]

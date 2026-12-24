@@ -1000,7 +1000,8 @@ mod tests {
         let s = m.start("drive", None, None).unwrap();
         assert!(poll(|| s.snapshot().status == "cancelled"));
         assert_eq!(s.snapshot().error, "OAuth session expired");
-        assert_eq!(sp.terminate_count(), 1);
+        // The status is set just before the child is terminated.
+        assert!(poll(|| sp.terminate_count() == 1));
         assert!(poll(|| !m.has_active_session()));
         let p = pushed.lock();
         let last = p.last().unwrap();

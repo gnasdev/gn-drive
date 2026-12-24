@@ -262,6 +262,24 @@ impl RcloneRunner for FakeRunner {
         }
         Ok(r.exit_code)
     }
+
+    fn digest_stdout(
+        &self,
+        args: &[String],
+        token: Option<&CancellationToken>,
+        on_stderr: &(dyn Fn(&str) + Sync),
+    ) -> std::io::Result<(i32, String)> {
+        let out = Mutex::new(String::new());
+        let code = self.run_streaming(args, token, &|kind, line| match kind {
+            StreamKind::Stdout => {
+                let mut out = out.lock();
+                out.push_str(line);
+                out.push('\n');
+            }
+            StreamKind::Stderr => on_stderr(line),
+        })?;
+        Ok((code, out.into_inner()))
+    }
 }
 
 #[cfg(test)]

@@ -1457,6 +1457,10 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("streams", "luồng"),
     ("tries", "lần"),
     (
+        "Re-sync was not run: an interrupted run may have left incomplete files in the \"From\" folder, and they could not be repaired. Check the connection, then try again.",
+        "Chưa đồng bộ lại: lần chạy bị gián đoạn có thể đã để lại file dang dở trong thư mục \"Từ\", và không sửa được. Kiểm tra mạng rồi thử lại.",
+    ),
+    (
         "rclone unavailable: {error}",
         "không dùng được rclone: {error}",
     ),
