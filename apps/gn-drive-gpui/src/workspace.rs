@@ -328,6 +328,13 @@ pub(crate) fn flow_rail(
                 .when(!running && flow.schedule_enabled, |row| {
                     row.child(icon_tinted("history", theme.muted))
                 });
+            let entity = cx.entity();
+            let (menu_id, name) = (flow.id.clone(), flow.title());
+            let host = tip_on(
+                div().id(SharedString::from(format!("flow-tip-{}", flow.id))),
+                tip,
+                None,
+            );
             let row = ListItem::new(SharedString::from(format!("flow-row-{id}")))
                 .selected(selected)
                 .rounded(theme.radius)
@@ -335,17 +342,9 @@ pub(crate) fn flow_rail(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick_flow(id.clone(), cx);
                 }));
-            let entity = cx.entity();
-            let (menu_id, name) = (flow.id.clone(), flow.title());
-            list = list.child(
-                tip_on(
-                    div().id(SharedString::from(format!("flow-tip-{}", flow.id))),
-                    tip,
-                    None,
-                )
-                .child(row)
-                .context_menu(move |menu, _, _| flow_menu(menu, &entity, &menu_id, &name, running)),
-            );
+            list = list.child(host.child(row).context_menu(move |menu, _, _| {
+                flow_menu(menu, &entity, &menu_id, &name, running)
+            }));
         }
     }
 

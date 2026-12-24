@@ -121,7 +121,7 @@ pub(crate) fn panel_after_flow_pick(_panel: Panel) -> Panel {
 
 /// `remotes` or `settings` while that page is open. The flow workspace has none.
 // Read by the dev channel and tests only.
-#[cfg_attr(not(any(test, feature = "devtools")), allow(dead_code))]
+#[cfg_attr(not(feature = "devtools"), allow(dead_code))]
 pub(crate) fn page_key(panel: Panel) -> Option<&'static str> {
     match panel {
         Panel::Remotes => Some("remotes"),
@@ -303,7 +303,6 @@ pub(crate) fn body_width() -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Severity {
     Success,
-    Info,
     Warning,
     Danger,
 }
@@ -315,7 +314,6 @@ fn show_toast(severity: Severity, text: &str, key: u64, window: &mut Window, cx:
     let (title, detail) = text.split_once('\n').unwrap_or((text, ""));
     let mut note = match severity {
         Severity::Success => Notification::success(detail.to_string()),
-        Severity::Info => Notification::info(detail.to_string()),
         Severity::Warning => Notification::warning(detail.to_string()),
         Severity::Danger => Notification::error(detail.to_string()),
     };

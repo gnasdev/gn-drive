@@ -500,7 +500,9 @@ mod tests {
                     let tipped = near.contains(".tooltip(")
                         || near.contains("tip_on(")
                         || near.contains("with_tip(")
-                        || near.contains(".tip(");
+                        || near.contains(".tip(")
+                        // A menu row is its own words; Kit menus take no tooltip.
+                        || near.contains("PopupMenuItem::new(");
                     if !tipped {
                         problems.push(format!(
                             "{file}:{}: `.on_click(` on an element with no tooltip nearby",
