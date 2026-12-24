@@ -48,6 +48,7 @@ use crate::graph::{
 };
 use crate::inspector::{self, Section};
 use crate::palette::theme;
+use crate::reveal::Reveal;
 use crate::states::{self, Simulation, chip};
 use crate::sync_config::{FieldDef, FieldKind, SyncConfig};
 use crate::tip::{
@@ -349,6 +350,8 @@ pub(crate) fn flow_rail(
             let row = ListItem::new(SharedString::from(format!("flow-row-{id}")))
                 .selected(selected)
                 .rounded(theme.radius)
+                .tab_index(0)
+                .focus_visible(|style| style.bg(theme.selected))
                 .child(content)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick_flow(id.clone(), cx);
@@ -1166,6 +1169,9 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                 })
                 .child(card)
                 .map(|chip| tip_on(chip, chip_tip(&edge.action), None))
+                .tab_index(0)
+                .rounded(theme.radius_lg)
+                .focus_visible(|style| style.bg(theme.selected))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
                 })
@@ -1243,7 +1249,6 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
 
         let mut face = div()
             .id(SharedString::from(format!("node-{id}")))
-            .map(|face| tip_on(face, tip, None))
             .relative()
             .w(px(rect.w))
             .h(px(rect.h))
@@ -1255,12 +1260,21 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
             .border_color(if selected { theme.accent } else { theme.border })
             .cursor_pointer()
             .hover(|style| style.border_color(theme.accent_hover))
-            .on_mouse_down(
-                MouseButton::Left,
+            .tab_index(0)
+            .focus_visible(|style| style.border_color(theme.accent).border_2())
+            .on_mouse_down(MouseButton::Left, {
+                let id = id.clone();
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     this.node_down(id.clone(), event, cx)
-                }),
-            )
+                })
+            })
+            .map(|face| tip_on(face, tip, None))
+            // Enter or Space. The mouse is handled on the way down.
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                if event.is_keyboard() {
+                    this.node_pressed(id.clone(), cx);
+                }
+            }))
             .child(node_face(&copy, status, is_local, mode, rect.w, rect.h));
         if running && let Some(progress) = flow_progress {
             face = face.child(chip_progress_bar(&node.id, progress));
@@ -1312,6 +1326,8 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                     .border_1()
                     .border_color(theme.border)
                     .cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(|style| style.border_color(theme.accent).bg(theme.accent))
                     .tooltip(|window, cx| {
                         Tooltip::new(
                             t("Drag onto another folder to connect, or click here and then click the other folder"),
@@ -3216,7 +3232,7 @@ fn style_switch_slot(mut slot: gpui::Div) -> gpui::Div {
 
 fn toggle_row(label: &str, help: &str, switch: AnyElement) -> AnyElement {
     let theme = theme();
-    div()
+    let row = div()
         .w_full()
         .flex()
         .items_center()
@@ -3238,7 +3254,8 @@ fn toggle_row(label: &str, help: &str, switch: AnyElement) -> AnyElement {
                 .when(!help.is_empty(), |column| column.child(prose(help))),
         )
         .child(style_switch_slot(div()).child(switch))
-        .into_any_element()
+        .into_any_element();
+    Reveal::new(format!("toggle-{label}"), row).into_any_element()
 }
 
 fn stacked_field(
@@ -3261,7 +3278,7 @@ fn stacked_field(
     if let Some(error) = error {
         column = column.child(crate::text::wrap_err(error));
     }
-    column.into_any_element()
+    Reveal::new(format!("field-{label}"), column.into_any_element()).into_any_element()
 }
 
 fn field_label_row(text: &str, unit: &str) -> AnyElement {
