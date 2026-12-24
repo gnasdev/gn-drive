@@ -514,6 +514,18 @@ impl Store {
         Ok(())
     }
 
+    /// Close rows a killed process left `running`. A run that is in fact still
+    /// going (a CLI one-shot) overwrites its row when it finishes.
+    pub fn close_interrupted_history(&self) -> Result<()> {
+        self.db.exec(
+            "UPDATE history SET status='failed', end_time=start_time, errors=1,
+                    error_message='Interrupted: GN Drive closed before this run finished.'
+              WHERE status='running'",
+            &[],
+        )?;
+        Ok(())
+    }
+
     pub fn clear_history(&self) -> Result<()> {
         self.db.exec("DELETE FROM history", &[])?;
         Ok(())
@@ -1345,6 +1357,22 @@ mod tests {
             started_at: start.into(),
             ..HistoryEntry::default()
         }
+    }
+
+    #[test]
+    fn interrupted_history_rows_are_closed() {
+        let (_dir, s) = open_store();
+        let mut done = hist("done", "p", "2026-01-01T00:00:00Z");
+        done.state = "completed".into();
+        s.save_history(&done).unwrap();
+        s.save_history(&hist("stale", "p", "2026-01-02T00:00:00Z"))
+            .unwrap();
+        s.close_interrupted_history().unwrap();
+        let rows = s.list_history(10, 0).unwrap();
+        assert_eq!(rows[0].state, "failed");
+        assert!(rows[0].error_message.starts_with("Interrupted"));
+        assert_eq!(rows[1].state, "completed");
+        assert!(rows[1].error_message.is_empty());
     }
 
     #[test]

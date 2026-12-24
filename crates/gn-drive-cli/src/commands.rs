@@ -100,6 +100,10 @@ pub fn run(a: RunArgs) -> CliResult {
 
     let app = App(AppContainer::new(opts)?);
     app.sync_engine.start();
+    // `run` holds the instance lock, so a `running` row is from a killed process.
+    if let Some(store) = app.store() {
+        let _ = store.close_interrupted_history();
+    }
 
     if a.service {
         let health = HealthWriter::new(&app.config.config_dir);
