@@ -1619,4 +1619,5 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Your settings are not encrypted: the last lock did not finish. Unlock, then lock again.",
         "Cài đặt của bạn chưa được mã hoá: lần khoá trước chưa hoàn tất. Hãy mở khoá rồi khoá lại.",
     ),
+    ("Version {version} is out", "Đã có bản {version}"),
 ];

@@ -137,7 +137,7 @@ impl LaunchdService {
     pub fn with_parts(home: &str, uid: u32, runner: Arc<dyn LaunchctlRunner>) -> LaunchdService {
         let default_exec = std::env::current_exe()
             .ok()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| service_exec(&p).to_string_lossy().into_owned())
             .or_else(|| std::env::args().next())
             .unwrap_or_default();
         LaunchdService {
@@ -371,6 +371,17 @@ fn delete_last_component(p: &str) -> String {
         None => String::new(),
         Some(0) => "/".into(),
         Some(i) => trimmed[..i].to_string(),
+    }
+}
+
+/// What the service should run when `exe` is installing it. The window has no
+/// `serve` command, so inside its bundle the service runs the CLI beside it.
+fn service_exec(exe: &Path) -> std::path::PathBuf {
+    let cli = exe.with_file_name("gn-drive");
+    if exe != cli && cli.is_file() {
+        cli
+    } else {
+        exe.to_path_buf()
     }
 }
 
@@ -623,5 +634,18 @@ mod tests {
             .push(("kickstart".into(), Err("Could not find service".into())));
         svc.start(&spec).unwrap();
         assert!(calls(&fake).last().unwrap().contains("bootstrap"));
+    }
+
+    #[test]
+    fn a_window_installs_the_service_with_the_cli_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let window = dir.path().join("GNDrive");
+        std::fs::write(&window, "").unwrap();
+        // Nothing beside it: run what asked.
+        assert_eq!(service_exec(&window), window);
+        let cli = dir.path().join("gn-drive");
+        std::fs::write(&cli, "").unwrap();
+        assert_eq!(service_exec(&window), cli);
+        assert_eq!(service_exec(&cli), cli);
     }
 }

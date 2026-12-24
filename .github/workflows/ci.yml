@@ -52,3 +52,58 @@ jobs:
           name: GNDrive-${{ env.VERSION }}-macos-${{ github.event.pull_request.head.sha || github.sha }}
           path: GNDrive-${{ env.VERSION }}-macos.zip
           if-no-files-found: error
+
+  rust:
+    runs-on: macos-26
+    name: Rust test and app bundle
+    timeout-minutes: 45
+    env:
+      # The window needs the private ns-gpui repository. A read-only deploy key
+      # for it, stored as this secret, turns the window steps on.
+      HAS_NS_GPUI: ${{ secrets.NS_GPUI_DEPLOY_KEY != '' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pin the toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal -c clippy -c rustfmt
+          rustup default 1.100.1
+
+      - name: Install rclone (bundled into the app)
+        run: brew install rclone
+
+      - name: Engine and command line
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          scripts/rpc-smoke.sh
+
+      - name: Window dependency access
+        if: env.HAS_NS_GPUI == 'true'
+        env:
+          KEY: ${{ secrets.NS_GPUI_DEPLOY_KEY }}
+        run: scripts/ci-ns-gpui-access.sh
+
+      - name: Window tests and app bundle
+        if: env.HAS_NS_GPUI == 'true'
+        run: |
+          (cd apps/gn-drive-gpui && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+          scripts/bundle-rust-app.sh 0.0.0-ci
+          ditto -c -k --sequesterRsrc --keepParent dist/rust/GNDrive.app GNDrive-rust-ci.zip
+
+      - name: Upload app
+        if: env.HAS_NS_GPUI == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: GNDrive-rust-${{ github.event.pull_request.head.sha || github.sha }}
+          path: GNDrive-rust-ci.zip
+          if-no-files-found: error
+
+      - name: Say what was skipped
+        if: env.HAS_NS_GPUI != 'true'
+        run: |
+          echo "::warning::The window was not built or tested: the NS_GPUI_DEPLOY_KEY secret is missing."
+          CLI_ONLY=1 scripts/bundle-rust-app.sh 0.0.0-ci
