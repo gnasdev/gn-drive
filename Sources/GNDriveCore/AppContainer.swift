@@ -32,6 +32,7 @@ public final class AppContainer: @unchecked Sendable {
     private let rcloneBinary: String?
     private let portalMode: Bool
     private let mu = NSLock()
+    private var closeInterruptedRuns = false
 
     public struct Options {
         public var configDir: String = ""
@@ -44,6 +45,9 @@ public final class AppContainer: @unchecked Sendable {
         public var version = "dev"
         /// Session resumption via the OS keychain (interactive UI sessions).
         public var keyStore: SecureStore? = nil
+        /// Set by processes holding the instance lock: history rows still
+        /// "running" at the first open belong to a process that is gone.
+        public var closeInterruptedRuns = false
         public init() {}
     }
 
@@ -70,6 +74,7 @@ public final class AppContainer: @unchecked Sendable {
         self.version = opts.version.isEmpty ? "dev" : opts.version
         self.rcloneBinary = opts.rcloneBinary.isEmpty ? nil : opts.rcloneBinary
         self.portalMode = opts.portalMode
+        self.closeInterruptedRuns = opts.closeInterruptedRuns
 
         syncEngine = SyncEngine(logger: log, bus: bus)
         boardEngine = BoardEngine(store: nil, sync: nil, bus: bus, log: log)
@@ -104,6 +109,13 @@ public final class AppContainer: @unchecked Sendable {
             let rc = try RcloneClient(binaryPath: rcloneBinary, configPath: rcloneCfg, logger: log)
             store = st
             rclone = rc
+            // Once only: after a lock and unlock, a run may still be going.
+            // Before the engines attach, because a schedule may fire then.
+            if closeInterruptedRuns {
+                closeInterruptedRuns = false
+                do { try st.closeInterruptedHistory() }
+                catch { log.warn("history: close interrupted runs", ("err", "\(error)")) }
+            }
             syncEngine.attach(store: st, rclone: rc)
             boardEngine.attach(store: st, sync: rc)
             flowEngine.attach(store: st, syncEngine: syncEngine)

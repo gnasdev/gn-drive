@@ -123,19 +123,25 @@ public enum SelfUpdate {
         return rel
     }
 
-    private static func pickAssets(_ r: GitHubRelease) throws -> (GitHubRelease.Asset, GitHubRelease.Asset) {
+    /// Tarball names to look for, in order: the Go-era name, then the one the
+    /// release workflow publishes for Apple silicon.
+    static func assetNames(version: String, goArch: String) -> [String] {
+        var names = ["gn-drive-darwin-\(goArch).tar.gz"]
+        if goArch == "arm64" { names.append("gn-drive-\(version)-macos-arm64.tar.gz") }
+        return names
+    }
+
+    static func pickAssets(_ r: GitHubRelease) throws -> (GitHubRelease.Asset, GitHubRelease.Asset) {
         #if arch(arm64)
-        let arch = "arm64"
+        let goArch = "arm64"
         #else
-        let arch = "x86_64"  // amd64 naming? Go uses runtime.GOARCH=amd64
+        let goArch = "amd64"
         #endif
-        // Go releases used "darwin_arm64" / "darwin_amd64" naming.
-        let goArch = arch == "x86_64" ? "amd64" : arch
-        let base = "gn-drive-darwin-\(goArch).tar.gz"
-        guard let bin = r.assets.first(where: { $0.name == base }) else {
-            throw SelfUpdateError.noMatchingAsset(base)
+        let names = assetNames(version: r.tag_name.trimmingPrefix("v"), goArch: goArch)
+        guard let bin = names.lazy.compactMap({ name in r.assets.first { $0.name == name } }).first else {
+            throw SelfUpdateError.noMatchingAsset(names.joined(separator: " or "))
         }
-        let sumName = base + ".sha256"
+        let sumName = bin.name + ".sha256"
         guard let sum = r.assets.first(where: { $0.name == sumName }) else {
             throw SelfUpdateError.missingChecksum(sumName)
         }

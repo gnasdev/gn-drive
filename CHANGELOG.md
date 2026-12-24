@@ -2,6 +2,16 @@
 
 All notable changes to GN Drive will be documented in this file.
 
+## [v0.6.1] - 2026-12-24
+
+Swift release. Who is affected and what to do: [docs/releases/0.6.1.md](docs/releases/0.6.1.md).
+
+- Changing the master password no longer deletes the open database (lost flows and history).
+- A password set with an empty `rclone.conf` no longer locks the folder; folders already locked this way open again.
+- A wrong password in "Remove password" no longer closes the data until the next start, and locking keeps recent writes while another process has the database open.
+- Runs left "running" by a killed process are marked failed at the next start.
+- `self-update` finds the published asset names, and releases also publish `gn-drive-darwin-arm64.tar.gz` for 0.6.0. It updates the command-line tool only, not the app.
+
 ## [v0.6.0] - 2026-10-24
 
 - Rust engine + CLI workspace (`gn-drive-core`, `gn-drive-cli`) with an NDJSON RPC dispatcher, used in-process by the GPUI window in ns-gpui.

@@ -34,6 +34,7 @@ struct RunCommand: ParsableCommand {
         // portal mode; without a UI there is nothing to unlock with, so only
         // defer when the config is still plaintext on disk.
         opts.portalMode = false
+        opts.closeInterruptedRuns = true
         if !service {
             opts.keyStore = KeychainStore(service: "gn-drive")
         }

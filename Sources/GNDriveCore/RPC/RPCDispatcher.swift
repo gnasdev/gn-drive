@@ -386,7 +386,7 @@ public final class RPCDispatcher: @unchecked Sendable {
 
     private func authRemovePassword(_ p: RPCParams) throws -> [String: Any] {
         let password = try p.requireString("password")
-        container.beforeLock()
+        // Moves no live file, and a wrong password must not close the data.
         try container.auth.removePassword(password)
         try container.afterUnlock()
         container.bus.publish(BusTopic.authUnlocked, AuthUnlockedEvent())
