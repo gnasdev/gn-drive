@@ -11,6 +11,7 @@
 //!   speaks the same frames so every screen can be built and exercised
 //!   without an engine.
 
+use crate::i18n::{t, tf};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -146,7 +147,7 @@ pub struct Flow {
 impl Flow {
     pub fn title(&self) -> String {
         if self.name.trim().is_empty() {
-            "Untitled flow".into()
+            t("Untitled flow").into()
         } else {
             self.name.clone()
         }
@@ -575,11 +576,13 @@ impl LinkStatus {
 
     pub fn label(&self) -> String {
         match self {
-            LinkStatus::Starting => "Connecting".into(),
-            LinkStatus::Ready => "Connected".into(),
-            LinkStatus::Fatal { code, .. } => format!("Engine error ({code})"),
-            LinkStatus::Restarting { delay, .. } => format!("Reconnecting in {delay}s"),
-            LinkStatus::Stopped => "Disconnected".into(),
+            LinkStatus::Starting => t("Connecting").into(),
+            LinkStatus::Ready => t("Connected").into(),
+            LinkStatus::Fatal { code, .. } => tf("Engine error ({code})", &[("code", &code)]),
+            LinkStatus::Restarting { delay, .. } => {
+                tf("Reconnecting in {delay}s", &[("delay", &delay)])
+            }
+            LinkStatus::Stopped => t("Disconnected").into(),
         }
     }
 }
@@ -650,7 +653,7 @@ pub(crate) fn fatal_status(data: &Value) -> LinkStatus {
     let text = |key: &str| data.get(key).and_then(Value::as_str).map(str::to_string);
     LinkStatus::Fatal {
         code: text("code").unwrap_or_else(|| "fatal".into()),
-        message: text("message").unwrap_or_else(|| "The engine stopped during startup.".into()),
+        message: text("message").unwrap_or_else(|| t("The engine stopped during startup.").into()),
         holder: text("holder"),
     }
 }

@@ -5,6 +5,7 @@
 //! The window's state says which dialogs are open. `sync_dialogs` opens and
 //! closes Kit's layers to match it.
 
+use crate::i18n::{t, tf};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, SharedString, Window, div, prelude::*, px,
 };
@@ -173,9 +174,9 @@ fn confirm(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Option<
     let cancel = tip_button(
         "ask-cancel",
         "back",
-        "Cancel",
-        "Keep things as they are",
-        Some("Esc"),
+        t("Cancel"),
+        t("Keep things as they are"),
+        Some(t("Esc")),
         Look::Outline,
         cx.listener(|this, _, _, cx| {
             this.ask = None;
@@ -247,9 +248,9 @@ fn cancel_button(id: &'static str, cx: &mut Context<GnDriveWindow>) -> AnyElemen
     tip_button(
         id,
         "back",
-        "Cancel",
-        "Close this window without making any changes",
-        Some("Esc"),
+        t("Cancel"),
+        t("Close this window without making any changes"),
+        Some(t("Esc")),
         Look::Outline,
         cx.listener(|this, _, _, cx| this.close_overlay(cx)),
     )
@@ -258,24 +259,24 @@ fn cancel_button(id: &'static str, cx: &mut Context<GnDriveWindow>) -> AnyElemen
 // MARK: - New flow
 
 fn new_flow(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
-    let body = lead("You can rename it later.")
-        .child(label("Flow name"))
+    let body = lead(t("You can rename it later."))
+        .child(label(t("Flow name")))
         .child(this.new_flow_input.clone())
         .child(note(
-            "A flow is a set of folders that stay in sync. Pick where files come from and where they go.",
+            t("A flow is a set of folders that stay in sync. Pick where files come from and where they go."),
         ));
     let cancel = cancel_button("new-flow-cancel", cx);
     let create = tip_button(
         "new-flow-create",
         "plus",
-        "Create",
-        "Create the flow and open it so you can add folders",
+        t("Create"),
+        t("Create the flow and open it so you can add folders"),
         None,
         Look::Primary,
         cx.listener(|this, _, _, cx| this.submit_new_flow(cx)),
     );
     Content {
-        title: "New flow".into(),
+        title: t("New flow").into(),
         body: body.into_any_element(),
         actions: vec![cancel, create],
     }
@@ -285,17 +286,17 @@ fn new_flow(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Conten
 
 fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
     let theme = theme();
-    let mut body = lead("Name it, then pick the service.")
-        .child(label("Account name"))
+    let mut body = lead(t("Name it, then pick the service."))
+        .child(label(t("Account name")))
         .child(this.add_name_input.clone())
-        .child(note(
+        .child(note(t(
             "Pick a short name you will recognise, like “nas” or “work-drive”.",
-        ))
-        .child(label("Service"));
+        )))
+        .child(label(t("Service")));
 
     if this.providers.is_empty() {
         body = body
-            .child(working("Loading the list of cloud services…"))
+            .child(working(t("Loading the list of cloud services…")))
             .child(states::loading_block("add-remote-skeleton", 5));
     } else {
         let mut list = div()
@@ -343,12 +344,14 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
                     ),
                 );
             if provider.oauth {
-                row = row.child(chip("Browser sign-in", Tone::Accent));
+                row = row.child(chip(t("Browser sign-in"), Tone::Accent));
             }
-            let tip = format!(
-                "Choose {} for this cloud account. {}",
-                crate::remotes::provider_label(&provider.name),
-                provider.description
+            let tip = tf(
+                "Choose {1} for this cloud account. {2}",
+                &[
+                    ("1", &crate::remotes::provider_label(&provider.name)),
+                    ("2", &provider.description),
+                ],
             );
             let item = ListItem::new(SharedString::from(format!("provider-{}", provider.name)))
                 .selected(selected)
@@ -369,9 +372,9 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
             );
         }
         if shown == 0 {
-            body = body.child(note(
+            body = body.child(note(t(
                 "No cloud services are available right now. Close this window and try again.",
-            ));
+            )));
         } else {
             body = body.child(list);
         }
@@ -387,14 +390,14 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
     if this.add_provider.is_some() {
         if oauth {
             body = body.child(note(
-                "Next, you will sign in with your account in the browser. GN Drive never sees your password.",
+                t("Next, you will sign in with your account in the browser. GN Drive never sees your password."),
             ));
         } else if this.add_options.is_empty() {
-            body = body.child(note("Nothing else to fill in for this service."));
+            body = body.child(note(t("Nothing else to fill in for this service.")));
         } else {
-            body = body.child(label("Settings"));
+            body = body.child(label(t("Settings")));
             if this.add_busy {
-                body = body.child(working("Saving this cloud account…"));
+                body = body.child(working(t("Saving this cloud account…")));
             }
             if let Some(error) = &this.add_error {
                 body = body.child(error_line(error.clone()));
@@ -407,7 +410,7 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
                 let name = option.name.clone();
                 let revealed = this.revealed_secrets.contains(&name);
                 let caption = if secret {
-                    format!("{name} (kept private)")
+                    tf("{name} (kept private)", &[("name", &name)])
                 } else {
                     name.clone()
                 };
@@ -420,8 +423,8 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
                     row = row.child(tip_button(
                         format!("add-reveal-{name}"),
                         if revealed { "eye-off" } else { "eye" },
-                        if revealed { "Hide" } else { "Show" },
-                        "Show or hide this secret. It is never written to the log",
+                        if revealed { t("Hide") } else { t("Show") },
+                        t("Show or hide this secret. It is never written to the log"),
                         None,
                         Look::Quiet,
                         cx.listener(move |this, _, _, cx| {
@@ -447,8 +450,8 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
         tip_button_off(
             "add-remote-submit",
             if oauth { "globe" } else { "plus" },
-            states::busy_label(true, "Saving…", "Add"),
-            "Wait for this cloud account to finish saving",
+            states::busy_label(true, t("Saving…"), t("Add")),
+            t("Wait for this cloud account to finish saving"),
             None,
             Look::Primary,
         )
@@ -456,11 +459,11 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
         tip_button(
             "add-remote-submit",
             if oauth { "globe" } else { "plus" },
-            if oauth { "Sign in" } else { "Add" },
+            if oauth { t("Sign in") } else { t("Add") },
             if oauth {
-                "Open your browser to sign in and connect this cloud account"
+                t("Open your browser to sign in and connect this cloud account")
             } else {
-                "Save this cloud account so your flows can use it"
+                t("Save this cloud account so your flows can use it")
             },
             None,
             Look::Primary,
@@ -468,7 +471,7 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
         )
     };
     Content {
-        title: "Add cloud account".into(),
+        title: t("Add cloud account").into(),
         body: body.into_any_element(),
         actions: vec![cancel, submit],
     }
@@ -488,8 +491,8 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
         "failed" | "error" | "expired" | "cancelled" => Tone::Warn,
         _ => Tone::Accent,
     };
-    let mut body = lead("Finish in your browser.")
-        .child(label("Sign-in progress"))
+    let mut body = lead(t("Finish in your browser."))
+        .child(label(t("Sign-in progress")))
         .child(
             div()
                 .flex()
@@ -499,12 +502,12 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
         );
     if this.oauth_url.is_empty() {
         body = body
-            .child(working("Preparing the sign-in link…"))
+            .child(working(t("Preparing the sign-in link…")))
             .child(states::loading_block("oauth-skeleton", 2));
     } else {
         body = body
             .child(note(
-                "Open the link, sign in with your account in the browser, and approve access. GN Drive never sees your password. This window updates when you are done.",
+                t("Open the link, sign in with your account in the browser, and approve access. GN Drive never sees your password. This window updates when you are done."),
             ))
             .child(
                 tip_on(div().id("oauth-url"), this.oauth_url.clone(), None)
@@ -528,8 +531,8 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
         actions.push(tip_button(
             "oauth-copy",
             "copy",
-            "Copy link",
-            "Copy the sign-in link to the clipboard",
+            t("Copy link"),
+            t("Copy the sign-in link to the clipboard"),
             None,
             Look::Outline,
             cx.listener(|this, _, _, cx| {
@@ -539,8 +542,8 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
         actions.push(tip_button(
             "oauth-open",
             "globe",
-            "Open in browser",
-            "Open the sign-in page in your web browser",
+            t("Open in browser"),
+            t("Open the sign-in page in your web browser"),
             None,
             Look::Primary,
             cx.listener(|this, _, _, cx| {
@@ -554,15 +557,15 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
         actions.push(tip_button(
             "oauth-mock",
             "check",
-            "Complete (mock)",
-            "Pretend the sign-in finished (demo mode only)",
+            t("Complete (mock)"),
+            t("Pretend the sign-in finished (demo mode only)"),
             None,
             Look::Outline,
             cx.listener(|this, _, _, cx| this.complete_oauth_mock(cx)),
         ));
     }
     Content {
-        title: "Sign in to your cloud account".into(),
+        title: t("Sign in to your cloud account").into(),
         body: body.into_any_element(),
         actions,
     }
@@ -576,8 +579,8 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
     let up = tip_button(
         "browse-up",
         "back",
-        "Up",
-        "Go to the parent folder",
+        t("Up"),
+        t("Go to the parent folder"),
         None,
         Look::Outline,
         cx.listener(move |this, _, _, cx| this.load_folder(up_target.clone(), cx)),
@@ -585,8 +588,8 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
     let go = tip_button(
         "browse-go",
         "folder",
-        "Go",
-        "Open the folder path typed in the box",
+        t("Go"),
+        t("Open the folder path typed in the box"),
         Some("↵"),
         Look::Outline,
         cx.listener(|this, _, _, cx| {
@@ -616,7 +619,7 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
         .border_1()
         .border_color(theme.border);
     if this.browse_loading {
-        list = list.child(working("Opening folder…").p_2()).child(
+        list = list.child(working(t("Opening folder…")).p_2()).child(
             div()
                 .px_2()
                 .child(states::loading_block("browse-skeleton", 6)),
@@ -624,9 +627,9 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
     } else if let Some(error) = this.browse_error.clone() {
         list = list.child(div().p_2().child(error_line(error)));
     } else if this.browse_entries.is_empty() {
-        list = list.child(note(
+        list = list.child(note(t(
             "This folder is empty. Press “Choose this folder” to use it, or go up to pick another.",
-        ));
+        )));
     } else {
         for (index, entry) in this.browse_entries.iter().enumerate() {
             let label = if entry.name.is_empty() {
@@ -657,7 +660,10 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
                 list = list.child(
                     tip_on(
                         div().id(("browse-tip", index)),
-                        format!("Open the folder “{label_text}”"),
+                        tf(
+                            "Open the folder “{label_text}”",
+                            &[("label_text", &label_text)],
+                        ),
                         None,
                     )
                     .child(item),
@@ -675,9 +681,9 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
         }
     }
 
-    let body = lead("Open a folder, then choose it.")
+    let body = lead(t("Open a folder, then choose it."))
         .child(note(
-            "Click a folder to open it, then press “Choose this folder”. You can also type a path, or cloud-account:folder.",
+            t("Click a folder to open it, then press “Choose this folder”. You can also type a path, or cloud-account:folder."),
         ))
         .child(bar)
         .child(list);
@@ -685,14 +691,14 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
     let apply = tip_button(
         "browse-apply",
         "check",
-        "Choose this folder",
-        "Use the folder shown above as the location",
+        t("Choose this folder"),
+        t("Use the folder shown above as the location"),
         None,
         Look::Primary,
         cx.listener(|this, _, _, cx| this.apply_browse(cx)),
     );
     Content {
-        title: "Choose a folder".into(),
+        title: t("Choose a folder").into(),
         body: body.into_any_element(),
         actions: vec![cancel, apply],
     }
@@ -701,13 +707,13 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
 // MARK: - Passwords
 
 fn change_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
-    let mut body = lead("Enter the current password, then a new one.")
-        .child(label("Current password"))
+    let mut body = lead(t("Enter the current password, then a new one."))
+        .child(label(t("Current password")))
         .child(this.old_password_input.clone())
-        .child(label("New password"))
+        .child(label(t("New password")))
         .child(this.new_password_input.clone());
     if this.auth_busy {
-        body = body.child(working("Changing password…"));
+        body = body.child(working(t("Changing password…")));
     }
     if let Some(error) = this.password_error.clone() {
         body = body.child(error_line(error));
@@ -716,28 +722,28 @@ fn change_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
     let submit = tip_button(
         "pw-change-submit",
         "check",
-        "Change password",
-        "Replace the current password with the new one",
+        t("Change password"),
+        t("Replace the current password with the new one"),
         None,
         Look::Primary,
         cx.listener(|this, _, _, cx| this.submit_change_password(cx)),
     );
     Content {
-        title: "Change password".into(),
+        title: t("Change password").into(),
         body: body.into_any_element(),
         actions: vec![cancel, submit],
     }
 }
 
 fn remove_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
-    let mut body = lead("Anyone using this Mac can open it.")
+    let mut body = lead(t("Anyone using this Mac can open it."))
         .child(note(
-            "GN Drive will stop asking for a password when it starts, so anyone using this computer can open it. You can set a new password later in Settings.",
+            t("GN Drive will stop asking for a password when it starts, so anyone using this computer can open it. You can set a new password later in Settings."),
         ))
-        .child(label("Current password"))
+        .child(label(t("Current password")))
         .child(this.remove_password_input.clone());
     if this.auth_busy {
-        body = body.child(working("Removing password…"));
+        body = body.child(working(t("Removing password…")));
     }
     if let Some(error) = this.password_error.clone() {
         body = body.child(error_line(error));
@@ -746,14 +752,14 @@ fn remove_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
     let submit = tip_button(
         "pw-remove-submit",
         "trash",
-        "Remove password",
-        "Stop asking for a password when GN Drive starts",
+        t("Remove password"),
+        t("Stop asking for a password when GN Drive starts"),
         None,
         Look::Danger,
         cx.listener(|this, _, _, cx| this.submit_remove_password(cx)),
     );
     Content {
-        title: "Remove password".into(),
+        title: t("Remove password").into(),
         body: body.into_any_element(),
         actions: vec![cancel, submit],
     }

@@ -1,5 +1,6 @@
 //! Small formatters shared by the workspace, edge cards, history and logs.
 
+use crate::i18n::{t, tf};
 use gpui::Rgba;
 
 use crate::engine::{FileTransfer, SyncProgress};
@@ -16,11 +17,13 @@ pub fn human_bytes(bytes: u64) -> String {
     if unit == 0 {
         format!("{} {}", bytes, UNITS[unit])
     } else if value >= 100.0 {
+        // i18n:off Numbers and units.
         format!("{value:.0} {}", UNITS[unit])
     } else if value >= 10.0 {
         format!("{value:.1} {}", UNITS[unit])
     } else {
         format!("{value:.2} {}", UNITS[unit])
+        // i18n:on
     }
 }
 
@@ -97,13 +100,13 @@ pub fn status_color(status: &str) -> Rgba {
 
 pub fn status_label(status: &str) -> &'static str {
     match status {
-        "running" => "Running",
-        "cancelling" => "Stopping",
-        "completed" => "Completed",
-        "failed" => "Failed",
+        "running" => t("Running"),
+        "cancelling" => t("Stopping"),
+        "completed" => t("Completed"),
+        "failed" => t("Failed"),
         // A user stop is not a failure. The stored status stays `cancelled`.
-        "cancelled" => "Stopped",
-        _ => "Idle",
+        "cancelled" => t("Stopped"),
+        _ => t("Idle"),
     }
 }
 
@@ -116,24 +119,16 @@ pub fn running(status: &str) -> bool {
 pub fn cron_label(cron: &str) -> String {
     let cron = cron.trim();
     if cron.is_empty() {
-        return if crate::prefs::is_vi() {
-            "Thủ công".into()
-        } else {
-            "Manual".into()
-        };
+        return t("Manual").into();
     }
     let parts: Vec<&str> = cron.split_whitespace().collect();
     if parts.len() != 5 {
-        return if crate::prefs::is_vi() {
-            "Lịch tùy chỉnh".into()
-        } else {
-            "Custom schedule".into()
-        };
+        return t("Custom schedule").into();
     }
     let (min, hour, dom, month, dow) = (parts[0], parts[1], parts[2], parts[3], parts[4]);
     if dom == "*" && month == "*" {
         if min == "0" && hour == "*" && dow == "*" {
-            return phrase("Every hour", "Mỗi giờ");
+            return t("Every hour").into();
         }
         if min == "0"
             && let Some(step) = hour.strip_prefix("*/")
@@ -141,11 +136,7 @@ pub fn cron_label(cron: &str) -> String {
             && step > 0
             && dow == "*"
         {
-            return if crate::prefs::is_vi() {
-                format!("Mỗi {step} giờ")
-            } else {
-                format!("Every {step} hours")
-            };
+            return tf("Every {step} hours", &[("step", &step)]);
         }
         if let (Ok(minute), Ok(hour_n)) = (min.parse::<u32>(), hour.parse::<u32>())
             && minute < 60
@@ -153,60 +144,31 @@ pub fn cron_label(cron: &str) -> String {
         {
             let clock = format!("{hour_n:02}:{minute:02}");
             if dow == "*" {
-                return if crate::prefs::is_vi() {
-                    format!("Mỗi ngày lúc {clock}")
-                } else {
-                    format!("Every day at {clock}")
-                };
+                return tf("Every day at {clock}", &[("clock", &clock)]);
             }
             if dow == "1-5" {
-                return if crate::prefs::is_vi() {
-                    format!("Ngày trong tuần lúc {clock}")
-                } else {
-                    format!("Weekdays at {clock}")
-                };
+                return tf("Weekdays at {clock}", &[("clock", &clock)]);
             }
             if let Some(day) = weekday_name(dow) {
-                return if crate::prefs::is_vi() {
-                    format!("Mỗi {day} lúc {clock}")
-                } else {
-                    format!("Every {day} at {clock}")
-                };
+                return tf(
+                    "Every {day} at {clock}",
+                    &[("day", &day), ("clock", &clock)],
+                );
             }
         }
     }
-    phrase("Custom schedule", "Lịch tùy chỉnh")
-}
-
-fn phrase(en: &str, vi: &str) -> String {
-    if crate::prefs::is_vi() {
-        vi.to_string()
-    } else {
-        en.to_string()
-    }
+    t("Custom schedule").into()
 }
 
 fn weekday_name(dow: &str) -> Option<&'static str> {
-    if crate::prefs::is_vi() {
-        return match dow {
-            "0" | "7" => Some("Chủ nhật"),
-            "1" => Some("thứ Hai"),
-            "2" => Some("thứ Ba"),
-            "3" => Some("thứ Tư"),
-            "4" => Some("thứ Năm"),
-            "5" => Some("thứ Sáu"),
-            "6" => Some("thứ Bảy"),
-            _ => None,
-        };
-    }
     match dow {
-        "0" | "7" => Some("Sunday"),
-        "1" => Some("Monday"),
-        "2" => Some("Tuesday"),
-        "3" => Some("Wednesday"),
-        "4" => Some("Thursday"),
-        "5" => Some("Friday"),
-        "6" => Some("Saturday"),
+        "0" | "7" => Some(t("Sunday")),
+        "1" => Some(t("Monday")),
+        "2" => Some(t("Tuesday")),
+        "3" => Some(t("Wednesday")),
+        "4" => Some(t("Thursday")),
+        "5" => Some(t("Friday")),
+        "6" => Some(t("Saturday")),
         _ => None,
     }
 }
@@ -220,10 +182,10 @@ pub fn cron_error(cron: &str) -> Option<&'static str> {
     let parts: Vec<&str> = cron.split_whitespace().collect();
     if parts.len() == 5 && parts.iter().all(|part| !part.is_empty()) {
         None
-    } else if crate::prefs::is_vi() {
-        Some("Lịch cần đúng 5 phần: phút giờ ngày tháng thứ.")
     } else {
-        Some("A schedule needs 5 fields: minute hour day month weekday.")
+        Some(t(
+            "A schedule needs 5 fields: minute hour day month weekday.",
+        ))
     }
 }
 
@@ -252,9 +214,9 @@ pub fn middle_ellipsis(text: &str, max_chars: usize) -> String {
 
 pub fn action_label(action: &str) -> &'static str {
     match action {
-        "bi" => "Two-way",
-        "bi-resync" => "Re-sync",
-        _ => "Push",
+        "bi" => t("Two-way"),
+        "bi-resync" => t("Re-sync"),
+        _ => t("Push"),
     }
 }
 
@@ -270,9 +232,9 @@ pub fn action_glyph(action: &str) -> &'static str {
 /// One line for the edge chip. The label stays whole; the chip never substitutes "…".
 pub fn chip_tip(action: &str) -> &'static str {
     match action {
-        "bi" => "Two-way — keep both folders the same",
-        "bi-resync" => "Re-sync — rebuild the comparison, then keep both folders the same",
-        _ => "Push — copy changes left → right",
+        "bi" => t("Two-way — keep both folders the same"),
+        "bi-resync" => t("Re-sync — rebuild the comparison, then keep both folders the same"),
+        _ => t("Push — copy changes left → right"),
     }
 }
 
@@ -281,18 +243,25 @@ pub fn connection_summary(action: &str, from: &str, to: &str) -> String {
     let from = named_place(from);
     let to = named_place(to);
     match action {
-        "bi" => format!("Two-way: keep {from} and {to} the same. Deletions are mirrored."),
-        "bi-resync" => {
-            format!("Re-sync: rebuild the comparison, then keep {from} and {to} the same.")
-        }
-        _ => format!("Push: copy changes from {from} to {to}. Deletions are mirrored."),
+        "bi" => tf(
+            "Two-way: keep {from} and {to} the same. Deletions are mirrored.",
+            &[("from", &from), ("to", &to)],
+        ),
+        "bi-resync" => tf(
+            "Re-sync: rebuild the comparison, then keep {from} and {to} the same.",
+            &[("from", &from), ("to", &to)],
+        ),
+        _ => tf(
+            "Push: copy changes from {from} to {to}. Deletions are mirrored.",
+            &[("from", &from), ("to", &to)],
+        ),
     }
 }
 
 fn named_place(place: &str) -> &str {
     let place = place.trim();
     if place.is_empty() {
-        "the folder"
+        t("the folder")
     } else {
         place
     }
@@ -301,28 +270,35 @@ fn named_place(place: &str) -> &str {
 /// Toolbar line under the flow name: how many connections, and when it runs.
 pub fn flow_summary(connections: usize, when: &str) -> String {
     let noun = if connections == 1 {
-        "connection"
+        t("connection")
     } else {
-        "connections"
+        t("connections")
     };
     let when = when.trim();
-    let when = if when.is_empty() { "Manual" } else { when };
-    format!("{connections} {noun} · {when}")
+    let when = if when.is_empty() { t("Manual") } else { when };
+    tf(
+        "{connections} {noun} · {when}",
+        &[
+            ("connections", &connections),
+            ("noun", &noun),
+            ("when", &when),
+        ],
+    )
 }
 
 /// One sentence for the tooltip and the inspector. Matches the engine:
 /// push copies left to right; two-way mirrors both ways.
 pub fn action_help(action: &str) -> &'static str {
     match action {
-        "bi" => {
-            "Two-way: keep both folders the same. New and changed files copy either way, and deletions are mirrored."
-        }
-        "bi-resync" => {
-            "Re-sync: rebuild the two-way comparison from scratch, then keep both folders the same."
-        }
-        _ => {
-            "Push: copy changes from the left folder to the right. Deletions on the left are mirrored on the right."
-        }
+        "bi" => t(
+            "Two-way: keep both folders the same. New and changed files copy either way, and deletions are mirrored.",
+        ),
+        "bi-resync" => t(
+            "Re-sync: rebuild the two-way comparison from scratch, then keep both folders the same.",
+        ),
+        _ => t(
+            "Push: copy changes from the left folder to the right. Deletions on the left are mirrored on the right.",
+        ),
     }
 }
 
@@ -432,7 +408,7 @@ pub fn humanize_error(message: &str) -> String {
     }
     let lower = text.to_lowercase();
     if lower.contains('{') && (lower.contains("stats") || text.matches('{').count() > 1) {
-        text = "Sync failed. Check the folders and the cloud account.".into();
+        text = t("Sync failed. Check the folders and the cloud account.").into();
     }
     if text.chars().count() > 160 {
         let truncated: String = text.chars().take(157).collect();
@@ -451,26 +427,29 @@ pub struct Explained {
 pub fn explain(code: &str, message: &str) -> Explained {
     let code = code.trim().to_string();
     let text = match code.as_str() {
-        "flow_busy" => "Stop the flow before changing it.".into(),
-        "flow_empty" | "empty_flow" => "This flow has no connections to run.".into(),
-        "already_running" => "This flow is already running.".into(),
-        "not_running" => "This flow is not running.".into(),
-        "flow_not_found" => "That flow is no longer there.".into(),
-        "invalid_password" => "That password is not right.".into(),
+        "flow_busy" => t("Stop the flow before changing it.").into(),
+        "flow_empty" | "empty_flow" => t("This flow has no connections to run.").into(),
+        "already_running" => t("This flow is already running.").into(),
+        "not_running" => t("This flow is not running.").into(),
+        "flow_not_found" => t("That flow is no longer there.").into(),
+        "invalid_password" => t("That password is not right.").into(),
         "database_in_use" => {
-            "Another program is using GN Drive's data. Close it, then lock again.".into()
+            t("Another program is using GN Drive's data. Close it, then lock again.").into()
         }
-        "not_setup" => "Set a password before locking GN Drive.".into(),
-        "locked" => "GN Drive is locked.".into(),
-        "locked_out" | "lockout" => "Too many wrong attempts.".into(),
-        "invalid_params" | "missing_name" => "Some of the details are missing.".into(),
-        "profile_not_found" | "remote_not_found" => "That item is no longer there.".into(),
-        "rclone_missing" => "GN Drive could not find rclone.".into(),
-        "instance_busy" => "Another GN Drive is already using this setup.".into(),
-        "binary_missing" | "spawn_failed" => "GN Drive could not start its engine.".into(),
-        "oauth_session_not_found" => "That sign-in session is no longer there.".into(),
-        "sync_failed" => sentence(&humanize_error(message), "The sync failed."),
-        _ => sentence(&humanize_error(message), "Something went wrong."),
+        "not_setup" => t("Set a password before locking GN Drive.").into(),
+        "locked" => t("GN Drive is locked.").into(),
+        "locked_out" | "lockout" => t("Too many wrong attempts.").into(),
+        "invalid_params" | "missing_name" => t("Some of the details are missing.").into(),
+        "profile_not_found" | "remote_not_found" => t("That item is no longer there.").into(),
+        "rclone_missing" => t("GN Drive could not find rclone.").into(),
+        "instance_busy" => t("Another GN Drive is already using this setup.").into(),
+        "binary_missing" | "spawn_failed" => t("GN Drive could not start its engine.").into(),
+        "oauth_session_not_found" => t("That sign-in session is no longer there.").into(),
+        "sync_failed" => engine_sentence(sentence(&humanize_error(message), t("The sync failed."))),
+        _ => engine_sentence(sentence(
+            &humanize_error(message),
+            t("Something went wrong."),
+        )),
     };
     Explained { text, code }
 }
@@ -481,10 +460,58 @@ impl Explained {
         if self.code.is_empty() {
             self.text.clone()
         } else if self.text.is_empty() {
-            format!("Details: {}", self.code)
+            tf("Details: {1}", &[("1", &self.code)])
         } else {
-            format!("{}\nDetails: {}", self.text, self.code)
+            tf("{1}\nDetails: {2}", &[("1", &self.text), ("2", &self.code)])
         }
+    }
+}
+
+// i18n:table
+/// Fixed sentences the engine sends as text, as [`sentence`] leaves them.
+const ENGINE_MESSAGES: &[&str] = &[
+    "No master password is configured.",
+    "A master password is already configured.",
+    "Password must be at least 4 characters.",
+    "Already unlocked.",
+    "Sync engine is not running.",
+    "A sync for this profile is already running.",
+    "Task was cancelled.",
+    "Record not found.",
+    "A sync is running. Stop it or wait for it to finish, then lock.",
+    "A sign-in is waiting. Finish or cancel it, then lock.",
+];
+
+/// Engine sentences with a path or a number in them: a fragment to look for,
+/// and what to say instead in Vietnamese. The raw text stays in the details.
+const ENGINE_PATTERNS: &[(&str, &str)] = &[
+    (
+        "auth.json",
+        "The password file is damaged, so GN Drive changed nothing. Restore auth.json from a backup of the settings folder.",
+    ),
+    (
+        "progress",
+        "The run made no progress, so it was stopped. Check the network connection.",
+    ),
+    (
+        "unencrypted",
+        "An unencrypted file could not be removed, so GN Drive stays unlocked.",
+    ),
+];
+// i18n:end
+
+/// The Vietnamese for an engine message, when there is one.
+fn engine_sentence(sentence: String) -> String {
+    if !crate::prefs::is_vi() {
+        return sentence;
+    }
+    let pattern = ENGINE_PATTERNS
+        .iter()
+        .find(|(needle, _)| sentence.contains(needle));
+    match pattern {
+        Some((_, english)) => t(english).to_string(),
+        None if ENGINE_MESSAGES.contains(&sentence.as_str()) => t(&sentence).to_string(),
+        None => sentence,
     }
 }
 
@@ -512,6 +539,7 @@ fn sentence(cleaned: &str, fallback: &str) -> String {
     out
 }
 
+// i18n:off Matches engine output.
 pub fn is_cancellation(message: &str) -> bool {
     let lower = message.to_lowercase();
     [
@@ -526,6 +554,7 @@ pub fn is_cancellation(message: &str) -> bool {
     .iter()
     .any(|needle| lower.contains(needle))
 }
+// i18n:on
 
 /// A civil minute, used to phrase a history time without a timestamp crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -568,9 +597,17 @@ fn friendly_when(at: Civil, today: Civil) -> String {
     let at_day = days_from_civil(at.year, at.month, at.day);
     let today_day = days_from_civil(today.year, today.month, today.day);
     match today_day.checked_sub(at_day) {
-        Some(0) => format!("Today {clock}"),
-        Some(1) => format!("Yesterday {clock}"),
-        _ => format!("{} {} {}, {clock}", at.day, month_name(at.month), at.year),
+        Some(0) => tf("Today {clock}", &[("clock", &clock)]),
+        Some(1) => tf("Yesterday {clock}", &[("clock", &clock)]),
+        _ => tf(
+            "{1} {2} {3}, {clock}",
+            &[
+                ("1", &at.day),
+                ("2", &month_name(at.month)),
+                ("3", &at.year),
+                ("clock", &clock),
+            ],
+        ),
     }
 }
 
@@ -597,18 +634,18 @@ pub fn history_title(profile_name: &str, entry_id: &str, flows: &[(&str, &str)])
 
 fn month_name(month: u32) -> &'static str {
     match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        _ => "Dec",
+        1 => t("Jan"),
+        2 => t("Feb"),
+        3 => t("Mar"),
+        4 => t("Apr"),
+        5 => t("May"),
+        6 => t("Jun"),
+        7 => t("Jul"),
+        8 => t("Aug"),
+        9 => t("Sep"),
+        10 => t("Oct"),
+        11 => t("Nov"),
+        _ => t("Dec"),
     }
 }
 

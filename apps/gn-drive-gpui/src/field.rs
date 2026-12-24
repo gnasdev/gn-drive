@@ -123,6 +123,27 @@ impl TextInput {
         }
     }
 
+    /// Change the grey hint, for a language switch. Like [`Self::set_text`],
+    /// the Kit state follows when the current update ends.
+    pub(crate) fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = placeholder.into();
+        let (window, inner) = (self.window, self.inner.clone());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| match inner {
+                Inner::Line(state) => state.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                }),
+                Inner::Area(state) => state.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                }),
+            });
+        });
+    }
+
     pub(crate) fn text(&self) -> &str {
         &self.value
     }

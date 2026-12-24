@@ -4,6 +4,7 @@
 //! only after a test. The unlock note keeps the folder path, shortened in the
 //! middle, with the full path in a tooltip.
 
+use crate::i18n::{t, tf};
 use gpui::{AnyElement, App, IntoElement, SharedString, Window, div, prelude::*, px};
 use gpui_kit::component::{
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
@@ -72,9 +73,9 @@ pub(crate) fn remote_status(testing: bool, connected: bool, failed: bool) -> Rem
 pub(crate) fn remote_chip(status: RemoteStatus) -> Option<(&'static str, Tone)> {
     match status {
         RemoteStatus::Unchecked => None,
-        RemoteStatus::Testing => Some(("Testing…", Tone::Warn)),
-        RemoteStatus::Connected => Some(("Connected", Tone::Ok)),
-        RemoteStatus::Failed => Some(("Failed", Tone::Err)),
+        RemoteStatus::Testing => Some((t("Testing…"), Tone::Warn)),
+        RemoteStatus::Connected => Some((t("Connected"), Tone::Ok)),
+        RemoteStatus::Failed => Some((t("Failed"), Tone::Err)),
     }
 }
 
@@ -114,7 +115,7 @@ pub(crate) fn details_tip(code: &str, raw: &str) -> String {
     let code = code.trim();
     let raw = raw.trim();
     if code.is_empty() && raw.is_empty() {
-        "No technical code was reported.".into()
+        t("No technical code was reported.").into()
     } else if raw.is_empty() || raw == code {
         code.to_string()
     } else if code.is_empty() {
@@ -134,33 +135,35 @@ pub(crate) fn error_parts(stored: &str) -> (String, String) {
 
 pub(crate) fn flows_empty_copy() -> (&'static str, &'static str) {
     (
-        "No flows yet",
-        "A flow is a set of folders that sync together, on demand or on a schedule.",
+        t("No flows yet"),
+        t("A flow is a set of folders that sync together, on demand or on a schedule."),
     )
 }
 
 pub(crate) fn remotes_empty_copy() -> (&'static str, &'static str) {
     (
-        "No cloud accounts yet",
-        "Add a cloud account, such as Google Drive or a NAS, so your flows can reach it.",
+        t("No cloud accounts yet"),
+        t("Add a cloud account, such as Google Drive or a NAS, so your flows can reach it."),
     )
 }
 
 pub(crate) fn history_empty_copy() -> (&'static str, &'static str) {
-    ("No runs yet", "Run a flow to see it here.")
+    (t("No runs yet"), t("Run a flow to see it here."))
 }
 
 pub(crate) fn logs_empty_copy() -> (&'static str, &'static str) {
     (
-        "No log lines yet",
-        "Run a flow, then refresh to see what GN Drive recorded.",
+        t("No log lines yet"),
+        t("Run a flow, then refresh to see what GN Drive recorded."),
     )
 }
 
 /// How many characters of the settings-folder path stay visible on the unlock card.
 pub(crate) const FOLDER_NOTE_CHARS: usize = 36;
 
+// i18n:table
 pub(crate) const FOLDER_NOTE_COPY: &str = "GN Drive stores only a secure hash of your password in this folder, never the password itself.";
+// i18n:end
 
 /// The muted two-line note under the unlock form.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,9 +177,9 @@ pub(crate) struct FolderNote {
 pub(crate) fn folder_note(path: &str) -> FolderNote {
     let shown = format::middle_ellipsis(path, FOLDER_NOTE_CHARS);
     FolderNote {
-        label: format!("Settings folder: {shown}"),
+        label: tf("Settings folder: {shown}", &[("shown", &shown)]),
         full_path: path.to_string(),
-        copy: FOLDER_NOTE_COPY,
+        copy: t(FOLDER_NOTE_COPY),
     }
 }
 
@@ -231,13 +234,13 @@ impl Simulation {
 
 /// The failure a simulated connection test shows, built with [`format::explain`].
 pub(crate) fn simulated_test_fault() -> Fault {
-    let raw = "Could not reach this cloud account";
+    let raw = t("Could not reach this cloud account");
     Fault::from_explained(format::explain("sync_failed", raw), raw)
 }
 
 /// The sentence and code a simulated engine-start failure shows.
 pub(crate) fn simulated_engine_fault() -> Fault {
-    let raw = "Could not start gn-drive";
+    let raw = t("Could not start gn-drive");
     Fault::from_explained(format::explain("spawn_failed", raw), raw)
 }
 
@@ -321,7 +324,7 @@ pub(crate) fn error_block(
                 .gap_2()
                 .child(with_tip(
                     (id, "details"),
-                    div().text_xs().text_color(theme.muted).child("Details"),
+                    div().text_xs().text_color(theme.muted).child(t("Details")),
                     details,
                     None,
                 ))

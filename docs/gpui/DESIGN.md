@@ -7,3 +7,7 @@ GN Drive takes its colours, fonts and corner sizes from the `ns-ui` theme; it de
 - [ ] A running flow's inspector and canvas are read-only; Stop is the only edit.
 - [ ] Escape closes the dialog or confirmation; the canvas refits when its size changes until the user pans or zooms.
 - [ ] 1440x900 and 390x844 are both usable; no authorization starts without a click.
+
+## Languages
+
+The window speaks English and Vietnamese. Settings > General and View > Language offer Match System (the default), English and Tiếng Việt. Strings are keyed by their English text in `apps/gn-drive-gpui/src/vi.rs`; wrap new text in `t(..)` or `tf(..)`. `cargo test` in the window crate fails on a sentence without a translation, a leftover row or a lost `{placeholder}`.
