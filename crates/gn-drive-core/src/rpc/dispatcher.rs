@@ -648,7 +648,17 @@ impl Dispatcher {
     fn auth_change_password(&self, p: &Params) -> Res {
         let old = p.require_string("oldPassword")?;
         let new = p.require_string("newPassword")?;
-        self.container.auth.change_password(&old, &new)?;
+        // Re-encrypting reads and removes the database file, so the database
+        // has to be closed (and its write-ahead log folded in) first.
+        let reopen = self.container.auth.is_unlocked();
+        if reopen {
+            self.container.before_lock();
+        }
+        let changed = self.container.auth.change_password(&old, &new);
+        if reopen && self.container.auth.is_unlocked() {
+            self.container.after_unlock()?;
+        }
+        changed?;
         Ok(json::auth_status(&self.container.auth.status()))
     }
 

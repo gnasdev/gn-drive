@@ -2075,4 +2075,5 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2026-12-24 — No method or shape changes. `auth.changePassword` closes and reopens the data plane around the re-encryption (writes were lost before). Portal processes close history rows a killed process left `running`. A failed sync's message now carries rclone's reason.
 - 2026-10-22 — Rust port. `gn_drive_core::rpc::Dispatcher::handle(method, params) -> Result<Value, RpcError>` and `subscribe()` are unchanged. Pushed frames serialize with keys in the documented order `event`, `ts`, `data`. `remotes.oauth.start` still returns the consent URL (`…/auth?state=`); a quoted redirect-root notice on the same stderr chunk is not that URL. OAuth still starts only from `remotes.oauth.start` (one in-flight session, cancellable); `remotes.add` stays `--non-interactive` and returns `oauth_required` instead of launching a browser.

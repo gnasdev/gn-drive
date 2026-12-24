@@ -256,6 +256,48 @@ fn auth_lifecycle_and_locked_gate() {
 }
 
 #[test]
+fn password_change_keeps_what_was_written_before_and_after() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    f.ok("flows.create", json!({"id": "before", "name": "before"}));
+    assert_eq!(
+        f.code(
+            "auth.changePassword",
+            json!({"oldPassword": "wrong", "newPassword": "newpass"})
+        ),
+        "invalid_password"
+    );
+    f.ok(
+        "auth.changePassword",
+        json!({"oldPassword": "testpass", "newPassword": "newpass"}),
+    );
+    f.ok("flows.create", json!({"id": "after", "name": "after"}));
+    f.ok("auth.lock", json!({}));
+    f.ok("auth.unlock", json!({"password": "newpass"}));
+    let flows = f.ok("flows.list", json!({}));
+    let mut ids: Vec<&str> = flows["flows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["after", "before"]);
+}
+
+#[test]
+fn an_empty_rclone_conf_does_not_lock_the_user_out() {
+    let f = fixture();
+    let conf = std::path::Path::new(&f.dir).join("rclone.conf");
+    let enc = std::path::Path::new(&f.dir).join("rclone.conf.enc");
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    std::fs::write(&conf, "").unwrap();
+    f.ok("auth.lock", json!({}));
+    assert!(!enc.exists() && !conf.exists());
+    f.ok("auth.unlock", json!({"password": "testpass"}));
+}
+
+#[test]
 fn auth_setup_validation_and_events() {
     let f = fixture();
     assert_eq!(f.code("auth.setup", json!({})), "invalid_params");
