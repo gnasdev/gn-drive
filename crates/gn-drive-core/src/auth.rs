@@ -568,10 +568,12 @@ impl AuthService {
         };
         for (i, src) in sources.iter().enumerate() {
             if let Err(source) = fs::rename(src, aside(src)) {
-                for done in &sources[..i] {
-                    let _ = fs::rename(aside(done), done);
-                }
-                for src in &sources {
+                let undone = sources[..i]
+                    .iter()
+                    .all(|done| fs::rename(aside(done), done).is_ok());
+                // The next start removes files set aside, so an `.enc` may go
+                // only when every plaintext file is back.
+                for src in sources.iter().filter(|_| undone) {
                     let _ = fs::remove_file(with_suffix(src, ".enc"));
                 }
                 let name = src.file_name().unwrap_or_default();

@@ -19,14 +19,22 @@ pub(super) fn unix_now() -> i64 {
 }
 
 /// Present while an operation has a run that was not verified as clean. It
-/// holds only a time; the file name is a hash, so no path or remote leaks.
+/// holds only times (or a count); the file name is a hash, so no path or
+/// remote leaks.
 pub(super) struct Marker {
     path: PathBuf,
 }
 
+/// When the unclean run started and, if this app saw it end, when it ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Window {
+    pub(super) since: i64,
+    pub(super) until: Option<i64>,
+}
+
 impl Marker {
-    pub(super) fn new(config_path: &str, from: &str, to: &str) -> Marker {
-        let digest = Sha256::digest(format!("{from}\0{to}").as_bytes());
+    pub(super) fn new(config_path: &str, kind: &str, from: &str, to: &str) -> Marker {
+        let digest = Sha256::digest(format!("{kind}\0{from}\0{to}").as_bytes());
         let name: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
         let dir = Path::new(config_path)
             .parent()
@@ -36,19 +44,43 @@ impl Marker {
         }
     }
 
-    pub(super) fn since(&self) -> Option<i64> {
-        std::fs::read_to_string(&self.path)
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+    /// Where the names of files to send again are written. One per operation:
+    /// two runs at once must not read each other's list.
+    pub(super) fn list_path(&self) -> PathBuf {
+        self.path.with_extension("files")
     }
 
-    pub(super) fn set(&self, since: i64) -> std::io::Result<()> {
+    pub(super) fn window(&self) -> Option<Window> {
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        let mut times = text.split_whitespace().map(|v| v.parse().ok());
+        Some(Window {
+            since: times.next()??,
+            until: times.next().flatten(),
+        })
+    }
+
+    pub(super) fn set(&self, w: Window) -> std::io::Result<()> {
+        let end = w.until.map(|t| format!(" {t}")).unwrap_or_default();
+        self.write(&format!("{}{end}", w.since))
+    }
+
+    /// A plain number kept under this name; 0 when there is none.
+    pub(super) fn count(&self) -> u32 {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    pub(super) fn set_count(&self, n: u32) {
+        let _ = self.write(&n.to_string());
+    }
+
+    fn write(&self, text: &str) -> std::io::Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&self.path, since.to_string())
+        std::fs::write(&self.path, text)
     }
 
     pub(super) fn clear(&self) {
@@ -58,22 +90,70 @@ impl Marker {
 
 /// `(data flows from, data flows to)` for a one-way action that can leave a
 /// short file behind for good: one that skips newer or existing targets.
+/// rclone writes local files under a temporary name, so a local target never
+/// has a cut file, only a person's own edits. `--immutable` forbids changing
+/// target files at all.
 pub(super) fn guarded_direction<'a>(
     cfg: &SyncConfig,
     src: &'a str,
     dst: &'a str,
 ) -> Option<(&'a str, &'a str)> {
     let profile = cfg.profile.as_ref();
-    if profile.is_some_and(|p| p.dry_run) {
+    if profile.is_some_and(|p| p.dry_run || p.immutable) {
         return None;
     }
     let skips = profile.is_some_and(|p| p.update_mode || p.ignore_existing);
-    match cfg.action {
-        RcloneAction::Push => Some((src, dst)),
-        RcloneAction::Pull => Some((dst, src)),
-        RcloneAction::Copy | RcloneAction::Move if skips => Some((src, dst)),
-        _ => None,
+    let (from, to) = match cfg.action {
+        RcloneAction::Push => (src, dst),
+        RcloneAction::Pull => (dst, src),
+        RcloneAction::Copy | RcloneAction::Move if skips => (src, dst),
+        _ => return None,
+    };
+    to.contains(':').then_some((from, to))
+}
+
+/// A run after an unclean one may meet a file cut short on one side as a
+/// "conflict". Until a run is clean, keep the losing copy instead of deleting
+/// it: the loser can be the only complete one.
+pub(super) fn keep_conflict_losers(cfg: &SyncConfig) -> SyncConfig {
+    let mut cfg = cfg.clone();
+    if let Some(p) = &mut cfg.profile
+        && p.conflict_loser.trim().eq_ignore_ascii_case("delete")
+    {
+        p.conflict_loser = "num".to_string();
     }
+    cfg
+}
+
+/// The profile for sending known files again: its limits and backups stay, the
+/// rules that choose files do not apply to a list of names.
+pub(super) fn resend_profile(p: &ProfileFlags) -> ProfileFlags {
+    ProfileFlags {
+        bandwidth: p.bandwidth.clone(),
+        transfers: p.transfers,
+        checkers: p.checkers,
+        tps_limit: p.tps_limit,
+        no_unicode_normalize: p.no_unicode_normalize,
+        multi_thread_streams: p.multi_thread_streams,
+        buffer_size: p.buffer_size.clone(),
+        retries: p.retries,
+        low_level_retries: p.low_level_retries,
+        retries_sleep: p.retries_sleep.clone(),
+        max_duration: p.max_duration.clone(),
+        max_transfer: p.max_transfer.clone(),
+        conn_timeout: p.conn_timeout.clone(),
+        io_timeout: p.io_timeout.clone(),
+        suffix: p.suffix.clone(),
+        suffix_keep_extension: p.suffix_keep_extension,
+        backup_dir: p.backup_dir.clone(),
+        ..ProfileFlags::default()
+    }
+}
+
+/// The path of a file inside a remote or folder.
+pub(super) fn join_remote(root: &str, path: &str) -> String {
+    let slash = if root.ends_with([':', '/']) { "" } else { "/" };
+    format!("{root}{slash}{path}")
 }
 
 /// Listing flags so only files the run itself would handle are compared. Size
@@ -101,22 +181,29 @@ pub(super) fn filter_flags(p: &ProfileFlags, source: bool) -> Vec<String> {
     f
 }
 
-/// Target files that are shorter than their source and were written after
-/// `since`: what a cut connection or a killed process leaves behind.
-pub(super) fn short_files(source: &[FileEntry], target: &[FileEntry], since: i64) -> Vec<String> {
+/// Target files that are shorter than their source and were written during the
+/// unclean run: what a cut connection or a killed process leaves behind. Also
+/// what an edit there can look like, so the content is compared before use.
+pub(super) fn short_files(
+    source: &[FileEntry],
+    target: &[FileEntry],
+    window: Window,
+) -> Vec<(String, i64)> {
     let sizes: HashMap<&str, i64> = source.iter().map(|e| (e.path.as_str(), e.size)).collect();
+    let in_window = |t: i64| {
+        t >= window.since - CLOCK_SLACK_SECS
+            && window.until.is_none_or(|end| t <= end + CLOCK_SLACK_SECS)
+    };
     target
         .iter()
         .filter(|t| {
-            let written = DateTime::parse_from_rfc3339(&t.mod_time)
-                .map(|d| d.timestamp())
-                // Unknown time: treat it as possibly ours.
-                .unwrap_or(i64::MAX);
             t.size >= 0
                 && sizes.get(t.path.as_str()).is_some_and(|s| t.size < *s)
-                && written >= since - CLOCK_SLACK_SECS
+                // Unknown time: treat it as possibly ours.
+                && DateTime::parse_from_rfc3339(&t.mod_time)
+                    .map_or(true, |d| in_window(d.timestamp()))
         })
-        .map(|t| t.path.clone())
+        .map(|t| (t.path.clone(), t.size))
         .collect()
 }
 
@@ -197,7 +284,14 @@ mod tests {
             entry("same", 100, "2026-05-01T12:00:05Z"),
             entry("only-on-target", 1, "2026-05-01T12:00:05Z"),
         ];
-        assert_eq!(short_files(&src, &dst, since), ["cut"]);
+        let open = Window { since, until: None };
+        assert_eq!(short_files(&src, &dst, open), [("cut".to_string(), 40)]);
+        // Written long after the run was seen to end: someone else's edit.
+        let ended = Window {
+            since: since - 7200,
+            until: Some(since - 3600),
+        };
+        assert!(short_files(&src, &dst, ended).is_empty());
     }
 
     #[test]
