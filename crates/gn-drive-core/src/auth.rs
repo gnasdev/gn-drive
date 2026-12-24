@@ -1483,6 +1483,47 @@ mod tests {
     }
 
     #[test]
+    fn a_kill_at_any_step_of_lock_or_unlock_keeps_both_files() {
+        let src = dir();
+        let s = new_svc(&src, None);
+        s.setup_password("testpass").unwrap();
+        fs::write(src.path().join("rclone.conf"), RC).unwrap();
+        fs::write(src.path().join("gn-drive.db"), "dbbytes").unwrap();
+        let keep = dir();
+        for n in CONFIG_FILES {
+            fs::copy(src.path().join(n), keep.path().join(n)).unwrap();
+        }
+        s.lock().unwrap();
+        for n in ["auth.json", ENC_FILES[0], ENC_FILES[1]] {
+            fs::copy(src.path().join(n), keep.path().join(n)).unwrap();
+        }
+        let [conf, db] = CONFIG_FILES;
+        let [conf_enc, db_enc] = ENC_FILES;
+        for state in [
+            // lock: each `.enc`, then each plaintext removed
+            vec![conf, db],
+            vec![conf, db, conf_enc],
+            vec![conf, db, conf_enc, db_enc],
+            vec![db, conf_enc, db_enc],
+            vec![conf_enc, db_enc],
+            // unlock: each file moved into place, then its `.enc` removed
+            vec![conf, conf_enc, db_enc],
+            vec![conf, db_enc],
+            vec![conf, db, db_enc],
+        ] {
+            let t = dir();
+            for n in state.iter().chain(&["auth.json"]) {
+                fs::copy(keep.path().join(n), t.path().join(n)).unwrap();
+            }
+            let s = new_svc(&t, None);
+            s.unlock("testpass").unwrap();
+            assert_eq!(read(&t, conf), RC, "{state:?}");
+            assert_eq!(read(&t, db), "dbbytes", "{state:?}");
+            assert!(!s.has_encrypted_config(), "{state:?}");
+        }
+    }
+
+    #[test]
     fn plaintext_left_by_a_kill_during_unlock_is_removed() {
         let t = dir();
         write_auth(&t, &seeded(0, ""));
