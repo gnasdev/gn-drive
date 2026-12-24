@@ -27,3 +27,15 @@ Nothing has to be edited. A value set on a profile still wins over a default.
 ## The window and the background service
 
 Only one of them can own the engine. When the service holds it, the window offers **Stop service and open**: it unloads the launchd job, opens, and loads it again on quit. A run in progress in the service is cancelled. If the window is killed, the service starts again at the next login. `gn-drive service start` now also works after `gn-drive service stop`.
+
+## Password and locking
+
+| Case | Now |
+|---|---|
+| `auth.json` damaged, unreadable, or without a usable password | The app refuses to start and changes nothing. A missing `auth.json` beside encrypted files does the same. A leftover `.enc` next to a live plaintext file, with no password set, is renamed to `.enc.orphan`, never deleted |
+| Lock while a sync, flow, board or sign-in is going | Refused: "A sync is running. Stop it or wait for it to finish, then lock." Quitting still stops runs first |
+| A lock that cannot encrypt or remove a plaintext file | Fails and stays unlocked |
+| An unlock that fails partway | No plaintext is left, and the app is locked again |
+| Locked, but a plaintext file is on disk (a kill or a failed quit) | `plaintextLeft` in `auth.status`; the unlock screen says so |
+| Moving over from the Swift app | The master password is asked once. The keychain item Swift saved is never read, so macOS raises no dialog, and it does not matter whether macOS lets this app change it. The Swift app can still use its own item if it is run again |
+| Going back to the Swift app | Each app forgets only the key it can. After locking here, a later run of the Swift app may unlock itself with its old saved key; after locking there, this app may do the same. To clear both, delete the `gn-drive` items in Keychain Access |
