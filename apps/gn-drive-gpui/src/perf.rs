@@ -142,7 +142,6 @@ fn ready(window: &GnDriveWindow) -> Result<(), String> {
         || window.canvas.panning.is_some()
         || window.canvas.connect_drag.is_some()
         || window.dev_key.is_some()
-        || window.flow_menu.is_some()
         || window.connect_from.is_some()
         || window.simulation != crate::states::Simulation::None
     {

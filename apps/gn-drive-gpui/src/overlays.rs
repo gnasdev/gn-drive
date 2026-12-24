@@ -1,127 +1,237 @@
-//! Modal surfaces drawn over the window: the new-flow, add-remote, OAuth,
-//! folder-browser, and password dialogs, plus the confirmation card. They
-//! only render; every action is a `GnDriveWindow` method.
+//! Modal surfaces on Kit's dialog: the new-flow, add-remote, OAuth,
+//! folder-browser, and password dialogs, plus the confirmation. They only
+//! render; every action is a `GnDriveWindow` method.
+//!
+//! The window's state says which dialogs are open. `sync_dialogs` opens and
+//! closes Kit's layers to match it.
 
-use ely_gpui_component::overlays::Dialog;
-use gpui::{AnyElement, ClipboardItem, Context, SharedString, Window, div, prelude::*, px, rgba};
-use ns_ui::{
-    Ask, Tone, ask_banner, chip, icon, section_label, skeleton_list, text_field, theme, working_row,
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, Entity, SharedString, Window, div, prelude::*, px,
 };
+use gpui_kit::component::{
+    Icon, Sizable as _, WindowExt as _, h_flex, list::ListItem, spinner::Spinner,
+};
+use ns_ui::Tone;
 
 use crate::format::human_bytes;
-use crate::states;
-use crate::tip::{Look, tip_button, tip_button_off, tip_on};
-use crate::{AskAction, GnDriveWindow, Overlay};
+use crate::palette::theme;
+use crate::states::{self, chip};
+use crate::tip::{Look, icon_of, tip_button, tip_button_off, tip_on};
+use crate::{GnDriveWindow, Overlay};
 
-/// Draws the open dialog, or nothing.
-pub(crate) fn render(
+/// One Kit dialog layer, bottom first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Modal {
+    NewFlow,
+    AddRemote,
+    OAuth,
+    Browse,
+    ChangePassword,
+    RemovePassword,
+    Confirm,
+}
+
+/// Title, body and footer buttons of one dialog.
+struct Content {
+    title: SharedString,
+    body: AnyElement,
+    actions: Vec<AnyElement>,
+}
+
+fn wanted(this: &GnDriveWindow) -> Vec<Modal> {
+    let mut want = Vec::new();
+    match this.overlay {
+        Overlay::None => {}
+        Overlay::NewFlow => want.push(Modal::NewFlow),
+        Overlay::AddRemote => want.push(Modal::AddRemote),
+        Overlay::OAuth => want.push(Modal::OAuth),
+        Overlay::Browse(_) => want.push(Modal::Browse),
+        Overlay::ChangePassword => want.push(Modal::ChangePassword),
+        Overlay::RemovePassword => want.push(Modal::RemovePassword),
+    }
+    if this.ask.is_some() {
+        want.push(Modal::Confirm);
+    }
+    want
+}
+
+/// Make Kit's dialog layers match the window's state.
+pub(crate) fn sync_dialogs(
     this: &mut GnDriveWindow,
     window: &mut Window,
     cx: &mut Context<GnDriveWindow>,
-) -> Option<AnyElement> {
-    let _ = window;
-    match this.overlay.clone() {
-        Overlay::None => None,
-        Overlay::NewFlow => Some(new_flow(this, cx)),
-        Overlay::AddRemote => Some(add_remote(this, cx)),
-        Overlay::OAuth => Some(oauth(this, cx)),
-        Overlay::Browse(_) => Some(browse(this, cx)),
-        Overlay::ChangePassword => Some(change_password(this, cx)),
-        Overlay::RemovePassword => Some(remove_password(this, cx)),
+) {
+    let want = wanted(this);
+    if want == this.dialogs_shown {
+        return;
+    }
+    // A dialog added on top keeps the ones under it, and their fields.
+    let keeps = want.starts_with(&this.dialogs_shown);
+    let from = if keeps { this.dialogs_shown.len() } else { 0 };
+    this.dialogs_shown = want.clone();
+    let entity = cx.entity();
+    window.defer(cx, move |window, cx| {
+        if !keeps {
+            window.close_all_dialogs(cx);
+        }
+        for &modal in &want[from..] {
+            open(modal, entity.clone(), window, cx);
+        }
+    });
+}
+
+fn open(modal: Modal, entity: Entity<GnDriveWindow>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let viewport = window.viewport_size();
+        let width = (f32::from(viewport.width) - 32.).min(480.);
+        let height = (f32::from(viewport.height) - 200.).max(160.);
+        let content = entity.update(cx, |this, cx| content(this, modal, cx));
+        let Some(content) = content else {
+            return dialog;
+        };
+        let closed = entity.clone();
+        let entered = entity.clone();
+        dialog
+            .title(content.title)
+            .w(px(width))
+            .child(
+                div()
+                    .id("dialog-body")
+                    .w_full()
+                    .min_w_0()
+                    .max_h(px(height))
+                    .px_4()
+                    .overflow_y_scroll()
+                    .child(content.body),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .px_4()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .children(content.actions),
+            )
+            // Enter in a field acts on the dialog; the state closes it.
+            .on_ok(move |_, _, cx| {
+                entered.update(cx, |this, cx| submit(this, modal, cx));
+                false
+            })
+            .on_close(move |_, _, cx| {
+                closed.update(cx, |this, cx| {
+                    this.dialogs_shown.clear();
+                    if modal == Modal::Confirm {
+                        this.ask = None;
+                        cx.notify();
+                    } else {
+                        this.close_overlay(cx);
+                    }
+                });
+            })
+    });
+}
+
+fn submit(this: &mut GnDriveWindow, modal: Modal, cx: &mut Context<GnDriveWindow>) {
+    match modal {
+        Modal::NewFlow => this.submit_new_flow(cx),
+        Modal::Browse => {
+            let path = this.browse_input.read(cx).text().to_string();
+            this.load_folder(path, cx);
+        }
+        _ => {}
     }
 }
 
-/// The confirmation card, centered over a scrim. Nothing runs until the user
-/// answers; the caller's `Ask` carries all the wording.
-pub(crate) fn confirm(
-    ask: Ask,
-    _action: AskAction,
-    _this: &mut GnDriveWindow,
+fn content(
+    this: &mut GnDriveWindow,
+    modal: Modal,
     cx: &mut Context<GnDriveWindow>,
-) -> AnyElement {
-    let card = ask_banner(
-        &ask,
-        cx.listener(|this, _, _, cx| this.confirm_ask(cx)),
+) -> Option<Content> {
+    Some(match modal {
+        Modal::NewFlow => new_flow(this, cx),
+        Modal::AddRemote => add_remote(this, cx),
+        Modal::OAuth => oauth(this, cx),
+        Modal::Browse => browse(this, cx),
+        Modal::ChangePassword => change_password(this, cx),
+        Modal::RemovePassword => remove_password(this, cx),
+        Modal::Confirm => return confirm(this, cx),
+    })
+}
+
+/// The confirmation. Nothing runs until the user answers; the caller's `Ask`
+/// carries all the wording.
+fn confirm(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Option<Content> {
+    let (ask, _) = this.ask.as_ref()?;
+    let glyph = ask.confirm_icon;
+    let label = ask.confirm.clone();
+    let destructive = ask.destructive;
+    let title = ask.title.clone();
+    let body = crate::text::wrap(ask.message.clone())
+        .text_sm()
+        .into_any_element();
+    let cancel = tip_button(
+        "ask-cancel",
+        "back",
+        "Cancel",
+        "Keep things as they are",
+        Some("Esc"),
+        Look::Outline,
         cx.listener(|this, _, _, cx| {
             this.ask = None;
             cx.notify();
         }),
     );
-    div()
-        .id("ask-scrim")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p_4()
-        .bg(rgba(0x0000_00a0))
-        .child(
-            div()
-                .id("ask-card")
-                .w_full()
-                .max_w(px(440.))
-                .occlude()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.ask = None;
-                    cx.notify();
-                }))
-                .child(card),
-        )
-        .into_any_element()
+    let accept = tip_button(
+        "ask-confirm",
+        glyph,
+        label.clone(),
+        label,
+        None,
+        if destructive {
+            Look::Danger
+        } else {
+            Look::Primary
+        },
+        cx.listener(|this, _, _, cx| this.confirm_ask(cx)),
+    );
+    Some(Content {
+        title,
+        body,
+        actions: vec![cancel, accept],
+    })
 }
 
 // MARK: - Shared pieces
-
-fn dialog(
-    id: &'static str,
-    title: &'static str,
-    detail: &'static str,
-    cx: &mut Context<GnDriveWindow>,
-) -> Dialog {
-    let entity = cx.entity();
-    let mut dialog = Dialog::new(id, title, move |_window, app| {
-        entity.update(app, |this, cx| this.close_overlay(cx));
-    })
-    .detail(detail);
-    // Ely's card is a fixed 440px; a narrow window gets the full-width form.
-    if ns_ui::is_compact() {
-        dialog = dialog.fullscreen();
-    }
-    dialog
-}
 
 fn column() -> gpui::Div {
     div().w_full().min_w(px(0.)).flex().flex_col().gap_2()
 }
 
-/// The dialog footer is one row and clips a long primary button. On a compact
-/// window the buttons move into a wrapping row in the body. A wide window
-/// keeps them in the footer.
-fn attach_actions(mut dialog: Dialog, actions: Vec<AnyElement>) -> AnyElement {
-    if ns_ui::is_compact() {
-        let mut row = div()
-            .w_full()
-            .min_w(px(0.))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2();
-        for action in actions {
-            row = row.child(action);
-        }
-        dialog.child(row).into_any_element()
-    } else {
-        for action in actions {
-            dialog = dialog.action(move |_| action);
-        }
-        dialog.into_any_element()
-    }
+/// The column every dialog body starts with: one quiet line under the title.
+fn lead(detail: &'static str) -> gpui::Div {
+    column().child(crate::text::wrap_muted(detail))
+}
+
+fn label(text: &'static str) -> gpui::Div {
+    div()
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme().muted)
+        .child(text)
+}
+
+fn working(text: &'static str) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(Spinner::new().small())
+        .child(crate::text::wrap_muted(text))
 }
 
 fn note(text: impl Into<SharedString>) -> gpui::Div {
-    crate::text::wrap_muted(text).px_2().py_3()
+    crate::text::wrap_muted(text).py_2()
 }
 
 fn error_line(text: impl Into<SharedString>) -> gpui::Div {
@@ -129,7 +239,7 @@ fn error_line(text: impl Into<SharedString>) -> gpui::Div {
     crate::text::wrap_err(text)
         .px_2()
         .py_1()
-        .rounded_md()
+        .rounded(theme.radius)
         .bg(theme.err_bg)
 }
 
@@ -147,10 +257,10 @@ fn cancel_button(id: &'static str, cx: &mut Context<GnDriveWindow>) -> AnyElemen
 
 // MARK: - New flow
 
-fn new_flow(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
-    let body = column()
-        .child(section_label("Flow name"))
-        .child(text_field("new-flow-name", &this.new_flow_input))
+fn new_flow(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
+    let body = lead("You can rename it later.")
+        .child(label("Flow name"))
+        .child(this.new_flow_input.clone())
         .child(note(
             "A flow is a set of folders that stay in sync. Pick where files come from and where they go.",
         ));
@@ -164,31 +274,29 @@ fn new_flow(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEle
         Look::Primary,
         cx.listener(|this, _, _, cx| this.submit_new_flow(cx)),
     );
-    attach_actions(
-        dialog("new-flow", "New flow", "You can rename it later.", cx).child(body),
-        vec![cancel, create],
-    )
+    Content {
+        title: "New flow".into(),
+        body: body.into_any_element(),
+        actions: vec![cancel, create],
+    }
 }
 
 // MARK: - Add remote
 
-fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
+fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
     let theme = theme();
-    let mut body = column()
-        .child(section_label("Account name"))
-        .child(text_field("add-remote-name", &this.add_name_input))
+    let mut body = lead("Name it, then pick the service.")
+        .child(label("Account name"))
+        .child(this.add_name_input.clone())
         .child(note(
             "Pick a short name you will recognise, like “nas” or “work-drive”.",
         ))
-        .child(section_label("Service"));
+        .child(label("Service"));
 
     if this.providers.is_empty() {
         body = body
-            .child(working_row(
-                "add-remote-loading",
-                "Loading the list of cloud services…",
-            ))
-            .child(skeleton_list("add-remote-skeleton", 5));
+            .child(working("Loading the list of cloud services…"))
+            .child(states::loading_block("add-remote-skeleton", 5));
     } else {
         let mut list = div()
             .id("add-remote-providers")
@@ -197,7 +305,7 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyE
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .rounded_md()
+            .rounded(theme.radius_lg)
             .border_1()
             .border_color(theme.border);
         let mut shown = 0;
@@ -205,19 +313,11 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyE
             shown += 1;
             let selected = this.add_provider.as_deref() == Some(provider.name.as_str());
             let kind = provider.name.clone();
-            let mut row = div()
-                .id(SharedString::from(format!("provider-{}", provider.name)))
+            let mut row = h_flex()
                 .w_full()
-                .min_w(px(0.))
-                .px_2()
-                .py_1()
-                .flex()
+                .min_w_0()
                 .flex_wrap()
-                .items_center()
                 .gap_2()
-                .cursor_pointer()
-                .hover(move |style| style.bg(theme.hover))
-                .when(selected, move |row| row.bg(theme.selected))
                 .child(
                     div().w(px(96.)).max_w_full().min_w(px(0.)).child(
                         crate::text::clip(
@@ -240,19 +340,28 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyE
             if provider.oauth {
                 row = row.child(chip("Browser sign-in", Tone::Accent));
             }
-            let row = tip_on(
-                row,
-                format!(
-                    "Choose {} for this cloud account. {}",
-                    crate::remotes::provider_label(&provider.name),
-                    provider.description
-                ),
-                None,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.pick_provider(&kind, window, cx);
-            }));
-            list = list.child(row);
+            let tip = format!(
+                "Choose {} for this cloud account. {}",
+                crate::remotes::provider_label(&provider.name),
+                provider.description
+            );
+            let item = ListItem::new(SharedString::from(format!("provider-{}", provider.name)))
+                .selected(selected)
+                .child(row)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_provider(&kind, window, cx);
+                }));
+            list = list.child(
+                tip_on(
+                    div().id(SharedString::from(format!(
+                        "provider-tip-{}",
+                        provider.name
+                    ))),
+                    tip,
+                    None,
+                )
+                .child(item),
+            );
         }
         if shown == 0 {
             body = body.child(note(
@@ -278,9 +387,9 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyE
         } else if this.add_options.is_empty() {
             body = body.child(note("Nothing else to fill in for this service."));
         } else {
-            body = body.child(section_label("Settings"));
+            body = body.child(label("Settings"));
             if this.add_busy {
-                body = body.child(working_row("add-remote-busy", "Saving this cloud account…"));
+                body = body.child(working("Saving this cloud account…"));
             }
             if let Some(error) = &this.add_error {
                 body = body.child(error_line(error.clone()));
@@ -292,18 +401,14 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyE
                 let secret = option.is_password || option.sensitive;
                 let name = option.name.clone();
                 let revealed = this.revealed_secrets.contains(&name);
-                let label = if secret {
+                let caption = if secret {
                     format!("{name} (kept private)")
                 } else {
                     name.clone()
                 };
-                let mut row =
-                    column()
-                        .child(crate::text::wrap_muted(label).px_1())
-                        .child(text_field(
-                            SharedString::from(format!("add-field-{name}")),
-                            &input,
-                        ));
+                let mut row = column()
+                    .child(crate::text::wrap_muted(caption))
+                    .child(input.clone());
                 if secret {
                     let field = input.clone();
                     let key = name.clone();
@@ -357,21 +462,16 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyE
             cx.listener(|this, _, _, cx| this.submit_add_remote(cx)),
         )
     };
-    attach_actions(
-        dialog(
-            "add-remote",
-            "Add cloud account",
-            "Name it, then pick the service.",
-            cx,
-        )
-        .child(body),
-        vec![cancel, submit],
-    )
+    Content {
+        title: "Add cloud account".into(),
+        body: body.into_any_element(),
+        actions: vec![cancel, submit],
+    }
 }
 
 // MARK: - OAuth
 
-fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
+fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
     let theme = theme();
     let status = if this.oauth_status.is_empty() {
         "starting".to_string()
@@ -383,35 +483,33 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
         "failed" | "error" | "expired" | "cancelled" => Tone::Warn,
         _ => Tone::Accent,
     };
-    let mut body = column().child(section_label("Sign-in progress")).child(
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(chip(status, tone)),
-    );
+    let mut body = lead("Finish in your browser.")
+        .child(label("Sign-in progress"))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(chip(status, tone)),
+        );
     if this.oauth_url.is_empty() {
         body = body
-            .child(working_row("oauth-wait", "Preparing the sign-in link…"))
-            .child(skeleton_list("oauth-skeleton", 2));
+            .child(working("Preparing the sign-in link…"))
+            .child(states::loading_block("oauth-skeleton", 2));
     } else {
         body = body
             .child(note(
                 "Open the link, sign in with your account in the browser, and approve access. GN Drive never sees your password. This window updates when you are done.",
             ))
             .child(
-                div()
-                    .id("oauth-url")
+                tip_on(div().id("oauth-url"), this.oauth_url.clone(), None)
                     .w_full()
                     .min_w_0()
                     .p_2()
-                    .rounded_md()
+                    .rounded(theme.radius)
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.editor)
-                    .tooltip(ely_gpui_component::primitives::Tooltip::text(
-                        this.oauth_url.clone(),
-                    ))
+                    .bg(theme.raised)
                     .child(
                         crate::text::wrap(this.oauth_url.clone())
                             .text_xs()
@@ -420,12 +518,9 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
             );
     }
 
-    // The dialog footer is one row and clips when four buttons do not fit.
-    // A wrapping row inside the body stays inside the card at every width.
-    let mut actions = div().w_full().flex().flex_wrap().gap_2();
-    actions = actions.child(cancel_button("oauth-cancel", cx));
+    let mut actions = vec![cancel_button("oauth-cancel", cx)];
     if !this.oauth_url.is_empty() {
-        actions = actions.child(tip_button(
+        actions.push(tip_button(
             "oauth-copy",
             "copy",
             "Copy link",
@@ -436,7 +531,7 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
                 cx.write_to_clipboard(ClipboardItem::new_string(this.oauth_url.clone()));
             }),
         ));
-        actions = actions.child(tip_button(
+        actions.push(tip_button(
             "oauth-open",
             "globe",
             "Open in browser",
@@ -451,7 +546,7 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
         ));
     }
     if this.is_mock() {
-        actions = actions.child(tip_button(
+        actions.push(tip_button(
             "oauth-mock",
             "check",
             "Complete (mock)",
@@ -461,20 +556,16 @@ fn oauth(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
             cx.listener(|this, _, _, cx| this.complete_oauth_mock(cx)),
         ));
     }
-    body = body.child(actions);
-    dialog(
-        "oauth",
-        "Sign in to your cloud account",
-        "Finish in your browser.",
-        cx,
-    )
-    .child(body)
-    .into_any_element()
+    Content {
+        title: "Sign in to your cloud account".into(),
+        body: body.into_any_element(),
+        actions,
+    }
 }
 
 // MARK: - Folder browser
 
-fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
+fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
     let theme = theme();
     let up_target = this.browse_parent();
     let up = tip_button(
@@ -506,12 +597,7 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEleme
         .items_center()
         .gap_2()
         .child(up)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(text_field("browse-path", &this.browse_input)),
-        )
+        .child(div().flex_1().min_w_0().child(this.browse_input.clone()))
         .child(go);
 
     let mut list = div()
@@ -521,13 +607,15 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEleme
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .rounded_md()
+        .rounded(theme.radius_lg)
         .border_1()
         .border_color(theme.border);
     if this.browse_loading {
-        list = list
-            .child(working_row("browse-loading", "Opening folder…"))
-            .child(skeleton_list("browse-skeleton", 6));
+        list = list.child(working("Opening folder…").p_2()).child(
+            div()
+                .px_2()
+                .child(states::loading_block("browse-skeleton", 6)),
+        );
     } else if let Some(error) = this.browse_error.clone() {
         list = list.child(div().p_2().child(error_line(error)));
     } else if this.browse_entries.is_empty() {
@@ -542,15 +630,12 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEleme
                 entry.name.clone()
             };
             let label_text = label.clone();
-            let row = div()
-                .id(("browse-entry", index))
+            let kind = if entry.is_dir { "folder" } else { "file" };
+            let row = h_flex()
                 .w_full()
-                .px_2()
-                .h(px(28.))
-                .flex()
-                .items_center()
+                .min_w_0()
                 .gap_2()
-                .child(icon(if entry.is_dir { "folder" } else { "file" }))
+                .child(Icon::new(icon_of(kind)).small())
                 .child(
                     div()
                         .flex_1()
@@ -559,17 +644,22 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEleme
                 );
             if entry.is_dir {
                 let target = this.browse_dir(entry);
-                let row = tip_on(row, format!("Open the folder “{label_text}”"), None);
+                let item = ListItem::new(("browse-entry", index))
+                    .child(row)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.load_folder(target.clone(), cx);
+                    }));
                 list = list.child(
-                    row.cursor_pointer()
-                        .hover(move |style| style.bg(theme.hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.load_folder(target.clone(), cx);
-                        })),
+                    tip_on(
+                        div().id(("browse-tip", index)),
+                        format!("Open the folder “{label_text}”"),
+                        None,
+                    )
+                    .child(item),
                 );
             } else {
                 list = list.child(
-                    row.text_color(theme.muted).child(
+                    row.px_3().py_1().text_color(theme.muted).child(
                         div()
                             .flex_none()
                             .text_xs()
@@ -580,7 +670,7 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEleme
         }
     }
 
-    let body = column()
+    let body = lead("Open a folder, then choose it.")
         .child(note(
             "Click a folder to open it, then press “Choose this folder”. You can also type a path, or cloud-account:folder.",
         ))
@@ -596,28 +686,23 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEleme
         Look::Primary,
         cx.listener(|this, _, _, cx| this.apply_browse(cx)),
     );
-    attach_actions(
-        dialog(
-            "browse",
-            "Choose a folder",
-            "Open a folder, then choose it.",
-            cx,
-        )
-        .child(body),
-        vec![cancel, apply],
-    )
+    Content {
+        title: "Choose a folder".into(),
+        body: body.into_any_element(),
+        actions: vec![cancel, apply],
+    }
 }
 
 // MARK: - Passwords
 
-fn change_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
-    let mut body = column()
-        .child(section_label("Current password"))
-        .child(text_field("pw-old", &this.old_password_input))
-        .child(section_label("New password"))
-        .child(text_field("pw-new", &this.new_password_input));
+fn change_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
+    let mut body = lead("Enter the current password, then a new one.")
+        .child(label("Current password"))
+        .child(this.old_password_input.clone())
+        .child(label("New password"))
+        .child(this.new_password_input.clone());
     if this.auth_busy {
-        body = body.child(working_row("pw-change-busy", "Changing password…"));
+        body = body.child(working("Changing password…"));
     }
     if let Some(error) = this.password_error.clone() {
         body = body.child(error_line(error));
@@ -632,27 +717,22 @@ fn change_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
         Look::Primary,
         cx.listener(|this, _, _, cx| this.submit_change_password(cx)),
     );
-    attach_actions(
-        dialog(
-            "change-password",
-            "Change password",
-            "Enter the current password, then a new one.",
-            cx,
-        )
-        .child(body),
-        vec![cancel, submit],
-    )
+    Content {
+        title: "Change password".into(),
+        body: body.into_any_element(),
+        actions: vec![cancel, submit],
+    }
 }
 
-fn remove_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
-    let mut body = column()
+fn remove_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
+    let mut body = lead("Anyone using this Mac can open it.")
         .child(note(
             "GN Drive will stop asking for a password when it starts, so anyone using this computer can open it. You can set a new password later in Settings.",
         ))
-        .child(section_label("Current password"))
-        .child(text_field("pw-remove", &this.remove_password_input));
+        .child(label("Current password"))
+        .child(this.remove_password_input.clone());
     if this.auth_busy {
-        body = body.child(working_row("pw-remove-busy", "Removing password…"));
+        body = body.child(working("Removing password…"));
     }
     if let Some(error) = this.password_error.clone() {
         body = body.child(error_line(error));
@@ -667,14 +747,9 @@ fn remove_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
         Look::Danger,
         cx.listener(|this, _, _, cx| this.submit_remove_password(cx)),
     );
-    attach_actions(
-        dialog(
-            "remove-password",
-            "Remove password",
-            "Anyone using this Mac can open it.",
-            cx,
-        )
-        .child(body),
-        vec![cancel, submit],
-    )
+    Content {
+        title: "Remove password".into(),
+        body: body.into_any_element(),
+        actions: vec![cancel, submit],
+    }
 }

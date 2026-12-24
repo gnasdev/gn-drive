@@ -14,15 +14,26 @@ const CANVAS_HELP: &str =
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ely_gpui_component::primitives::{Icon, IconName, Tooltip};
-use ely_gpui_component::theme::IconSize;
 use gpui::{
-    AnyElement, Bounds, Context, Corners, Hsla, IntoElement, MouseButton, PinchEvent, Rgba, Role,
-    ScrollWheelEvent, SharedString, Window, div, point, prelude::*, px, size,
+    AnyElement, Bounds, Context, Corners, DragMoveEvent, Empty as NoDragPreview, Hsla, IntoElement,
+    MouseButton, PinchEvent, ScrollEvent, SharedString, Window, div, point, prelude::*, px, size,
 };
-use ns_ui::{IconTone, SelectOption, Tone, chip, theme};
+use gpui_kit::component::{
+    Icon, Sizable as _,
+    alert::Alert,
+    collapsible::Collapsible,
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
+    list::ListItem,
+    menu::{ContextMenuExt as _, PopupMenuItem},
+    progress::Progress,
+    resizable::{HandleEdge, resize_handle},
+    spinner::Spinner,
+    tooltip::Tooltip,
+};
+use ns_ui::{IconTone, SelectOption, Tone};
 
 use crate::engine::{FileTransfer, Flow, SyncProgress};
+use crate::field::TextInput;
 use crate::format::{
     FileDot, StatusTone, action_glyph, action_help, action_label, chip_tip, connection_summary,
     cron_error, cron_label, flow_status_tone, flow_summary, fraction, human_bytes, human_duration,
@@ -33,12 +44,24 @@ use crate::graph::{
     clamp_edge_popover,
 };
 use crate::inspector::{self, Section};
-use crate::states::{self, Simulation};
+use crate::palette::theme;
+use crate::states::{self, Simulation, chip};
 use crate::sync_config::{FieldDef, FieldKind, SyncConfig};
 use crate::tip::{
-    Look, tip_button, tip_button_off, tip_icon, tip_on, tip_segmented, tip_select, tip_switch,
+    Look, icon_of, tip_button, tip_button_off, tip_icon, tip_nav, tip_on, tip_section,
+    tip_segmented, tip_select, tip_switch,
 };
 use crate::{BrowseTarget, GnDriveWindow, Selection};
+
+/// What a divider drag carries, one type per divider.
+struct SidebarResize;
+struct InspectorResize;
+
+fn icon_tinted(glyph: &str, color: gpui::Rgba) -> Icon {
+    Icon::new(icon_of(glyph))
+        .small()
+        .text_color(Hsla::from(color))
+}
 
 fn prose(text: impl Into<SharedString>) -> gpui::Div {
     crate::text::wrap_muted(text)
@@ -256,93 +279,73 @@ pub(crate) fn flow_rail(
                 "Open {title}. {subtitle}. Right-click for Run, Stop, and Delete.",
                 title = flow.title()
             );
-            let menu_id = id.clone();
-            let row = tip_on(
-                div().id(SharedString::from(format!("flow-row-{id}"))),
-                tip,
-                None,
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, _, cx| {
-                    this.flow_menu = Some(menu_id.clone());
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.flow_menu = None;
-                this.pick_flow(id.clone(), cx);
-            }))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .border_1()
-            .border_color(if selected {
-                Hsla::from(theme.border)
-            } else {
-                gpui::transparent_black()
-            })
-            .bg(if selected {
-                theme.selected
-            } else {
-                theme.panel
-            })
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.hover))
-            .child(div().size(px(8.)).rounded_full().bg(dot).flex_shrink_0())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .min_w(px(0.))
-                            .child(
-                                div()
-                                    .min_w(px(0.))
-                                    .text_sm()
-                                    .truncate()
-                                    .font_weight(if selected {
-                                        gpui::FontWeight::SEMIBOLD
-                                    } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
-                                    .text_color(theme.text)
-                                    .child(SharedString::from(flow.title())),
-                            )
-                            .when(selected && unsaved, move |title| {
-                                title.child(unsaved_mark(rail_unsaved))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(theme.muted)
-                            .child(SharedString::from(subtitle)),
-                    ),
-            )
-            .when(running, |row| {
-                row.child(ns_ui::spinner("flow-rail-busy").into_any_element())
-            })
-            .when(!running && flow.schedule_enabled, |row| {
-                row.child(ns_ui::icon_tinted("history", theme.muted))
-            });
-            list = list.child(row);
-            if this.flow_menu.as_deref() == Some(flow.id.as_str()) {
-                list = list.child(flow_menu(flow, running, cx));
-            }
+            let content = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(8.)).rounded_full().bg(dot).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .min_w(px(0.))
+                                .child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .text_sm()
+                                        .truncate()
+                                        .font_weight(if selected {
+                                            gpui::FontWeight::SEMIBOLD
+                                        } else {
+                                            gpui::FontWeight::NORMAL
+                                        })
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(flow.title())),
+                                )
+                                .when(selected && unsaved, move |title| {
+                                    title.child(unsaved_mark(rail_unsaved))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .truncate()
+                                .text_color(theme.muted)
+                                .child(SharedString::from(subtitle)),
+                        ),
+                )
+                .when(running, |row| row.child(Spinner::new().xsmall()))
+                .when(!running && flow.schedule_enabled, |row| {
+                    row.child(icon_tinted("history", theme.muted))
+                });
+            let row = ListItem::new(SharedString::from(format!("flow-row-{id}")))
+                .selected(selected)
+                .rounded(theme.radius)
+                .child(content)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_flow(id.clone(), cx);
+                }));
+            let entity = cx.entity();
+            let (menu_id, name) = (flow.id.clone(), flow.title());
+            list = list.child(
+                tip_on(
+                    div().id(SharedString::from(format!("flow-tip-{}", flow.id))),
+                    tip,
+                    None,
+                )
+                .child(row)
+                .context_menu(move |menu, _, _| flow_menu(menu, &entity, &menu_id, &name, running)),
+            );
         }
     }
 
@@ -472,17 +475,22 @@ pub(crate) fn flow_rail(
                 .py_1()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(ns_ui::text_field("flow-search", &this.search_input)),
+                .child(this.search_input.clone()),
         );
     }
+    let scroll = div()
+        .id("flow-scroll")
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .overflow_y_scroll();
     #[cfg(feature = "devtools")]
     let scroll = if crate::perf::running() && this.panel == crate::Panel::Closed {
-        ns_ui::sidebar_scroll_tracked(&this.perf_list_scroll, list).into_any_element()
+        scroll.track_scroll(&this.perf_list_scroll)
     } else {
-        ns_ui::sidebar_scroll(list).into_any_element()
+        scroll
     };
-    #[cfg(not(feature = "devtools"))]
-    let scroll = ns_ui::sidebar_scroll(list);
+    let scroll = scroll.child(div().w_full().py_1().child(list));
     let body = column.child(scroll).child(nav);
     // A compact window is the flow list itself. The named rows stay; the
     // divider does not. A drag that was in progress ends and is remembered.
@@ -490,12 +498,10 @@ pub(crate) fn flow_rail(
         end_sidebar_drag(this);
         body.into_any_element()
     } else {
-        div()
-            .size_full()
-            .min_w(px(0.))
-            .flex()
-            .child(body.flex_1().min_w(px(0.)).h_full())
-            .child(sidebar_divider(this, cx))
+        body.relative()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(sidebar_divider(cx))
             .into_any_element()
     }
 }
@@ -511,97 +517,36 @@ struct PageNav {
     active: bool,
 }
 
-/// Icon, label, count, and shortcut. Active rows use the selected surface and
-/// an accent mark. Enter and Space activate it once the row has focus.
+/// Icon, label, count, and shortcut on a Kit button, so Enter and Space work
+/// once the row has focus.
 fn page_nav(
     row: PageNav,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let PageNav {
-        id,
-        glyph,
-        label,
-        tip,
-        shortcut,
-        badge,
-        active,
-    } = row;
     let theme = theme();
-    let mark = if active {
-        Hsla::from(theme.accent)
-    } else {
-        gpui::transparent_black()
-    };
-    let icon_color = if active { theme.accent } else { theme.muted };
-    tip_on(div().id(id), tip, Some(shortcut))
-        .on_click(on_click)
-        .role(Role::Button)
-        .tab_index(0)
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .focus_visible(|style| style.border_color(ns_ui::theme().accent))
-        .aria_selected(active)
-        .w_full()
-        .h(px(36.))
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_2()
-        .rounded_md()
-        .cursor_pointer()
-        .bg(if active {
-            Hsla::from(theme.selected)
-        } else {
-            gpui::transparent_black()
-        })
-        .hover(|style| style.bg(if active { theme.selected } else { theme.hover }))
-        .child(
-            div()
-                .w(px(3.))
-                .h(px(16.))
-                .flex_shrink_0()
-                .rounded_sm()
-                .bg(mark),
-        )
-        .child(ns_ui::icon_tinted(glyph, icon_color))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_sm()
-                .font_weight(if active {
-                    gpui::FontWeight::SEMIBOLD
-                } else {
-                    gpui::FontWeight::NORMAL
-                })
-                .text_color(theme.text)
-                .child(label),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .children(badge.map(|text| {
-                    div()
-                        .min_w(px(18.))
-                        .h(px(18.))
-                        .px_1()
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(theme.raised)
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(text)
-                        .into_any_element()
-                }))
-                .child(div().text_xs().text_color(theme.muted).child(shortcut)),
-        )
-        .into_any_element()
+    let count = row.badge.map(|text| {
+        div()
+            .min_w(px(18.))
+            .px_1()
+            .flex()
+            .justify_center()
+            .rounded_full()
+            .bg(theme.raised)
+            .text_xs()
+            .text_color(theme.muted)
+            .child(text)
+            .into_any_element()
+    });
+    tip_nav(
+        row.id,
+        row.glyph,
+        row.label,
+        count,
+        row.shortcut,
+        row.tip,
+        row.active,
+        on_click,
+    )
 }
 
 fn presets_include(cron: &str) -> bool {
@@ -660,74 +605,42 @@ fn runtime_log(this: &GnDriveWindow, flow_id: &str) -> AnyElement {
         .into_any_element()
 }
 
-fn flow_menu(flow: &Flow, running: bool, cx: &mut Context<GnDriveWindow>) -> AnyElement {
-    let theme = theme();
-    let id = flow.id.clone();
-    let name = flow.title();
-    let mut row = div()
-        .mx_2()
-        .mb_1()
-        .p_2()
-        .rounded_md()
-        .bg(theme.raised)
-        .border_1()
-        .border_color(theme.border)
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(prose(format!("Actions for {name}")));
-    if running {
-        let stop_id = id.clone();
-        row = row.child(tip_button(
-            format!("flow-menu-stop-{id}"),
-            "stop",
-            "Stop",
-            format!("Stop \"{name}\" now"),
-            Some("⌘."),
-            Look::Outline,
-            cx.listener(move |this, _, _, cx| {
-                this.flow_menu = None;
-                if this.selected_flow.as_deref() != Some(stop_id.as_str()) {
-                    this.pick_flow(stop_id.clone(), cx);
-                }
-                this.stop_flow(cx);
-            }),
-        ));
+/// Right-click (or Shift+F10) on a flow row: Run or Stop, and Delete.
+fn flow_menu(
+    menu: gpui_kit::component::menu::PopupMenu,
+    entity: &gpui::Entity<GnDriveWindow>,
+    id: &str,
+    name: &str,
+    running: bool,
+) -> gpui_kit::component::menu::PopupMenu {
+    let item = |label: String,
+                glyph: &'static str,
+                act: fn(&mut GnDriveWindow, &mut Context<GnDriveWindow>)| {
+        let (entity, id) = (entity.clone(), id.to_string());
+        PopupMenuItem::new(label)
+            .icon(icon_of(glyph))
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |this, cx| {
+                    if this.selected_flow.as_deref() != Some(id.as_str()) {
+                        this.pick_flow(id.clone(), cx);
+                    }
+                    act(this, cx);
+                });
+            })
+    };
+    let first = if running {
+        item(format!("Stop \"{name}\""), "stop", |this, cx| {
+            this.stop_flow(cx)
+        })
     } else {
-        let run_id = id.clone();
-        row = row.child(tip_button(
-            format!("flow-menu-run-{id}"),
-            "play",
-            "Run",
-            format!("Run \"{name}\" now"),
-            Some("⌘R"),
-            Look::Primary,
-            cx.listener(move |this, _, _, cx| {
-                this.flow_menu = None;
-                if this.selected_flow.as_deref() != Some(run_id.as_str()) {
-                    this.pick_flow(run_id.clone(), cx);
-                }
-                this.run_flow(cx);
-            }),
-        ));
-    }
-    let delete_id = id.clone();
-    row.child(tip_button(
-        format!("flow-menu-delete-{id}"),
-        "trash",
-        "Delete…",
-        format!("Delete flow \"{name}\". You will be asked to confirm"),
-        None,
-        Look::Danger,
-        cx.listener(move |this, _, _, cx| {
-            this.flow_menu = None;
-            if this.selected_flow.as_deref() != Some(delete_id.as_str()) {
-                this.pick_flow(delete_id.clone(), cx);
-            }
-            this.delete_selected_flow(cx);
-        }),
-    ))
-    .into_any_element()
+        item(format!("Run \"{name}\""), "play", |this, cx| {
+            this.run_flow(cx)
+        })
+    };
+    menu.item(first)
+        .item(item("Delete…".into(), "trash", |this, cx| {
+            this.delete_selected_flow(cx)
+        }))
 }
 
 // MARK: - Body
@@ -809,9 +722,16 @@ pub(crate) fn workspace_body(
     // Compact windows keep the inspector as a full-pane overlay. Wider windows
     // put a drag handle between the canvas and the inspector.
     if !ns_ui::is_compact() {
-        content = content
-            .child(inspector_divider(this, cx))
-            .child(inspector(this, cx));
+        content = content.child(
+            div()
+                .relative()
+                .h_full()
+                .flex_shrink_0()
+                .border_l_1()
+                .border_color(theme.border)
+                .child(inspector(this, cx))
+                .child(inspector_divider(cx)),
+        );
     }
 
     div()
@@ -825,6 +745,41 @@ pub(crate) fn workspace_body(
 
 fn empty_workspace(_this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
     let theme = theme();
+    let actions = div()
+        .w_full()
+        .min_w(px(0.))
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .items_center()
+        .gap_2()
+        .child(tip_button(
+            "empty-new-flow",
+            "plus",
+            "New flow",
+            "Create your first flow",
+            Some("⌘N"),
+            Look::Primary,
+            cx.listener(|this, _, _, cx| this.new_flow(cx)),
+        ))
+        .child(tip_button(
+            "empty-remotes",
+            "globe",
+            "Cloud accounts",
+            "Add or check a cloud account",
+            Some("⌘⇧R"),
+            Look::Quiet,
+            cx.listener(|this, _, _, cx| this.set_panel(crate::Panel::Remotes, cx)),
+        ))
+        .child(tip_button(
+            "empty-settings",
+            "settings",
+            "Settings",
+            "Password, service, and logs",
+            Some("⌘,"),
+            Look::Quiet,
+            cx.listener(|this, _, _, cx| this.set_panel(crate::Panel::Settings, cx)),
+        ));
     div()
         .size_full()
         .flex()
@@ -833,66 +788,16 @@ fn empty_workspace(_this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -
         .p_6()
         .bg(theme.background)
         .child(
-            div()
-                .w(px(460.))
-                .max_w_full()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .gap_3()
-                .p_5()
-                .rounded_lg()
-                .bg(theme.panel)
-                .border_1()
-                .border_color(theme.border)
-                .child(ns_ui::icon_tinted("sync", theme.accent))
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Build your first flow"),
-                )
-                .child(prose(
-                    "A flow routes folders between this Mac and your remotes. Create one, add a node for each side, then drag a connection between them.",
-                ))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(tip_button(
-                            "empty-new-flow",
-                            "plus",
-                            "New flow",
-                            "Create your first flow",
-                            Some("⌘N"),
-                            Look::Primary,
-                            cx.listener(|this, _, _, cx| this.new_flow(cx)),
-                        ))
-                        .child(tip_button(
-                            "empty-remotes",
-                            "globe",
-                            "Cloud accounts",
-                            "Add or check a cloud account",
-                            Some("⌘⇧R"),
-                            Look::Quiet,
-                            cx.listener(|this, _, _, cx| this.set_panel(crate::Panel::Remotes, cx)),
-                        ))
-                        .child(tip_button(
-                            "empty-settings",
-                            "settings",
-                            "Settings",
-                            "Password, service, and logs",
-                            Some("⌘,"),
-                            Look::Quiet,
-                            cx.listener(|this, _, _, cx| {
-                                this.set_panel(crate::Panel::Settings, cx)
-                            }),
+            Empty::new()
+                .header(
+                    EmptyHeader::new()
+                        .media(EmptyMedia::new().child(icon_tinted("sync", theme.accent)))
+                        .title(EmptyTitle::new().child("Build your first flow"))
+                        .description(EmptyDescription::new().child(
+                            "A flow routes folders between this Mac and your remotes. Create one, add a node for each side, then drag a connection between them.",
                         )),
-                ),
+                )
+                .content(EmptyContent::new().child(actions)),
         )
         .into_any_element()
 }
@@ -1139,12 +1044,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         ok: Hsla::from(theme.ok),
         failed: Hsla::from(theme.err),
         warn: Hsla::from(theme.warn),
-        checking: Hsla::from(Rgba {
-            r: 0.12,
-            g: 0.62,
-            b: 0.58,
-            a: 1.0,
-        }),
+        checking: Hsla::from(theme.info),
     };
 
     let layer = gpui::canvas(
@@ -1233,9 +1133,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
             MouseButton::Left,
             cx.listener(|this, _, _, cx| this.canvas_up(cx)),
         )
-        .on_scroll_wheel(
-            cx.listener(|this, event: &ScrollWheelEvent, _, cx| this.zoom_event(event, cx)),
-        )
+        .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.zoom_event(event, cx)))
         .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| this.pinch_event(event, cx)));
 
     // Children are flushed in `canvas_child_order`: edge lines, then labels,
@@ -1290,7 +1188,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                     chip.h(px(graph::CHIP_ICON_H))
                 })
                 .child(card)
-                .tooltip(Tooltip::text(chip_tip(&edge.action)))
+                .map(|chip| tip_on(chip, chip_tip(&edge.action), None))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
                 })
@@ -1368,13 +1266,13 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
 
         let mut face = div()
             .id(SharedString::from(format!("node-{id}")))
-            .tooltip(Tooltip::text(tip))
+            .map(|face| tip_on(face, tip, None))
             .relative()
             .w(px(rect.w))
             .h(px(rect.h))
             .overflow_hidden()
-            .rounded_md()
-            .bg(theme.panel)
+            .rounded(theme.radius_lg)
+            .bg(theme.card)
             .border_1()
             .border_color(if selected { theme.accent } else { theme.border })
             .cursor_pointer()
@@ -1387,7 +1285,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
             )
             .child(node_face(&copy, status, is_local, mode, rect.w, rect.h));
         if running && let Some(progress) = flow_progress {
-            face = face.child(chip_progress_bar(progress));
+            face = face.child(chip_progress_bar(&node.id, progress));
         }
         let mut card = div()
             .absolute()
@@ -1436,9 +1334,12 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                     .border_1()
                     .border_color(theme.border)
                     .cursor_pointer()
-                    .tooltip(Tooltip::text(
-                        "Drag onto another folder to connect, or click here and then click the other folder",
-                    ))
+                    .tooltip(|window, cx| {
+                        Tooltip::new(
+                            "Drag onto another folder to connect, or click here and then click the other folder",
+                        )
+                        .build(window, cx)
+                    })
                     .hover(|style| style.border_color(theme.accent).bg(theme.accent))
                     .on_mouse_down(MouseButton::Left, {
                         let from = from.clone();
@@ -1474,8 +1375,8 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                         .gap_2()
                         .p_4()
                         .text_center()
-                        .rounded_md()
-                        .bg(theme.panel)
+                        .rounded(theme.radius_lg)
+                        .bg(theme.card)
                         .border_1()
                         .border_color(theme.border)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1532,8 +1433,8 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         .gap_1()
         .px_1()
         .py_1()
-        .rounded_md()
-        .bg(theme.panel)
+        .rounded(theme.radius_lg)
+        .bg(theme.card)
         .border_1()
         .border_color(theme.border)
         .child(tip_icon(
@@ -1648,7 +1549,7 @@ fn node_face(
     let theme = theme();
     let glyph_name = if is_local { "folder" } else { "globe" };
     // A folder on this Mac uses the text colour. A cloud account uses the accent.
-    let glyph = ns_ui::icon_tinted(glyph_name, if is_local { theme.text } else { theme.accent });
+    let glyph = icon_tinted(glyph_name, if is_local { theme.text } else { theme.accent });
     let dot = div()
         .size(px(graph::NODE_DOT))
         .flex_shrink_0()
@@ -1789,11 +1690,7 @@ fn edge_card(
         .overflow_hidden()
         .w_full()
         .rounded_md()
-        .bg(if selected {
-            theme.selected
-        } else {
-            theme.panel
-        })
+        .bg(if selected { theme.selected } else { theme.card })
         .border_1()
         .border_color(if selected || running {
             theme.accent
@@ -1807,7 +1704,7 @@ fn edge_card(
             .flex()
             .items_center()
             .justify_center()
-            .child(ns_ui::icon_tinted(glyph_name, theme.accent))
+            .child(icon_tinted(glyph_name, theme.accent))
     } else {
         let caption = graph::chip_caption(mode, action_label(action));
         card.flex()
@@ -1818,7 +1715,7 @@ fn edge_card(
             .child(
                 div()
                     .flex_shrink_0()
-                    .child(ns_ui::icon_tinted(glyph_name, theme.accent)),
+                    .child(icon_tinted(glyph_name, theme.accent)),
             )
             .child({
                 let mut column = div().flex_1().flex().flex_col().gap_0p5();
@@ -1860,26 +1757,22 @@ fn edge_card(
             })
     };
     if running && let Some(progress) = progress {
-        card = card.child(chip_progress_bar(progress));
+        card = card.child(chip_progress_bar(&edge.id, progress));
     }
     card.into_any_element()
 }
 
-fn chip_progress_bar(progress: &SyncProgress) -> AnyElement {
-    let theme = theme();
+/// The thin bar along the bottom of a card on the canvas.
+fn chip_progress_bar(id: &str, progress: &SyncProgress) -> AnyElement {
     div()
         .absolute()
         .left_0()
         .right_0()
         .bottom_0()
-        .h(px(2.))
         .child(
-            div()
-                .h_full()
-                .w(gpui::relative(
-                    fraction(progress.transferred, progress.total).max(0.01),
-                ))
-                .bg(theme.accent),
+            Progress::new(SharedString::from(format!("chip-progress-{id}")))
+                .value(fraction(progress.transferred, progress.total).max(0.01) * 100.0)
+                .h(px(2.)),
         )
         .into_any_element()
 }
@@ -1900,8 +1793,8 @@ fn file_card(
     };
     let mut card = div()
         .p_2()
-        .rounded_md()
-        .bg(theme.panel)
+        .rounded(theme.radius_lg)
+        .bg(theme.card)
         .border_1()
         .border_color(theme.border)
         .flex()
@@ -2114,18 +2007,8 @@ fn inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyEl
 }
 
 fn running_banner() -> AnyElement {
-    let theme = theme();
-    div()
-        .w_full()
-        .rounded_md()
-        .px_2()
-        .py_1p5()
-        .bg(theme.warn_bg)
-        .child(
-            crate::text::wrap("Stop this flow before editing.")
-                .text_xs()
-                .text_color(theme.warn),
-        )
+    Alert::warning("running-banner", "Stop this flow before editing.")
+        .small()
         .into_any_element()
 }
 
@@ -2321,7 +2204,7 @@ fn flow_basics(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         .child(stacked_field(
             "Name",
             "",
-            ns_ui::text_field("flow-name", &this.flow_name_input).into_any_element(),
+            this.flow_name_input.clone().into_any_element(),
             "Shown in the sidebar.",
             None,
         ))
@@ -2476,7 +2359,7 @@ fn flow_schedule(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> A
         column = column.child(stacked_field(
             "Cron",
             "",
-            ns_ui::text_field("flow-cron", &this.cron_input).into_any_element(),
+            this.cron_input.clone().into_any_element(),
             "Five fields: minute hour day month weekday.",
             cron_issue,
         ));
@@ -2579,7 +2462,7 @@ fn node_basics(
         .child(stacked_field(
             "Label",
             "",
-            ns_ui::text_field("node-label", &this.node_label_input).into_any_element(),
+            this.node_label_input.clone().into_any_element(),
             "A short name on the canvas. The path stays the real location.",
             None,
         ))
@@ -2595,7 +2478,7 @@ fn node_basics(
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(ns_ui::text_field("node-path", &this.node_path_input)),
+                        .child(this.node_path_input.clone()),
                 )
                 .child(div().flex_shrink_0().child(folder_button(
                     "node-browse",
@@ -2759,20 +2642,10 @@ fn progress_panel(sync: &SyncProgress) -> AnyElement {
                 ),
         )
         .child(
-            div()
-                .h(px(4.))
-                .w_full()
-                .rounded_full()
-                .bg(theme.panel)
-                .child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .bg(status_color(&sync.state))
-                        .w(gpui::relative(
-                            fraction(sync.transferred, sync.total).max(0.01),
-                        )),
-                ),
+            Progress::new("sync-progress")
+                .value(fraction(sync.transferred, sync.total).max(0.01) * 100.0)
+                .color(Hsla::from(status_color(&sync.state)))
+                .h(px(4.)),
         )
         .child(
             div()
@@ -2878,22 +2751,14 @@ fn transfer_row(transfer: &FileTransfer, index: usize) -> AnyElement {
                 ),
         )
         .child(
-            div()
-                .h(px(2.))
-                .w_full()
-                .rounded_full()
-                .bg(theme.panel)
-                .child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .bg(if transfer.status == "failed" {
-                            theme.err
-                        } else {
-                            theme.accent
-                        })
-                        .w(gpui::relative(progress.max(0.02))),
-                ),
+            Progress::new(("xfer-progress", index))
+                .value(progress.max(0.02) * 100.0)
+                .color(Hsla::from(if transfer.status == "failed" {
+                    theme.err
+                } else {
+                    theme.accent
+                }))
+                .h(px(2.)),
         )
         .into_any_element()
 }
@@ -3109,14 +2974,14 @@ fn edge_basics(
         .child(stacked_field(
             "From",
             "",
-            path_and_browse("edge-source", &this.edge_source_input, source_browse),
+            path_and_browse(&this.edge_source_input, source_browse),
             "The folder files are copied from.",
             source_error,
         ))
         .child(stacked_field(
             "To",
             "",
-            path_and_browse("edge-target", &this.edge_target_input, target_browse),
+            path_and_browse(&this.edge_target_input, target_browse),
             "The folder files are copied to.",
             target_error,
         ))
@@ -3252,37 +3117,18 @@ fn sync_field(
             let edited = input.read(cx).text().to_string();
             let error =
                 inspector::number_error(def.kind, &edited).map(|text| format!("{label}: {text}"));
-            stacked_field(
-                label,
-                unit,
-                ns_ui::text_field(
-                    SharedString::from(format!("sync-field-{}", def.key)),
-                    &input,
-                )
-                .into_any_element(),
-                help,
-                error,
-            )
+            stacked_field(label, unit, input.into_any_element(), help, error)
         }
     }
 }
 
-fn path_and_browse(
-    id: &'static str,
-    input: &gpui::Entity<ely_gpui_component::forms::TextInput>,
-    browse: AnyElement,
-) -> AnyElement {
+fn path_and_browse(input: &gpui::Entity<TextInput>, browse: AnyElement) -> AnyElement {
     div()
         .w_full()
         .flex()
         .items_center()
         .gap_2()
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .child(ns_ui::text_field(id, input)),
-        )
+        .child(div().flex_1().min_w(px(0.)).child(input.clone()))
         .child(div().flex_shrink_0().child(browse))
         .into_any_element()
 }
@@ -3295,18 +3141,20 @@ fn section_block(
 ) -> AnyElement {
     let open = this.section_open(section);
     let theme = theme();
-    let header = section_toggle(
-        section,
+    let header = tip_section(
+        inspector::section_dom_id(section),
         open,
+        inspector::section_title(section),
+        inspector::section_tip(section, open),
         cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)),
     );
-    let mut block = div().w_full().flex().flex_col().gap_2();
+    let mut block = Collapsible::new().open(open).w_full().gap_2();
     if section != Section::Basics {
         block = block.pt_2().border_t_1().border_color(theme.border);
     }
     block = block.child(header);
     if open {
-        block = block.child(
+        block = block.content(
             div()
                 .w_full()
                 .flex()
@@ -3317,47 +3165,6 @@ fn section_block(
         );
     }
     block.into_any_element()
-}
-
-fn section_toggle(
-    section: Section,
-    open: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let theme = theme();
-    let chevron = if open {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    };
-    let title = inspector::section_title(section);
-    let row = div()
-        .id(inspector::section_dom_id(section))
-        .role(Role::Button)
-        .w_full()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_1()
-        .py_1()
-        .rounded_md()
-        .cursor_pointer()
-        .hover(move |style| style.bg(theme.hover));
-    // tip_on sits on the click so the chevron explains Show/Hide.
-    tip_on(row, inspector::section_tip(section, open), None)
-        .on_click(on_click)
-        .child(Icon::new(chevron).size(IconSize::Xs).color(theme.muted))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .whitespace_normal()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.muted)
-                .child(SharedString::from(title.to_string())),
-        )
-        .into_any_element()
 }
 
 /// Label column of a toggle row. Width comes from [`inspector::toggle_row_style`]:
@@ -3580,7 +3387,7 @@ fn canvas_help() -> AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
+            .rounded(theme.radius)
             .text_xs()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(theme.muted)
@@ -3594,208 +3401,132 @@ fn canvas_help() -> AnyElement {
     .into_any_element()
 }
 
-/// Hit target between the canvas and the inspector. Dragging right shrinks
-/// the inspector. A double-click restores the preferred width. Left and right
+/// Kit's handle on the inspector's left edge. Dragging right shrinks the
+/// inspector. A double-click restores the preferred width. Left and right
 /// arrows do the same step while the handle has keyboard focus.
-fn inspector_divider(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
-    let theme = theme();
-    let active = this.inspector_drag.is_some();
-    tip_on(
-        div()
-            .id("inspector-resize")
-            .w(px(8.))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_col_resize()
-            .tab_index(0)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .focus_visible(|style| style.border_color(ns_ui::theme().accent))
-            .hover(|style| style.bg(theme.hover)),
-        "Drag to resize. Double-click to reset.",
-        None,
-    )
-    .on_mouse_down(
-        MouseButton::Left,
-        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-            cx.stop_propagation();
-            end_sidebar_drag(this);
-            let editor = ns_ui::body_width();
-            if event.click_count >= 2 {
-                let width = inspector::clamp_inspector_width(inspector::WIDTH, editor);
-                this.inspector_width = width;
-                this.inspector_drag = None;
-                crate::prefs::set_inspector_width(width);
+fn inspector_divider(cx: &mut Context<GnDriveWindow>) -> AnyElement {
+    let handle = resize_handle("inspector-resize", gpui::Axis::Horizontal)
+        .inside(HandleEdge::Leading)
+        .on_drag(InspectorResize, |_, _, _, cx| cx.new(|_| NoDragPreview))
+        .tab_index(0)
+        .focus_visible(|style| style.bg(theme().selected));
+    tip_on(handle, "Drag to resize. Double-click to reset.", None)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                end_sidebar_drag(this);
+                let editor = crate::body_width();
+                if event.click_count >= 2 {
+                    let width = inspector::clamp_inspector_width(inspector::WIDTH, editor);
+                    this.inspector_width = width;
+                    this.inspector_drag = None;
+                    crate::prefs::set_inspector_width(width);
+                    cx.notify();
+                    return;
+                }
+                this.inspector_drag = Some(crate::InspectorDrag {
+                    origin_x: f32::from(event.position.x),
+                    origin_width: this.effective_inspector_width(),
+                    editor_width: editor,
+                });
                 cx.notify();
+            }),
+        )
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            let Some(delta) = resize_key_delta(event) else {
                 return;
-            }
-            this.inspector_drag = Some(crate::InspectorDrag {
-                origin_x: f32::from(event.position.x),
-                origin_width: this.effective_inspector_width(),
-                editor_width: editor,
-            });
+            };
+            cx.stop_propagation();
+            let editor = crate::body_width();
+            let width =
+                inspector::drag_inspector_width(this.effective_inspector_width(), delta, editor);
+            this.inspector_width = width;
+            this.inspector_drag = None;
+            crate::prefs::set_inspector_width(width);
             cx.notify();
-        }),
-    )
-    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-        let Some(delta) = resize_key_delta(event) else {
-            return;
-        };
-        cx.stop_propagation();
-        let editor = ns_ui::body_width();
-        let width =
-            inspector::drag_inspector_width(this.effective_inspector_width(), delta, editor);
-        this.inspector_width = width;
-        this.inspector_drag = None;
-        crate::prefs::set_inspector_width(width);
-        cx.notify();
-    }))
-    .child(div().w(px(1.)).h(px(36.)).rounded_full().bg(if active {
-        theme.accent
-    } else {
-        theme.border
-    }))
-    .into_any_element()
+        }))
+        .into_any_element()
 }
 
-/// Hit target on the flow list's right edge. Dragging right grows the list.
+/// Kit's handle on the flow list's right edge. Dragging right grows the list.
 /// A double-click restores the preferred width. Compact windows do not draw it.
-fn sidebar_divider(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
-    let theme = theme();
-    let active = this.sidebar_drag.is_some();
-    tip_on(
-        div()
-            .id("sidebar-resize")
-            .w(px(8.))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_col_resize()
-            .tab_index(0)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .focus_visible(|style| style.border_color(ns_ui::theme().accent))
-            .hover(|style| style.bg(theme.hover)),
-        "Drag to resize. Double-click to reset.",
-        None,
-    )
-    .on_mouse_down(
-        MouseButton::Left,
-        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-            cx.stop_propagation();
-            end_inspector_drag(this);
-            let window_width = ns_ui::viewport_width();
-            if event.click_count >= 2 {
-                let width = clamp_sidebar_width(SIDEBAR_WIDTH, window_width);
-                this.sidebar_width = width;
-                this.sidebar_drag = None;
-                crate::prefs::set_sidebar_width(width);
+fn sidebar_divider(cx: &mut Context<GnDriveWindow>) -> AnyElement {
+    let handle = resize_handle("sidebar-resize", gpui::Axis::Horizontal)
+        .inside(HandleEdge::Trailing)
+        .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| NoDragPreview))
+        .tab_index(0)
+        .focus_visible(|style| style.bg(theme().selected));
+    tip_on(handle, "Drag to resize. Double-click to reset.", None)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                end_inspector_drag(this);
+                let window_width = ns_ui::viewport_width();
+                if event.click_count >= 2 {
+                    let width = clamp_sidebar_width(SIDEBAR_WIDTH, window_width);
+                    this.sidebar_width = width;
+                    this.sidebar_drag = None;
+                    crate::prefs::set_sidebar_width(width);
+                    cx.notify();
+                    return;
+                }
+                this.sidebar_drag = Some(crate::SidebarDrag {
+                    origin_x: f32::from(event.position.x),
+                    origin_width: this.effective_sidebar_width(),
+                    window_width,
+                });
                 cx.notify();
+            }),
+        )
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            let Some(delta) = resize_key_delta(event) else {
                 return;
-            }
-            this.sidebar_drag = Some(crate::SidebarDrag {
-                origin_x: f32::from(event.position.x),
-                origin_width: this.effective_sidebar_width(),
-                window_width,
-            });
+            };
+            cx.stop_propagation();
+            let window_width = ns_ui::viewport_width();
+            let width = drag_sidebar_width(this.effective_sidebar_width(), delta, window_width);
+            this.sidebar_width = width;
+            this.sidebar_drag = None;
+            crate::prefs::set_sidebar_width(width);
             cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// Follow a divider drag anywhere in the window, and remember the width when
+/// the button comes up.
+pub(crate) fn follow_dividers(root: gpui::Div, cx: &mut Context<GnDriveWindow>) -> gpui::Div {
+    root.on_drag_move(
+        cx.listener(|this, event: &DragMoveEvent<SidebarResize>, _, cx| {
+            if let Some(drag) = &this.sidebar_drag {
+                this.sidebar_width = drag_sidebar_width(
+                    drag.origin_width,
+                    f32::from(event.event.position.x) - drag.origin_x,
+                    drag.window_width,
+                );
+                cx.notify();
+            }
         }),
     )
-    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-        let Some(delta) = resize_key_delta(event) else {
-            return;
-        };
-        cx.stop_propagation();
-        let window_width = ns_ui::viewport_width();
-        let width = drag_sidebar_width(this.effective_sidebar_width(), delta, window_width);
-        this.sidebar_width = width;
-        this.sidebar_drag = None;
-        crate::prefs::set_sidebar_width(width);
+    .on_drag_move(
+        cx.listener(|this, event: &DragMoveEvent<InspectorResize>, _, cx| {
+            if let Some(drag) = &this.inspector_drag {
+                this.inspector_width = inspector::drag_inspector_width(
+                    drag.origin_width,
+                    f32::from(event.event.position.x) - drag.origin_x,
+                    drag.editor_width,
+                );
+                cx.notify();
+            }
+        }),
+    )
+    .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
+        end_sidebar_drag(this);
+        end_inspector_drag(this);
         cx.notify();
     }))
-    .child(div().w(px(1.)).h(px(36.)).rounded_full().bg(if active {
-        theme.accent
-    } else {
-        theme.border
-    }))
-    .into_any_element()
-}
-
-/// Covers the window while the divider is dragged, so the pointer is not lost
-/// when it leaves the 8px handle. The canvas uses the same mouse listeners.
-pub(crate) fn inspector_drag_overlay(
-    _this: &mut GnDriveWindow,
-    cx: &mut Context<GnDriveWindow>,
-) -> AnyElement {
-    div()
-        .id("inspector-drag")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .cursor_col_resize()
-        .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-            let Some((origin_x, origin_width, editor_width)) = this
-                .inspector_drag
-                .as_ref()
-                .map(|drag| (drag.origin_x, drag.origin_width, drag.editor_width))
-            else {
-                return;
-            };
-            let delta = f32::from(event.position.x) - origin_x;
-            this.inspector_width =
-                inspector::drag_inspector_width(origin_width, delta, editor_width);
-            cx.notify();
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
-                if this.inspector_drag.take().is_some() {
-                    crate::prefs::set_inspector_width(this.inspector_width);
-                }
-                cx.notify();
-            }),
-        )
-        .into_any_element()
-}
-
-/// Covers the window while the flow-list divider is dragged.
-pub(crate) fn sidebar_drag_overlay(
-    _this: &mut GnDriveWindow,
-    cx: &mut Context<GnDriveWindow>,
-) -> AnyElement {
-    div()
-        .id("sidebar-drag")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .cursor_col_resize()
-        .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-            let Some((origin_x, origin_width, window_width)) = this
-                .sidebar_drag
-                .as_ref()
-                .map(|drag| (drag.origin_x, drag.origin_width, drag.window_width))
-            else {
-                return;
-            };
-            let delta = f32::from(event.position.x) - origin_x;
-            this.sidebar_width = drag_sidebar_width(origin_width, delta, window_width);
-            cx.notify();
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
-                if this.sidebar_drag.take().is_some() {
-                    crate::prefs::set_sidebar_width(this.sidebar_width);
-                }
-                cx.notify();
-            }),
-        )
-        .into_any_element()
 }
 
 fn connection_sentence(this: &GnDriveWindow, edge: &GraphEdge) -> String {
@@ -3959,17 +3690,16 @@ mod inspector_layout_tests {
         assert!(prod.contains("id(\"canvas-help\")"));
         assert!(prod.contains("Add a folder to start"));
         assert!(prod.contains("canvas-hint-dismiss"));
-        assert!(prod.contains("id(\"inspector-resize\")"));
+        assert!(prod.contains("resize_handle(\"inspector-resize\""));
         assert!(prod.contains("Drag to resize"));
-        assert!(prod.contains("cursor_col_resize()"));
+        assert!(prod.contains("resize_handle(\"sidebar-resize\""));
         assert!(prod.contains("click_count >= 2"));
-        assert!(prod.contains("fn inspector_drag_overlay"));
+        assert!(prod.contains("DragMoveEvent<InspectorResize>"));
         assert!(prod.contains("Look::OutlineDanger"));
         assert!(prod.contains("Delete connection"));
         assert!(prod.contains("connection_sentence"));
         assert!(prod.contains("focus_visible("));
-        assert!(prod.contains("id(\"sidebar-resize\")"));
-        assert!(prod.contains("fn sidebar_drag_overlay"));
+        assert!(prod.contains("DragMoveEvent<SidebarResize>"));
     }
 
     #[test]
@@ -4030,8 +3760,8 @@ mod inspector_layout_tests {
         assert!(prod.contains("minimize_to_tray"));
         assert!(prod.contains("cx.hide()"));
         assert_eq!(crate::TOAST_STAY, std::time::Duration::from_secs(4));
-        assert!(prod.contains("ns_ui::notify_for(&self.toaster, severity, text, TOAST_STAY, cx)"));
-        assert!(!prod.contains("ns_ui::notify(&self.toaster"));
+        assert!(prod.contains("push_notification("));
+        assert!(prod.contains(".timer(TOAST_STAY)"));
     }
 
     #[test]
@@ -4063,7 +3793,7 @@ mod inspector_layout_tests {
         assert!(rail[gate..].contains("sidebar_divider"));
         let main = include_str!("main.rs");
         assert!(main.contains("graph::choose_fit_zoom"));
-        assert!(main.contains("chrome_full_height_sized"));
+        assert!(main.contains("workspace::follow_dividers"));
         assert!(main.contains("\"sidebar\""));
     }
 }

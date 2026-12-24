@@ -5,9 +5,15 @@
 //! middle, with the full path in a tooltip.
 
 use gpui::{AnyElement, IntoElement, SharedString, div, prelude::*, px};
-use ns_ui::{Tone, skeleton_list, theme};
+use gpui_kit::component::{
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+    skeleton::Skeleton,
+    tag::Tag,
+};
+use ns_ui::Tone;
 
 use crate::format::{self, Explained};
+use crate::palette::theme;
 use crate::tip::with_tip;
 
 /// What a list region should draw. [`list_region`] never returns [`Empty`]
@@ -236,45 +242,45 @@ pub(crate) fn simulated_engine_fault() -> Fault {
     Fault::from_explained(format::explain("spawn_failed", raw), raw)
 }
 
+/// A status word on Kit's tag, coloured by its tone.
+pub(crate) fn chip(label: impl Into<SharedString>, tone: Tone) -> Tag {
+    let tag = match tone {
+        Tone::Neutral => Tag::secondary(),
+        Tone::Accent => Tag::primary(),
+        Tone::Ok => Tag::success(),
+        Tone::Warn => Tag::warning(),
+        Tone::Err => Tag::danger(),
+    };
+    tag.child(label.into())
+}
+
 /// What it is, one sentence, and one primary action.
 pub(crate) fn empty_block(
     title: impl Into<SharedString>,
     detail: impl Into<SharedString>,
     action: AnyElement,
 ) -> AnyElement {
-    let theme = theme();
-    div()
-        .w_full()
-        .min_w(px(0.))
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap_2()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title.into()),
+    Empty::new()
+        .header(
+            EmptyHeader::new()
+                .title(EmptyTitle::new().child(title.into()))
+                .description(EmptyDescription::new().child(detail.into())),
         )
-        .child(crate::text::wrap_muted(detail))
-        .child(action)
+        .content(EmptyContent::new().child(action))
         .into_any_element()
 }
 
-/// Muted placeholder rows. No motion: the blocks are enough to say "still loading".
+/// Placeholder rows while a list is still loading.
 pub(crate) fn loading_block(id: &'static str, rows: usize) -> AnyElement {
     div()
+        .id(id)
         .w_full()
         .min_w(px(0.))
         .flex()
         .flex_col()
         .gap_2()
         .py_1()
-        .child(skeleton_list(id, rows))
+        .children((0..rows).map(|_| Skeleton::new().w_full().h(px(20.))))
         .into_any_element()
 }
 

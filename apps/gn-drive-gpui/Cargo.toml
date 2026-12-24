@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-rust-version = "1.95"
+rust-version = "1.100"
 
 [[bin]]
 name = "gn-drive-gpui"
@@ -21,9 +21,9 @@ devtools = ["ns-ui/devtools"]
 
 [dependencies]
 gn-drive-core = { path = "../../crates/gn-drive-core", optional = true }
-ely-gpui-component = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "cd365e92ea0c4467c439b8253963461ba0f6d155" }
-gpui = { package = "gpui-pre", version = "=0.3.8" }
-ns-ui = { git = "https://github.com/ngosangns/ns-gpui", rev = "c589b091c79d0d80d497343e4fb1a41aad539b25" }
+gpui = "=0.3.0"
+gpui-kit = "=1.1.0"
+ns-ui = { git = "https://github.com/ngosangns/ns-gpui", rev = "3ddb00434a1e9b074275fcf7018755d41d32a371" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

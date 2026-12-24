@@ -5,17 +5,16 @@
 //! band and the pinned controls stay put. A narrow window already puts a back
 //! arrow on the chrome title, which returns to the flow list.
 
-use ely_gpui_component::layout::ScrollArea;
 use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
-use ns_ui::theme;
 
+use crate::palette::theme;
 use crate::{GnDriveWindow, Panel};
 
 const PAGE_W: f32 = 760.;
 
 pub(crate) fn open_page(
     this: &mut GnDriveWindow,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<GnDriveWindow>,
 ) -> Option<AnyElement> {
     let (title, description, pinned, body) = match this.panel {
@@ -30,7 +29,7 @@ pub(crate) fn open_page(
             "Settings",
             "Preferences, the background service, past runs, and logs.",
             Some(crate::settings::tabs(this, cx)),
-            crate::settings::body(this, cx),
+            crate::settings::body(this, window, cx),
         ),
     };
     Some(shell(
@@ -69,7 +68,12 @@ fn shell(
                 .child(pinned),
         );
     }
-    let scroll = ScrollArea::new("page-scroll").vertical();
+    let scroll = div()
+        .id("page-scroll")
+        .size_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .overflow_y_scroll();
     #[cfg(feature = "devtools")]
     let scroll = if crate::perf::running() {
         scroll.track_scroll(perf_scroll)
@@ -77,12 +81,12 @@ fn shell(
         scroll
     };
     column = column.child(
-        scroll
+        div()
             .w_full()
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .child(div().w_full().min_w(px(0.)).py_3().child(body)),
+            .child(scroll.child(div().w_full().min_w(px(0.)).py_3().child(body))),
     );
 
     div()

@@ -5,15 +5,21 @@
 //! file outside this one builds a button, switch, select, or segmented control
 //! directly, or attaches `.on_click(` to an element that has no tooltip.
 
-use ely_gpui_component::buttons::{Button, ButtonVariant, IconButton};
-use ely_gpui_component::forms::Switch;
-use ely_gpui_component::primitives::Tooltip;
-use ely_gpui_component::theme::ControlSize;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    Disableable as _, Selectable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    menu::{DropdownMenu as _, PopupMenuItem},
+    switch::Switch,
+    tab::{Tab, TabBar},
+    tooltip::Tooltip,
 };
 use ns_ui::{IconTone, SelectOption};
+use std::rc::Rc;
 
 /// How a labelled button reads. One primary action per screen; the rest are
 /// quiet, and anything that deletes is `Danger`.
@@ -28,9 +34,49 @@ pub(crate) enum Look {
     OutlineDanger,
 }
 
+/// The Kit (Lucide) icon for a glyph name.
+pub(crate) fn icon_of(glyph: &str) -> IconName {
+    match glyph {
+        "arrow-down-to-line" => IconName::ArrowDownToLine,
+        "back" => IconName::ArrowLeft,
+        "alert" => IconName::TriangleAlert,
+        "check" => IconName::Check,
+        "settings" => IconName::Settings,
+        "copy" => IconName::Copy,
+        "download" => IconName::Download,
+        "eye" => IconName::Eye,
+        "eye-off" => IconName::EyeOff,
+        "file" => IconName::File,
+        "folder" => IconName::Folder,
+        "globe" => IconName::Globe,
+        "history" => IconName::RotateCcwClock,
+        "lock" => IconName::Lock,
+        "lock-open" => IconName::LockOpen,
+        "play" => IconName::Play,
+        "plug" => IconName::Zap,
+        "plus" => IconName::Plus,
+        "refresh" => IconName::RefreshCw,
+        "restart" => IconName::RotateCcw,
+        "reveal" => IconName::FolderOpen,
+        "scope" => IconName::Crosshair,
+        "search" => IconName::Search,
+        "server" => IconName::Server,
+        "stop" => IconName::Square,
+        "sync" => IconName::Repeat,
+        "terminal" => IconName::Terminal,
+        "trash" => IconName::Trash,
+        "user" => IconName::User,
+        _ => IconName::Circle,
+    }
+}
+
 /// `Run now` plus `⌘R` reads "Run now  ⌘R" in the tooltip.
-fn meta(shortcut: Option<&str>) -> SharedString {
-    shortcut.unwrap_or("").to_string().into()
+fn tip_text(text: impl Into<SharedString>, shortcut: Option<&str>) -> SharedString {
+    let text = text.into();
+    match shortcut {
+        Some(keys) => format!("{text}  {keys}").into(),
+        None => text,
+    }
 }
 
 /// A tooltip on any element that already has an id.
@@ -39,11 +85,8 @@ pub(crate) fn tip_on<E: StatefulInteractiveElement>(
     text: impl Into<SharedString>,
     shortcut: Option<&str>,
 ) -> E {
-    let text = text.into();
-    match shortcut {
-        Some(_) => element.tooltip(Tooltip::with_meta(text, meta(shortcut))),
-        None => element.tooltip(Tooltip::text(text)),
-    }
+    let text = tip_text(text, shortcut);
+    element.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
 
 /// Wraps any element in a hover target with a tooltip.
@@ -58,8 +101,24 @@ pub(crate) fn with_tip(
         .into_any_element()
 }
 
+fn styled(button: Button, look: Look) -> Button {
+    match look {
+        Look::Primary => button.primary(),
+        Look::Quiet => button.ghost(),
+        Look::Outline => button.outline(),
+        Look::Danger => button.danger(),
+        Look::OutlineDanger => button.danger().outline(),
+    }
+}
+
+fn labeled(id: ElementId, glyph: &str, label: SharedString, look: Look) -> Button {
+    styled(
+        Button::new(id).small().icon(icon_of(glyph)).label(label),
+        look,
+    )
+}
+
 /// A labelled button with a tooltip.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn tip_button(
     id: impl Into<ElementId>,
     glyph: &'static str,
@@ -69,74 +128,14 @@ pub(crate) fn tip_button(
     look: Look,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let id = id.into();
-    let label = label.into();
-    let button = match look {
-        Look::Primary => ns_ui::button(id.clone(), glyph, label, on_click).into_any_element(),
-        Look::Quiet => ns_ui::quiet_button(id.clone(), glyph, label, on_click).into_any_element(),
-        Look::Outline => {
-            ns_ui::outline_button(id.clone(), glyph, label, on_click).into_any_element()
-        }
-        Look::Danger => ns_ui::danger_button(id.clone(), glyph, label, on_click).into_any_element(),
-        Look::OutlineDanger => {
-            return outline_danger(id, glyph, label, tooltip, shortcut, on_click);
-        }
-    };
-    with_tip(id, button, tooltip, shortcut)
+    labeled(id.into(), glyph, label.into(), look)
+        .tooltip(tip_text(tooltip, shortcut))
+        .on_click(on_click)
+        .into_any_element()
 }
 
-/// A quiet outline button whose label and icon use the danger color.
-fn outline_danger(
-    id: impl Into<ElementId>,
-    glyph: &'static str,
-    label: impl Into<SharedString>,
-    tooltip: impl Into<SharedString>,
-    shortcut: Option<&str>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let theme = ns_ui::theme();
-    let id = id.into();
-    tip_on(
-        div()
-            .id(id)
-            .role(Role::Button)
-            .tab_index(0)
-            .h(px(28.))
-            .px_2()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .text_sm()
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(theme.err)
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.hover)),
-        tooltip,
-        shortcut,
-    )
-    .on_click(on_click)
-    .child(ns_ui::icon_tinted(glyph, theme.err))
-    .child(label.into())
-    .into_any_element()
-}
-
-fn button_variant(look: Look) -> ButtonVariant {
-    match look {
-        Look::Primary => ButtonVariant::Primary,
-        Look::Quiet => ButtonVariant::Secondary,
-        Look::Outline | Look::OutlineDanger => ButtonVariant::Outline,
-        Look::Danger => ButtonVariant::Danger,
-    }
-}
-
-/// A labelled button that is off, with the tooltip that says why.
-///
-/// Ely ignores presses on a disabled button. The tooltip stays on the wrapper
-/// so a hover still explains the lock.
+/// A labelled button that is off, with the tooltip that says why. The tooltip
+/// sits on a wrapper so a hover still explains the lock.
 pub(crate) fn tip_button_off(
     id: impl Into<ElementId>,
     glyph: &'static str,
@@ -145,7 +144,9 @@ pub(crate) fn tip_button_off(
     shortcut: Option<&str>,
     look: Look,
 ) -> AnyElement {
-    labeled(id, glyph, label, tooltip, shortcut, look, false, true, None)
+    let id = id.into();
+    let button = labeled(id.clone(), glyph, label.into(), look).disabled(true);
+    with_tip(id, button, tooltip, shortcut)
 }
 
 /// The same labelled button, stretched to the row. Used when the card is narrow
@@ -160,17 +161,11 @@ pub(crate) fn tip_button_wide(
     look: Look,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    labeled(
-        id,
-        glyph,
-        label,
-        tooltip,
-        shortcut,
-        look,
-        true,
-        false,
-        Some(Box::new(on_click)),
-    )
+    labeled(id.into(), glyph, label.into(), look)
+        .w_full()
+        .tooltip(tip_text(tooltip, shortcut))
+        .on_click(on_click)
+        .into_any_element()
 }
 
 /// [`tip_button_off`] at full width.
@@ -183,64 +178,49 @@ pub(crate) fn tip_button_off_wide(
     shortcut: Option<&str>,
     look: Look,
 ) -> AnyElement {
-    labeled(id, glyph, label, tooltip, shortcut, look, true, true, None)
-}
-
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-
-#[allow(clippy::too_many_arguments)]
-fn labeled(
-    id: impl Into<ElementId>,
-    glyph: &'static str,
-    label: impl Into<SharedString>,
-    tooltip: impl Into<SharedString>,
-    shortcut: Option<&str>,
-    look: Look,
-    wide: bool,
-    disabled: bool,
-    on_click: Option<ClickHandler>,
-) -> AnyElement {
     let id = id.into();
-    let mut button = Button::new(id.clone(), label.into())
-        .variant(button_variant(look))
-        .size(ControlSize::Sm)
-        .icon(ns_ui::icon_name(glyph));
-    if wide {
-        button = button.full_width();
-    }
-    let button = if disabled {
-        button.disabled(true)
-    } else if let Some(on_click) = on_click {
-        button.on_click(on_click)
-    } else {
-        button
-    };
-    let mut host = div().id((id, "tip"));
-    if wide {
-        host = host.w_full();
-    }
-    tip_on(host, tooltip, shortcut)
+    let button = labeled(id.clone(), glyph, label.into(), look)
+        .w_full()
+        .disabled(true);
+    tip_on(div().id((id, "tip")).w_full(), tooltip, shortcut)
         .child(button)
         .into_any_element()
 }
 
-/// An icon button that does not take a press: dimmed, no focus ring, not-allowed cursor.
-///
-/// Ely still shows the tooltip, so a hover says why it is off.
+/// An icon button that does not take a press. A hover says why it is off.
 #[allow(dead_code)]
 pub(crate) fn tip_icon_off(
     id: impl Into<ElementId>,
     glyph: &'static str,
     tooltip: impl Into<SharedString>,
 ) -> AnyElement {
-    IconButton::new(id, ns_ui::icon_name(glyph))
-        .size(ControlSize::Sm)
-        .tooltip(tooltip.into())
-        .disabled(true)
-        .into_any_element()
+    let id = id.into();
+    let button = Button::new(id.clone())
+        .small()
+        .ghost()
+        .icon(icon_of(glyph))
+        .disabled(true);
+    with_tip(id, button, tooltip, None)
 }
 
-/// An icon-only button. Ely draws the tooltip; the shortcut rides in the text.
+fn icon_button(
+    id: ElementId,
+    glyph: &str,
+    title: SharedString,
+    tone: IconTone,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let button = Button::new(id).icon(icon_of(glyph));
+    let button = match tone {
+        IconTone::Quiet => button.ghost(),
+        IconTone::Accent => button.primary(),
+        IconTone::Danger => button.ghost().danger(),
+        IconTone::Warn => button.ghost().warning(),
+    };
+    button.tooltip(title).on_click(on_click)
+}
+
+/// An icon-only button; the shortcut rides in the tooltip text.
 pub(crate) fn tip_icon(
     id: impl Into<ElementId>,
     glyph: &'static str,
@@ -249,12 +229,10 @@ pub(crate) fn tip_icon(
     tone: IconTone,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let tooltip = tooltip.into();
-    let title: SharedString = match shortcut {
-        Some(keys) => format!("{tooltip}  {keys}").into(),
-        None => tooltip,
-    };
-    ns_ui::icon_button(id, glyph, title, tone, on_click).into_any_element()
+    let title = tip_text(tooltip, shortcut);
+    icon_button(id.into(), glyph, title, tone, on_click)
+        .xsmall()
+        .into_any_element()
 }
 
 /// The medium icon button used for primary sidebar actions.
@@ -267,12 +245,77 @@ pub(crate) fn tip_icon_md(
     tone: IconTone,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let tooltip = tooltip.into();
-    let title: SharedString = match shortcut {
-        Some(keys) => format!("{tooltip}  {keys}").into(),
-        None => tooltip,
-    };
-    ns_ui::icon_button_md(id, glyph, title, tone, on_click).into_any_element()
+    let title = tip_text(tooltip, shortcut);
+    icon_button(id.into(), glyph, title, tone, on_click)
+        .small()
+        .into_any_element()
+}
+
+/// A named sidebar destination: icon, label, count, and shortcut.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tip_nav(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: &'static str,
+    count: Option<AnyElement>,
+    shortcut: &'static str,
+    tooltip: &'static str,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    Button::new(id.into())
+        .ghost()
+        .w_full()
+        .selected(active)
+        .icon(icon_of(glyph))
+        .label(label)
+        .child(div().flex_1())
+        .children(count)
+        .child(div().text_xs().opacity(0.6).child(shortcut))
+        .tooltip(tip_text(tooltip, Some(shortcut)))
+        .on_click(on_click)
+        .into_any_element()
+}
+
+/// One icon on the page rail, lit while its page is open.
+pub(crate) fn tip_rail(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    tooltip: String,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    Button::new(id.into())
+        .ghost()
+        .icon(icon_of(glyph))
+        .selected(active)
+        .tooltip(tooltip)
+        .on_click(on_click)
+        .into_any_element()
+}
+
+/// The header that opens and closes one inspector section.
+pub(crate) fn tip_section(
+    id: impl Into<ElementId>,
+    open: bool,
+    title: &'static str,
+    tooltip: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    Button::new(id.into())
+        .ghost()
+        .xsmall()
+        .w_full()
+        .icon(if open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        })
+        .label(title)
+        .child(div().flex_1())
+        .tooltip(tooltip.into())
+        .on_click(on_click)
+        .into_any_element()
 }
 
 /// A switch whose tooltip says what turning it on does.
@@ -284,9 +327,10 @@ pub(crate) fn tip_switch(
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let id = id.into();
-    let switch = Switch::new(id.clone(), on)
+    let switch = Switch::new(id.clone())
+        .checked(on)
         .disabled(disabled)
-        .on_change(on_change);
+        .on_change(move |on, window, cx| on_change(*on, window, cx));
     with_tip(id, switch, tooltip, None)
 }
 
@@ -300,16 +344,33 @@ pub(crate) fn tip_select(
     disabled: bool,
     on_change: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let id = id.into();
-    let control = ns_ui::select_disabled(
-        id.clone(),
-        options,
-        selected,
-        placeholder,
-        disabled,
-        on_change,
-    );
-    with_tip(id, control, tooltip, None)
+    let selected: Option<SharedString> = selected.map(|value| value.to_string().into());
+    let label = options
+        .iter()
+        .find(|option| Some(&option.value) == selected.as_ref())
+        .map(|option| option.label.clone())
+        .unwrap_or_else(|| placeholder.into());
+    let on_change = Rc::new(on_change);
+    Button::new(id.into())
+        .small()
+        .outline()
+        .w_full()
+        .label(label)
+        .dropdown_caret(true)
+        .disabled(disabled)
+        .tooltip(tooltip.into())
+        .dropdown_menu(move |mut menu, _, _| {
+            for option in &options {
+                let (value, on_change) = (option.value.clone(), on_change.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(option.label.clone())
+                        .checked(Some(&option.value) == selected.as_ref())
+                        .on_click(move |_, window, cx| on_change(&value, window, cx)),
+                );
+            }
+            menu.scrollable(true).max_h(gpui::px(280.))
+        })
+        .into_any_element()
 }
 
 /// A segmented control with a tooltip on the whole strip.
@@ -322,19 +383,32 @@ pub(crate) fn tip_segmented(
     on_change: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let id = id.into();
-    let control = ns_ui::segmented(id.clone(), segments, selected, on_change);
-    let tipped = with_tip(id, control, tooltip, None);
-    if !disabled {
-        return tipped;
+    let segments: Vec<_> = segments.into_iter().collect();
+    let at = segments.iter().position(|(value, ..)| *value == selected);
+    let tabs: Vec<Tab> = segments
+        .iter()
+        .map(|(_, label, glyph)| {
+            Tab::new()
+                .label(*label)
+                .when(!glyph.is_empty(), |tab| tab.icon(icon_of(glyph)))
+                .disabled(disabled)
+        })
+        .collect();
+    let mut bar = TabBar::new(id.clone())
+        .segmented()
+        .small()
+        .children(tabs)
+        .on_click(move |index, window, cx| {
+            if let Some((value, ..)) = segments.get(*index)
+                && !disabled
+            {
+                on_change(&SharedString::from(*value), window, cx);
+            }
+        });
+    if let Some(at) = at {
+        bar = bar.selected_index(at);
     }
-    // Ely's segmented control has no disabled flag. A cover swallows the click
-    // so a running flow cannot change direction from a still-looking strip.
-    div()
-        .relative()
-        .opacity(0.45)
-        .child(tipped)
-        .child(div().absolute().inset_0().occlude())
-        .into_any_element()
+    with_tip(id, bar, tooltip, None)
 }
 
 #[cfg(test)]

@@ -2,54 +2,78 @@
 //! the engine last reported, a loading state until the first answer, and
 //! `settings_error` when a read failed.
 
-use gpui::{AnyElement, Context, Rgba, SharedString, div, prelude::*, px};
-use ns_ui::{
-    Ask, IconTone, MONO_FONT, Tone, chip, section_label, skeleton_list, tab_strip_equal, theme,
-    working_row,
+use std::rc::Rc;
+
+use gpui::{AnyElement, Context, HighlightStyle, SharedString, Window, div, prelude::*, px};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    group_box::{GroupBox, GroupBoxVariants as _},
+    spinner::Spinner,
+    tab::{Tab, TabBar},
 };
+use ns_ui::{Ask, IconTone, LineStyle, Tone};
 
 use crate::format::{human_bytes, human_duration, status_color, status_label};
-use crate::states::{self, Region};
-use crate::tip::{Look, tip_button, tip_button_off, tip_icon, tip_switch};
-use crate::{AskAction, GnDriveWindow, Overlay, Panel, SettingsTab};
+use crate::palette::theme;
+use crate::states::{self, Region, chip};
+use crate::tip::{Look, icon_of, tip_button, tip_button_off, tip_icon, tip_on, tip_switch};
+use crate::{AskAction, GnDriveWindow, Overlay, Panel, SettingsTab, Severity};
 
-/// Labelled tabs. `keep_labels` stays on, so a narrow page never hides the words.
-/// Each tab has one tooltip.
-pub(crate) fn tabs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
-    let entity = cx.entity();
-    tab_strip_equal(
-        "settings-tabs",
-        [
-            ("general", "cog", "General"),
-            ("service", "server", "Service"),
-            ("history", "history", "History"),
-            ("logs", "terminal", "Logs"),
-            ("about", "globe", "About"),
-        ],
-        tab_key(this.settings_tab),
-        move |value, _, cx| {
-            let tab = match value.as_ref() {
-                "service" => SettingsTab::Service,
-                "history" => SettingsTab::History,
-                "logs" => SettingsTab::Logs,
-                "about" => SettingsTab::About,
-                _ => SettingsTab::General,
-            };
-            entity.update(cx, |this, cx| this.pick_settings_tab(tab, cx));
-        },
-    )
-    .tooltips([
+const TABS: [(SettingsTab, &str, &str, &str); 5] = [
+    (
+        SettingsTab::General,
+        "settings",
+        "General",
         "Startup, notifications, password, and where GN Drive keeps its files",
+    ),
+    (
+        SettingsTab::Service,
+        "server",
+        "Service",
         "The background service that runs scheduled flows when this window is closed",
+    ),
+    (
+        SettingsTab::History,
+        "history",
+        "History",
         "Every run that has finished, with its size and time",
+    ),
+    (
+        SettingsTab::Logs,
+        "terminal",
+        "Logs",
         "Health checks and the technical log, useful when something goes wrong",
-        "Version and updates",
-    ])
-    .into_any_element()
+    ),
+    (SettingsTab::About, "globe", "About", "Version and updates"),
+];
+
+/// Labelled tabs, so a narrow page never hides the words. Each has a tooltip.
+pub(crate) fn tabs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
+    let at = TABS
+        .iter()
+        .position(|(tab, ..)| *tab == this.settings_tab)
+        .unwrap_or(0);
+    TabBar::new("settings-tabs")
+        .underline()
+        .small()
+        .selected_index(at)
+        .children(TABS.map(|(_, glyph, label, tip)| {
+            tip_on(Tab::new().label(label).icon(icon_of(glyph)), tip, None)
+        }))
+        .on_click(cx.listener(|this, index: &usize, _, cx| {
+            if let Some((tab, ..)) = TABS.get(*index) {
+                this.pick_settings_tab(*tab, cx);
+            }
+        }))
+        .into_any_element()
 }
 
 /// The open tab. The page shell supplies the width and the scroll.
-pub(crate) fn body(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
+pub(crate) fn body(
+    this: &mut GnDriveWindow,
+    window: &mut Window,
+    cx: &mut Context<GnDriveWindow>,
+) -> AnyElement {
     if this.simulation == states::Simulation::Loading {
         return states::loading_block("settings-loading", 6);
     }
@@ -57,19 +81,29 @@ pub(crate) fn body(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
         SettingsTab::General => general(this, cx),
         SettingsTab::Service => service(this, cx),
         SettingsTab::History => history(this, cx),
-        SettingsTab::Logs => logs(this, cx),
+        SettingsTab::Logs => logs(this, window, cx),
         SettingsTab::About => about(this, cx),
     }
 }
 
-fn tab_key(tab: SettingsTab) -> &'static str {
-    match tab {
-        SettingsTab::General => "general",
-        SettingsTab::Service => "service",
-        SettingsTab::History => "history",
-        SettingsTab::Logs => "logs",
-        SettingsTab::About => "about",
-    }
+fn section_label(text: &'static str) -> gpui::Div {
+    div()
+        .px_2()
+        .pt_2()
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme().muted)
+        .child(text)
+}
+
+fn working(text: &'static str) -> gpui::Div {
+    div()
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(Spinner::new().small())
+        .child(crate::text::wrap_muted(text))
 }
 
 fn column() -> gpui::Div {
@@ -167,19 +201,8 @@ fn error_card(message: &str, cx: &mut Context<GnDriveWindow>) -> AnyElement {
     )
 }
 
-fn card() -> gpui::Div {
-    let theme = theme();
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .p_2()
-        .rounded_md()
-        .bg(theme.editor)
-        .border_1()
-        .border_color(theme.border)
+fn card() -> GroupBox {
+    GroupBox::new().fill().w_full().min_w_0()
 }
 
 fn tone_for_status(status: &str) -> Tone {
@@ -226,7 +249,7 @@ fn switch_row(
         .into_any_element()
 }
 
-fn path_row(id: &'static str, label: &'static str, path: &str) -> AnyElement {
+fn path_row(id: &'static str, label: &'static str, path: &str, mono: &SharedString) -> AnyElement {
     let theme = theme();
     let target = path.to_string();
     div()
@@ -258,7 +281,7 @@ fn path_row(id: &'static str, label: &'static str, path: &str) -> AnyElement {
                             path.to_string()
                         },
                     )
-                    .font_family(MONO_FONT)
+                    .font_family(mono.clone())
                     .text_xs(),
                 ),
         )
@@ -279,7 +302,7 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
     if this.snapshot.is_none() {
         return match &this.load_error {
             Some(error) => error_card(error, cx),
-            None => skeleton_list("settings-general-loading", 6).into_any_element(),
+            None => states::loading_block("settings-general-loading", 6),
         };
     }
     let settings = this.app_settings();
@@ -398,27 +421,32 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         body = body.child(hint("No password is set. GN Drive opens without one."));
     }
 
+    let mono = cx.theme().mono_font_family.clone();
     body.child(section_label("Files"))
         .child(path_row(
             "reveal-config",
             "Settings folder",
             &paths.config_dir,
+            &mono,
         ))
         .child(path_row(
             "reveal-db",
             "Run history database",
             &paths.db_path,
+            &mono,
         ))
         .child(path_row(
             "reveal-rclone",
             "Connection settings file",
             &paths.rclone_config_path,
+            &mono,
         ))
-        .child(path_row("reveal-logs", "Log folder", &paths.log_dir))
+        .child(path_row("reveal-logs", "Log folder", &paths.log_dir, &mono))
         .child(path_row(
             "reveal-working",
             "Working folder",
             &paths.working_dir,
+            &mono,
         ))
         .into_any_element()
 }
@@ -439,8 +467,8 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
     match &this.service {
         None => {
             if this.settings_error.is_none() {
-                body = body.child(working_row("service-loading", "Reading service status"));
-                body = body.child(skeleton_list("service-skeleton", 3));
+                body = body.child(working("Reading service status"));
+                body = body.child(states::loading_block("service-skeleton", 3));
             }
         }
         Some(status) => {
@@ -473,7 +501,12 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                 body = body.child(value_row("Label", status.label.clone()));
             }
             if !status.plist_path.is_empty() {
-                body = body.child(path_row("reveal-plist", "Service file", &status.plist_path));
+                body = body.child(path_row(
+                    "reveal-plist",
+                    "Service file",
+                    &status.plist_path,
+                    &cx.theme().mono_font_family,
+                ));
             }
 
             let mut actions = div().flex().flex_wrap().gap_2().px_2();
@@ -559,7 +592,7 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
     match &this.health {
         None => {
             if this.settings_error.is_none() {
-                body = body.child(skeleton_list("health-skeleton", 3));
+                body = body.child(states::loading_block("health-skeleton", 3));
             }
         }
         Some(health) => {
@@ -655,7 +688,7 @@ fn history_empty(cx: &mut Context<GnDriveWindow>) -> AnyElement {
         detail,
         tip_button(
             "history-empty-back",
-            "arrow-left",
+            "back",
             "Show my flows",
             "Go back to your flows so you can run one",
             Some("Esc"),
@@ -806,17 +839,60 @@ fn history(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
 
 // MARK: - Logs
 
-fn level_color(level: &str) -> Rgba {
-    let theme = theme();
-    match level.to_ascii_lowercase().as_str() {
-        "error" | "fatal" | "panic" => theme.err,
-        "warn" | "warning" => theme.warn,
-        "debug" | "trace" => theme.muted,
-        _ => theme.text,
-    }
+/// Colours each log line by its level word, the second on the line.
+pub(crate) fn log_line_style() -> LineStyle {
+    Rc::new(|_, line: &str| {
+        let theme = theme();
+        let level = line.split_whitespace().nth(1).unwrap_or("");
+        let color = if line.starts_with(DETAILS) {
+            theme.muted
+        } else {
+            match level.to_ascii_lowercase().as_str() {
+                "error" | "fatal" | "panic" => theme.err,
+                "warn" | "warning" => theme.warn,
+                "debug" | "trace" => theme.muted,
+                _ => return Vec::new(),
+            }
+        };
+        let style = HighlightStyle {
+            color: Some(gpui::Hsla::from(color)),
+            ..Default::default()
+        };
+        vec![(0..line.len(), style)]
+    })
 }
 
-fn logs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
+const DETAILS: &str = "    Details: ";
+
+/// What the pane shows: errors in plain words with the raw text under them.
+fn log_text(lines: &[crate::engine::LogLine]) -> String {
+    let mut out = String::new();
+    for line in lines {
+        let time = ns_ui::strip_ansi(&line.time);
+        let level = line.level.to_ascii_lowercase();
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        if matches!(level.as_str(), "error" | "fatal" | "panic") {
+            let explained = crate::format::explain("", &line.msg);
+            out.push_str(&format!("{time} {} {}", line.level, explained.text));
+            if explained.text != line.msg {
+                out.push('\n');
+                out.push_str(DETAILS);
+                out.push_str(&line.msg);
+            }
+        } else {
+            out.push_str(&format!("{time} {:<5} {}", line.level, line.msg));
+        }
+    }
+    out
+}
+
+fn logs(
+    this: &mut GnDriveWindow,
+    window: &mut Window,
+    cx: &mut Context<GnDriveWindow>,
+) -> AnyElement {
     let theme = theme();
     let mut body = column();
     if let Some(error) = &this.settings_error {
@@ -827,8 +903,8 @@ fn logs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement
     match &this.doctor {
         None => {
             if this.settings_error.is_none() {
-                body = body.child(working_row("doctor-loading", "Running checks"));
-                body = body.child(skeleton_list("doctor-skeleton", 4));
+                body = body.child(working("Running checks"));
+                body = body.child(states::loading_block("doctor-skeleton", 4));
             }
         }
         Some(report) => {
@@ -945,9 +1021,9 @@ fn logs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement
                 entity.update(cx, |this, cx| {
                     this.notice(
                         if copied {
-                            ely_gpui_component::primitives::Severity::Success
+                            Severity::Success
                         } else {
-                            ely_gpui_component::primitives::Severity::Warning
+                            Severity::Warning
                         },
                         if copied {
                             "Log copied"
@@ -1028,46 +1104,22 @@ fn logs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement
             if page.dropped > 0 {
                 body = body.child(hint(format!("{} older lines were dropped.", page.dropped)));
             }
-            let mut lines = div()
-                .flex()
-                .flex_col()
-                .p_2()
-                .rounded_md()
-                .bg(theme.raised)
-                .border_1()
-                .border_color(theme.border)
-                .font_family(MONO_FONT)
-                .text_xs();
-            for (index, line) in page.lines.iter().enumerate() {
-                let level = line.level.to_ascii_lowercase();
-                let time = ns_ui::strip_ansi(&line.time);
-                if matches!(level.as_str(), "error" | "fatal" | "panic") {
-                    let explained = crate::format::explain("", &line.msg);
-                    let shown = format!("{time} {} {}", line.level, explained.text);
-                    let full = if explained.text == line.msg {
-                        shown.clone()
-                    } else {
-                        format!("{shown}\nDetails: {}", line.msg)
-                    };
-                    lines = lines.child(
-                        crate::text::wrap_err_tip(
-                            SharedString::from(format!("log-line-{index}")),
-                            shown,
-                            full,
-                        )
-                        .font_family(MONO_FONT)
-                        .text_xs(),
-                    );
-                } else {
-                    lines = lines.child(
-                        crate::text::wrap(format!("{time} {:<5} {}", line.level, line.msg))
-                            .font_family(MONO_FONT)
-                            .text_xs()
-                            .text_color(level_color(&line.level)),
-                    );
-                }
+            let text = log_text(&page.lines);
+            if this.log_shown != text {
+                this.log_shown = text.clone();
+                this.log_view
+                    .update(cx, |view, cx| view.set_text(text, window, cx));
             }
-            body = body.child(lines);
+            body = body.child(
+                div()
+                    .w_full()
+                    .h(px(360.))
+                    .rounded(theme.radius_lg)
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(this.log_view.clone()),
+            );
         }
     }
     body.into_any_element()
