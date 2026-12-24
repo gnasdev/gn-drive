@@ -81,6 +81,10 @@ impl BoardEngine {
         *self.sync.lock() = Some(sync);
     }
 
+    pub fn has_runs(&self) -> bool {
+        self.runs.lock().values().any(|r| !r.done)
+    }
+
     pub fn detach(&self) {
         *self.store.lock() = None;
         *self.sync.lock() = None;

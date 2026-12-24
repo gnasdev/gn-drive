@@ -3,6 +3,7 @@
 //! Every process spawn goes through an [`RcloneRunner`]; [`ProcessRunner`] is
 //! the real one and tests inject [`super::testing::FakeRunner`].
 
+use super::recovery::{self, Marker, Window};
 use super::stats::{
     FileTransferTracker, MAX_TRACKED_FILES, ingest_json_log_line, parse_json_stats_line,
     parse_stats_line, truncate_string, unix_now, update_stage,
@@ -298,7 +299,14 @@ pub struct RcloneClient {
     pub binary: String,
     pub config_path: String,
     log: Logger,
+    stall_limit: Duration,
 }
+
+/// A run that moves, checks and lists nothing for this long is stopped, so a
+/// lost network cannot hang it until someone presses Stop.
+const STALL_LIMIT: Duration = Duration::from_secs(300);
+/// 5 min doubled six times is a little over 5 hours.
+const MAX_DOUBLINGS: u32 = 6;
 
 struct SyncState {
     stats: SyncStats,
@@ -331,10 +339,18 @@ impl RcloneClient {
             runner,
             config_path: config_path.to_string(),
             log: log.clone(),
+            stall_limit: std::env::var("GN_DRIVE_STALL_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .map_or(STALL_LIMIT, Duration::from_secs),
         }
     }
 
     /// rclone shipped with the running executable (bundled build wins over PATH).
+    pub fn set_stall_limit(&mut self, limit: Duration) {
+        self.stall_limit = limit;
+    }
+
     pub fn bundled_binary() -> Option<String> {
         std::env::current_exe()
             .ok()
@@ -630,8 +646,263 @@ impl RcloneClient {
         let args = self.build_args(cfg).map_err(fail)?;
         self.log
             .debug("rclone sync", &[("action", cfg.action.as_str())]);
+        let (src, dst) = resolve_endpoints(cfg).map_err(fail)?;
+        if let Some((from, to)) = recovery::guarded_direction(cfg, &src, &dst) {
+            return self.guarded(cfg, &args, from, to, on_progress, token);
+        }
+        if matches!(cfg.action, RcloneAction::Bi | RcloneAction::BiResync) {
+            return self.bisync(cfg, args, &src, &dst, on_progress, token);
+        }
+        self.execute(&args, on_progress, &pending_seed_path(cfg), token)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn bisync(
+        &self,
+        cfg: &SyncConfig,
+        mut args: Vec<String>,
+        src: &str,
+        dst: &str,
+        on_progress: Option<ProgressFn<'_>>,
+        token: Option<&CancellationToken>,
+    ) -> Result<SyncResult, SyncFailedError> {
+        let careful = || {
+            self.build_args(&recovery::keep_conflict_losers(cfg))
+                .map_err(|e| SyncFailedError {
+                    result: SyncResult::default(),
+                    message: e.to_string(),
+                    cancelled: false,
+                })
+        };
+        let marker = Marker::new(&self.config_path, "bisync", src, dst);
+        let dry_run = cfg.profile.as_ref().is_some_and(|p| p.dry_run);
+        if marker.window().is_some() {
+            args = careful()?;
+        } else if !dry_run {
+            self.record(&marker, recovery::unix_now());
+        }
         let seed_path = pending_seed_path(cfg);
-        self.execute(&args, on_progress, &seed_path, token)
+        let result = match self.execute(&args, on_progress, &seed_path, token) {
+            // A lock left by a killed run would block the flow for good.
+            Err(e) if !e.cancelled && recovery::remove_dead_lock(&e.result.stderr) => {
+                self.log
+                    .warn("rclone bisync: removed a dead lock file", &[]);
+                self.execute(&careful()?, on_progress, &seed_path, token)
+            }
+            other => other,
+        }?;
+        if !dry_run {
+            marker.clear();
+        }
+        Ok(result)
+    }
+
+    fn record(&self, marker: &Marker, since: i64) {
+        if let Err(e) = marker.set(Window { since, until: None }) {
+            self.log.warn_err("rclone: cannot record the run", &e, &[]);
+        }
+    }
+
+    /// Run a one-way action so that a file cut short is sent again. A marker is
+    /// on disk for as long as the run is not known to be clean, so this also
+    /// covers a killed process.
+    #[allow(clippy::result_large_err)]
+    fn guarded(
+        &self,
+        cfg: &SyncConfig,
+        args: &[String],
+        from: &str,
+        to: &str,
+        on_progress: Option<ProgressFn<'_>>,
+        token: Option<&CancellationToken>,
+    ) -> Result<SyncResult, SyncFailedError> {
+        let marker = Marker::new(&self.config_path, "one-way", from, to);
+        let resend = |w| self.resend_short_files(cfg, &marker, from, to, w, on_progress, token);
+        // An earlier run did not finish cleanly: repair before trusting the
+        // target again. What could not be checked or sent stays open.
+        let mut open = marker.window();
+        if let Some(window) = open {
+            match resend(window) {
+                Ok(true) => open = None,
+                Ok(false) => {}
+                Err(e) if e.cancelled => return Err(e),
+                // Do not let one file hold up all the others.
+                Err(e) => self
+                    .log
+                    .warn_err("rclone: incomplete files not sent", &e, &[]),
+            }
+        }
+        let since = open.map_or_else(recovery::unix_now, |w| w.since);
+        self.record(&marker, since);
+        let result = self
+            .execute(args, on_progress, &pending_seed_path(cfg), token)
+            .inspect_err(|_| {
+                let until = Some(recovery::unix_now());
+                let _ = marker.set(Window { since, until });
+            })?;
+        // rclone's own retry skips the short file its first attempt left, and
+        // then reports success.
+        let clean = if open.is_some() || logged_errors(&result.stderr) {
+            let until = Some(recovery::unix_now());
+            let _ = marker.set(Window { since, until });
+            resend(Window { since, until })?
+        } else {
+            true
+        };
+        if clean {
+            marker.clear();
+        }
+        Ok(result)
+    }
+
+    /// `Ok(false)`: the two sides could not be compared.
+    #[allow(clippy::result_large_err, clippy::too_many_arguments)]
+    fn resend_short_files(
+        &self,
+        cfg: &SyncConfig,
+        marker: &Marker,
+        from: &str,
+        to: &str,
+        window: Window,
+        on_progress: Option<ProgressFn<'_>>,
+        token: Option<&CancellationToken>,
+    ) -> Result<bool, SyncFailedError> {
+        let profile = cfg.profile.clone().unwrap_or_default();
+        let stopped = || SyncFailedError {
+            result: SyncResult::default(),
+            message: "cancelled".into(),
+            cancelled: true,
+        };
+        let is_stopped = || token.is_some_and(|t| t.is_cancelled());
+        let list = |path: &str, source: bool| {
+            let mut args = sv(&["lsjson", path, "-R", "--files-only", "--no-mimetype"]);
+            args.extend(recovery::filter_flags(&profile, source));
+            self.read(args, token).map(|out| parse_file_entries(&out))
+        };
+        // A listing that fails (offline, or no target folder yet) is left to the
+        // run itself to report.
+        let lists = list(to, false).and_then(|t| Ok((t, list(from, true)?)));
+        if is_stopped() {
+            return Err(stopped());
+        }
+        let Ok((target, source)) = lists else {
+            return Ok(false);
+        };
+        let mut cut = Vec::new();
+        let mut edited = 0;
+        for (path, size) in recovery::short_files(&source, &target, window) {
+            let is_cut = self.is_cut_copy(from, to, &path, size, token);
+            if is_stopped() {
+                return Err(stopped());
+            }
+            match is_cut {
+                Ok(true) => cut.push(path),
+                Ok(false) => edited += 1,
+                Err(_) => return Ok(false),
+            }
+        }
+        if edited > 0 {
+            self.log.warn(
+                "rclone: shorter target files with other content were left alone",
+                &[("count", &edited.to_string())],
+            );
+        }
+        if cut.is_empty() {
+            return Ok(true);
+        }
+        self.log.warn(
+            "rclone: sending files again that were left incomplete",
+            &[("count", &cut.len().to_string())],
+        );
+        let list_file = marker.list_path();
+        if let Err(e) = std::fs::write(&list_file, cut.join("\n") + "\n") {
+            return Err(SyncFailedError {
+                result: SyncResult::default(),
+                message: format!("cannot list the incomplete files to send again: {e}"),
+                cancelled: false,
+            });
+        }
+        let mut args = sv(&[
+            "copy",
+            from,
+            to,
+            "--ignore-times",
+            "--files-from-raw",
+            &list_file.to_string_lossy(),
+            "--config",
+            &self.config_path,
+            "--stats",
+            "1s",
+            "--use-json-log",
+            "-v",
+        ]);
+        args.extend(safety_flags(RcloneAction::Copy, &profile));
+        args.extend(Self::profile_to_flags(&recovery::resend_profile(&profile)));
+        let outcome = self.execute(&args, on_progress, "", token);
+        let _ = std::fs::remove_file(&list_file);
+        outcome.map(|_| true)
+    }
+
+    /// Whether the `size` bytes on the target are the start of the source file,
+    /// so sending the file again loses nothing. Compares the last part, which
+    /// an edit that shortens a file moves or changes.
+    fn is_cut_copy(
+        &self,
+        from: &str,
+        to: &str,
+        path: &str,
+        size: i64,
+        token: Option<&CancellationToken>,
+    ) -> Result<bool, RcloneError> {
+        const SAMPLE: i64 = 1 << 20;
+        if size == 0 {
+            return Ok(true);
+        }
+        let count = size.min(SAMPLE);
+        let tail = |root: &str| {
+            let file = recovery::join_remote(root, path);
+            let (offset, count) = ((size - count).to_string(), count.to_string());
+            let args = sv(&["cat", &file, "--offset", &offset, "--count", &count]);
+            self.read(args, token)
+        };
+        match tail(to) {
+            Ok(have) => Ok(have == tail(from)?),
+            // An encrypted remote cannot open a block that was cut.
+            Err(e)
+                if e.to_string()
+                    .contains("failed to authenticate decrypted block") =>
+            {
+                Ok(true)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Output of a read-only command that Stop can interrupt.
+    fn read(
+        &self,
+        mut args: Vec<String>,
+        token: Option<&CancellationToken>,
+    ) -> Result<String, RcloneError> {
+        args.extend(sv(&["--config", &self.config_path, "--log-level", "ERROR"]));
+        args.extend(sv(&["--contimeout", "30s", "--timeout", "2m"]));
+        args.extend(sv(&["--low-level-retries", "3"]));
+        let (out, err) = (Mutex::new(String::new()), Mutex::new(String::new()));
+        let code = self
+            .runner
+            .run_streaming(&args, token, &|kind, line| {
+                let mut buf = match kind {
+                    StreamKind::Stdout => out.lock(),
+                    StreamKind::Stderr => err.lock(),
+                };
+                buf.push_str(line);
+                buf.push('\n');
+            })
+            .map_err(|e| run_failed(&args[0], &e.to_string()))?;
+        if code != 0 {
+            return Err(run_failed(&args[0], &truncate_string(&err.lock(), 500)));
+        }
+        Ok(out.into_inner())
     }
 
     /// Full rclone argument list for `cfg` (without the binary).
@@ -661,6 +932,8 @@ impl RcloneClient {
             RcloneAction::DryRun => sv(&["sync", &src, &dst, "--dry-run", "--update"]),
         };
         args.extend(base);
+        let profile = cfg.profile.clone().unwrap_or_default();
+        args.extend(safety_flags(cfg.action, &profile));
         if let Some(p) = &cfg.profile {
             args.extend(Self::profile_to_flags(p));
         }
@@ -881,6 +1154,8 @@ impl RcloneClient {
             });
         }
 
+        // (last sign of progress, the counters seen then)
+        let progress = Mutex::new((Instant::now(), [0i64; 6]));
         let on_line = |kind: StreamKind, line: &str| {
             {
                 let mut guard = state.lock();
@@ -894,6 +1169,13 @@ impl RcloneClient {
                 }
                 update_stage(line, &mut st.stats);
                 ingest_json_log_line(line, &mut st.stats, &mut st.tracker);
+                let mut seen = progress.lock();
+                let (working, listed) = activity(line);
+                let s = &st.stats;
+                let now = [s.bytes, s.checks, s.files, s.deletes, s.renames, listed];
+                if working || now != seen.1 {
+                    *seen = (Instant::now(), now);
+                }
             }
             emit();
         };
@@ -903,10 +1185,23 @@ impl RcloneClient {
             state.lock().tracker.seed_pending(&entries);
             emit();
         };
+        // Its own token: the run is stopped by the caller or by the watchdog.
+        let kill = CancellationToken::new();
+        let mut stalled = false;
+        // A healthy run can be silent for long: rclone hashes a whole file
+        // before an S3 upload, for one. Each stop doubles the wait, so such a
+        // run gets through instead of being stopped every time.
+        let slow = match args {
+            [_, from, to, ..] => Some(Marker::new(&self.config_path, "slow", from, to)),
+            _ => None,
+        };
+        let stops = slow.as_ref().map_or(0, Marker::count).min(MAX_DOUBLINGS);
+        let stall_limit = self.stall_limit * 2u32.pow(stops);
+        let tick = crossbeam_channel::tick(Duration::from_millis(100));
         let io_result = std::thread::scope(|sc| {
             let runner = self.runner.as_ref();
             sc.spawn(|| {
-                let _ = done_tx.send(runner.run_streaming(args, token, &on_line));
+                let _ = done_tx.send(runner.run_streaming(args, Some(&kill), &on_line));
             });
             loop {
                 crossbeam_channel::select! {
@@ -915,6 +1210,15 @@ impl RcloneClient {
                         Err(_) => seed_rx = crossbeam_channel::never(),
                     },
                     recv(done_rx) -> r => break r.unwrap_or_else(|_| Err(std::io::Error::other("rclone runner thread died"))),
+                    recv(tick) -> _ => {}
+                }
+                if !kill.is_cancelled() {
+                    if token.is_some_and(|t| t.is_cancelled()) {
+                        kill.cancel();
+                    } else if progress.lock().0.elapsed() >= stall_limit {
+                        stalled = true;
+                        kill.cancel();
+                    }
                 }
             }
         });
@@ -950,6 +1254,27 @@ impl RcloneClient {
                 cancelled: true,
             });
         }
+        if stalled {
+            let minutes = stall_limit.as_secs().div_ceil(60);
+            let message = format!(
+                "No progress for {minutes} min, so the run was stopped. Check the network connection. \
+                 If it is fine, run again: the next run waits longer."
+            );
+            if let Some(slow) = &slow {
+                slow.set_count(stops + 1);
+            }
+            // First, so it is the reason shown for the failure.
+            result.stderr = format!(
+                "{}\n{}",
+                serde_json::json!({"level": "error", "msg": message}),
+                result.stderr
+            );
+            return Err(SyncFailedError {
+                result,
+                message,
+                cancelled: false,
+            });
+        }
         if code != 0 {
             // Shown, logged and kept in history. A remote can be a connection
             // string with a password, and rclone quotes request URLs.
@@ -965,13 +1290,58 @@ impl RcloneClient {
                 cancelled: false,
             });
         }
+        if stops > 0
+            && let Some(slow) = &slow
+        {
+            slow.clear();
+        }
         Ok(result)
     }
+}
+
+/// Defaults that keep a run from hanging or locking itself out. A profile's
+/// own value replaces the default.
+fn safety_flags(action: RcloneAction, p: &ProfileFlags) -> Vec<String> {
+    let mut f = Vec::new();
+    if p.conn_timeout.is_empty() {
+        kv(&mut f, "--contimeout", "30s");
+    }
+    if p.io_timeout.is_empty() {
+        kv(&mut f, "--timeout", "2m");
+    }
+    if matches!(action, RcloneAction::Bi | RcloneAction::BiResync) {
+        // Carry on after an interrupted run instead of demanding a re-sync, and
+        // let a lock that is no longer renewed expire.
+        if !p.resilient {
+            f.push("--resilient".to_string());
+        }
+        f.push("--recover".to_string());
+        if p.max_lock.is_empty() {
+            kv(&mut f, "--max-lock", "2m");
+        }
+    }
+    f
+}
+
+fn logged_errors(stderr: &str) -> bool {
+    stderr.contains(r#""level":"error""#)
 }
 
 fn kv(f: &mut Vec<String>, flag: &str, val: &str) {
     f.push(flag.to_string());
     f.push(val.to_string());
+}
+
+/// Whether a log line is rclone doing something (not an error or a repeat of
+/// the counters), and how many entries it has listed.
+fn activity(line: &str) -> (bool, i64) {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return (false, 0);
+    };
+    let listed = v["stats"]["listed"].as_i64().unwrap_or(0);
+    let working =
+        v.get("stats").is_none() && matches!(v["level"].as_str(), Some("info" | "notice"));
+    (working, listed)
 }
 
 impl SyncClient for RcloneClient {
@@ -1084,11 +1454,15 @@ mod tests {
             ),
         ];
         for (action, head) in cases {
-            let want: Vec<String> = head
+            let mut want: Vec<String> = head
                 .iter()
                 .chain(tail.iter())
                 .map(|s| s.to_string())
                 .collect();
+            want.extend(["--contimeout", "30s", "--timeout", "2m"].map(String::from));
+            if matches!(action, RcloneAction::Bi | RcloneAction::BiResync) {
+                want.extend(["--resilient", "--recover", "--max-lock", "2m"].map(String::from));
+            }
             assert_eq!(c.build_args(&cfg(action)).unwrap(), want, "{action:?}");
         }
     }
@@ -1139,7 +1513,274 @@ mod tests {
         let args = c.build_args(&cf).unwrap();
         let n = args.len();
         assert_eq!(&args[n - 4..], ["--bwlimit", "1M", "--transfers", "3"]);
-        assert_eq!(args[n - 5], "-v");
+        assert_eq!(
+            &args[n - 8..n - 4],
+            ["--contimeout", "30s", "--timeout", "2m"]
+        );
+    }
+
+    /// A client whose config folder exists, so runs can be recorded.
+    fn guarded_client(fake: &Arc<FakeRunner>, dir: &Path) -> RcloneClient {
+        let conf = dir.join("rclone.conf");
+        RcloneClient::with_runner(fake.clone(), conf.to_str().unwrap(), &Logger::quiet())
+    }
+
+    fn listing(size: i64, mod_time: &str) -> Response {
+        Response::new().stdout(format!(
+            r#"[{{"Path":"big.bin","Size":{size},"ModTime":"{mod_time}"}}]"#
+        ))
+    }
+
+    fn script_short_target(fake: &FakeRunner) {
+        fake.on_contains(
+            &["lsjson", "r:dst", "-R"],
+            listing(40, &chrono::Utc::now().to_rfc3339()),
+        );
+        fake.on_contains(
+            &["lsjson", "/src", "-R"],
+            listing(100, "2020-01-01T00:00:00Z"),
+        );
+    }
+
+    fn push_profile(p: ProfileFlags) -> SyncConfig {
+        SyncConfig {
+            profile: Some(p),
+            ..cfg(RcloneAction::Push)
+        }
+    }
+
+    #[test]
+    fn a_shorter_edit_on_the_target_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        script_short_target(&fake);
+        fake.on(&["cat", "/src/big.bin"], Response::new().stdout("ours"));
+        fake.on(&["cat", "r:dst/big.bin"], Response::new().stdout("theirs"));
+        fake.on_once(&["sync"], Response::new().exit(1));
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap_err();
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap();
+        assert_eq!(resends(&fake), 0);
+    }
+
+    #[test]
+    fn a_failed_listing_does_not_forget_the_first_unclean_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let marker = Marker::new(&c.config_path, "one-way", "/src", "r:dst");
+        let first = Window {
+            since: 1000,
+            until: None,
+        };
+        marker.set(first).unwrap();
+        // Offline: the listing and the run fail.
+        fake.on_contains_once(&["lsjson", "r:dst", "-R"], Response::new().exit(1));
+        fake.on_once(&["sync"], Response::new().exit(1));
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap_err();
+        assert_eq!(marker.window().map(|w| w.since), Some(1000));
+        // The listing fails once more, but the run itself works.
+        fake.on_contains(
+            &["lsjson", "r:dst", "-R"],
+            listing(40, "1970-01-01T00:20:00Z"),
+        );
+        fake.on_contains(
+            &["lsjson", "/src", "-R"],
+            listing(100, "1970-01-01T00:00:01Z"),
+        );
+        fake.on_contains_once(&["lsjson", "r:dst", "-R"], Response::new().exit(1));
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap();
+        assert_eq!(resends(&fake), 1);
+        assert_eq!(marker.window(), None);
+    }
+
+    #[test]
+    fn one_file_that_cannot_be_sent_again_does_not_block_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        script_short_target(&fake);
+        fake.on(&["copy"], Response::new().exit(1));
+        fake.on_once(&["sync"], Response::new().exit(1));
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap_err();
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap_err();
+        assert_eq!(fake.calls_for("sync").len(), 2, "the run was skipped");
+    }
+
+    #[test]
+    fn sending_again_keeps_the_profile_limits_and_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        script_short_target(&fake);
+        fake.on(
+            &["sync"],
+            Response::new().stderr(r#"{"level":"error","msg":"Failed to copy"}"#),
+        );
+        let p = ProfileFlags {
+            bandwidth: "1M".into(),
+            backup_dir: "r:old".into(),
+            excludes: vec!["*.tmp".into()],
+            ..Default::default()
+        };
+        c.sync(&push_profile(p), None, None).unwrap();
+        let call = fake.calls_for("copy").remove(0);
+        let has = |a: &str, b: &str| call.windows(2).any(|w| w == [a, b]);
+        assert!(has("--bwlimit", "1M") && has("--backup-dir", "r:old"));
+        assert!(!call.contains(&"--exclude".to_string()));
+        // Never against `--immutable`.
+        let p = ProfileFlags {
+            immutable: true,
+            ..Default::default()
+        };
+        c.sync(&push_profile(p), None, None).unwrap();
+        assert_eq!(resends(&fake), 1);
+    }
+
+    #[test]
+    fn two_operations_never_share_the_list_of_files_to_send() {
+        let list = |to: &str| Marker::new("/cfg/rclone.conf", "one-way", "/src", to).list_path();
+        assert_ne!(list("r:a"), list("r:b"));
+    }
+
+    #[test]
+    fn a_local_target_is_never_repaired() {
+        let src = "/local";
+        let pull = cfg(RcloneAction::Pull);
+        assert_eq!(recovery::guarded_direction(&pull, src, "r:x"), None);
+        let push = cfg(RcloneAction::Push);
+        assert!(recovery::guarded_direction(&push, src, "r:x").is_some());
+    }
+
+    #[test]
+    fn stop_works_while_the_two_sides_are_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        fake.on_once(&["sync"], Response::new().exit(1));
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap_err();
+        fake.on(&["lsjson"], Response::new().hang_until_cancelled());
+        let token = CancellationToken::new();
+        let t = token.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            t.cancel();
+        });
+        let e = c
+            .sync(&cfg(RcloneAction::Push), None, Some(&token))
+            .unwrap_err();
+        assert!(e.cancelled);
+        assert_eq!(fake.calls_for("sync").len(), 1);
+    }
+
+    #[test]
+    fn after_an_unclean_two_way_run_the_losing_copy_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let p = ProfileFlags {
+            conflict_resolve: "path2".into(),
+            conflict_loser: "delete".into(),
+            ..Default::default()
+        };
+        let cf = SyncConfig {
+            profile: Some(p),
+            ..cfg(RcloneAction::Bi)
+        };
+        fake.on_once(&["bisync"], Response::new().exit(1));
+        c.sync(&cf, None, None).unwrap_err();
+        c.sync(&cf, None, None).unwrap();
+        c.sync(&cf, None, None).unwrap();
+        let losers: Vec<String> = fake
+            .calls_for("bisync")
+            .iter()
+            .map(|c| c[c.iter().position(|a| a == "--conflict-loser").unwrap() + 1].clone())
+            .collect();
+        assert_eq!(losers, ["delete", "num", "delete"]);
+    }
+
+    #[test]
+    fn a_silent_but_healthy_run_is_not_stopped_every_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let mut c = guarded_client(&fake, dir.path());
+        c.set_stall_limit(Duration::from_millis(200));
+        // Silent for 500 ms, then done. Stopped at 200 and 400, not at 800.
+        fake.on(&["copy"], Response::new().stderr("done"));
+        fake.set_line_hook(|_, _, _| std::thread::sleep(Duration::from_millis(500)));
+        let worked = || c.sync(&cfg(RcloneAction::Copy), None, None).is_ok();
+        // The last one: a run that worked resets the wait.
+        assert_eq!([(); 4].map(|_| worked()), [false, false, true, false]);
+    }
+
+    fn resends(fake: &FakeRunner) -> usize {
+        fake.calls_for("copy")
+            .iter()
+            .filter(|c| c.iter().any(|a| a == "--ignore-times"))
+            .count()
+    }
+
+    #[test]
+    fn a_failed_run_is_repaired_by_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        script_short_target(&fake);
+        fake.on_once(&["sync"], Response::new().exit(1));
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap_err();
+        assert_eq!(resends(&fake), 0);
+        // A new client is a new process: the record is on disk.
+        let c = guarded_client(&fake, dir.path());
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap();
+        assert_eq!(resends(&fake), 1);
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap();
+        assert_eq!(resends(&fake), 1, "a clean run leaves nothing to check");
+    }
+
+    #[test]
+    fn a_retry_that_reports_success_is_still_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        script_short_target(&fake);
+        fake.on(
+            &["sync"],
+            Response::new().stderr(r#"{"level":"error","msg":"Failed to copy"}"#),
+        );
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap();
+        assert_eq!(resends(&fake), 1);
+    }
+
+    #[test]
+    fn a_dead_bisync_lock_is_removed_and_the_run_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("x..y.lck");
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        std::fs::write(&lock, format!(r#"{{"PID":"{}"}}"#, child.id())).unwrap();
+        child.wait().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        fake.on_once(
+            &["bisync"],
+            Response::new()
+                .stderr(format!("prior lock file found: {}", lock.display()))
+                .exit(7),
+        );
+        client(&fake)
+            .sync(&cfg(RcloneAction::Bi), None, None)
+            .unwrap();
+        assert_eq!(fake.calls_for("bisync").len(), 2);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn a_run_with_no_progress_is_stopped() {
+        let fake = Arc::new(FakeRunner::new());
+        fake.on(&["copy"], Response::new().hang_until_cancelled());
+        let mut c = client(&fake);
+        c.set_stall_limit(Duration::from_millis(200));
+        let e = c.sync(&cfg(RcloneAction::Copy), None, None).unwrap_err();
+        assert!(!e.cancelled);
+        assert!(e.message.starts_with("No progress for"), "{}", e.message);
     }
 
     #[test]

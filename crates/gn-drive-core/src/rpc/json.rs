@@ -105,6 +105,7 @@ pub fn auth_status(s: &AuthStatus) -> Value {
         "unlocked": s.unlocked,
         "lockedAt": s.locked_at.map(rfc3339),
         "enabled": s.enabled,
+        "plaintextLeft": s.plaintext_left,
         "lockout": {
             "failedAttempts": s.lockout.failed_attempts,
             "lockedUntil": s.lockout.locked_until,

@@ -3,6 +3,7 @@
 //! so tests can substitute a fake.
 
 pub mod client;
+mod recovery;
 pub mod stats;
 pub use client::RcloneClient;
 #[cfg(any(test, feature = "test-util"))]

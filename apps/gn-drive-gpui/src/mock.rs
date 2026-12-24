@@ -248,6 +248,7 @@ impl Mock {
                 None
             },
             enabled: self.setup,
+            plaintext_left: false,
             lockout: Lockout {
                 failed_attempts: self.failed,
                 locked_until: if retry > 0 {

@@ -1602,5 +1602,27 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("Rclone version", "Phiên bản rclone"),
     ("Database", "Cơ sở dữ liệu"),
     ("Profiles", "Profile"),
+    (
+        "The background service is running, so the window cannot open beside it. Stop it while this window is open? It starts again when you quit. A run in progress is cancelled.",
+        "Service chạy nền đang hoạt động nên cửa sổ không mở cùng được. Dừng nó trong lúc cửa sổ này mở? Service sẽ bật lại khi bạn thoát. Lần chạy đang dở sẽ bị huỷ.",
+    ),
+    (
+        "If the window crashes or is closed by force, the service starts again by itself.",
+        "Nếu cửa sổ bị lỗi hoặc bị buộc đóng, service sẽ tự bật lại.",
+    ),
+    ("Stop service and open", "Dừng service và mở"),
+    (
+        "Stop the background service until this window quits",
+        "Dừng service chạy nền đến khi thoát cửa sổ này",
+    ),
+    ("Stopping the service", "Đang dừng service"),
+    (
+        "The background service did not stop: {error}",
+        "Service chạy nền không dừng được: {error}",
+    ),
+    (
+        "Your settings are not encrypted: the last lock did not finish. Unlock, then lock again.",
+        "Cài đặt của bạn chưa được mã hoá: lần khoá trước chưa hoàn tất. Hãy mở khoá rồi khoá lại.",
+    ),
     ("Version {version} is out", "Đã có bản {version}"),
 ];
