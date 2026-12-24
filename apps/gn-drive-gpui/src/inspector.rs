@@ -909,3 +909,22 @@ mod tests {
         assert_eq!(stored_field_text(&config, parallel), "4");
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    /// Units are single lower-case words, which the string check takes for ids.
+    #[test]
+    fn every_unit_has_a_translation() {
+        for field in super::PRESENTS {
+            if !field.unit.is_empty() && field.unit != "MB/s" {
+                assert!(
+                    crate::vi::VI
+                        .iter()
+                        .any(|(english, _)| *english == field.unit),
+                    "{:?} has no Vietnamese",
+                    field.unit
+                );
+            }
+        }
+    }
+}

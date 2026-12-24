@@ -1455,6 +1455,11 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("latest {1}", "mới nhất {1}"),
     ("one path per line", "mỗi dòng một path"),
     ("per second", "mỗi giây"),
+    ("levels", "cấp"),
+    ("files", "file"),
+    ("transfers", "file cùng lúc"),
+    ("streams", "luồng"),
+    ("tries", "lần"),
     (
         "rclone unavailable: {error}",
         "không dùng được rclone: {error}",
