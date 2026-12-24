@@ -68,6 +68,7 @@ struct ServeCommand: ParsableCommand {
 
         var opts = AppContainer.Options()
         opts.portalMode = true
+        opts.closeInterruptedRuns = true
         opts.keyStore = KeychainStore(service: "gn-drive")
         opts.version = BuildInfo.version
         opts.logMode = .foreground

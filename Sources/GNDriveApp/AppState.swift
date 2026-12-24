@@ -44,6 +44,7 @@ final class AppState: ObservableObject {
 
         var opts = AppContainer.Options()
         opts.portalMode = true
+        opts.closeInterruptedRuns = true
         opts.keyStore = KeychainStore(service: "gn-drive")
         opts.version = BuildVersion.current
         container = try AppContainer(opts: opts)
