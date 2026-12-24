@@ -38,5 +38,5 @@ Workspace cards: view vs edit mode, inline name edit, operation settings panel (
 
 ## Related
 
-- [Flow engine](/modules/flowengine.md)
-- [Data models](/shared/data-models.md)
+- [Flow engine](../modules/flowengine.md)
+- [Data models](../shared/data-models.md)

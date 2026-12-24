@@ -39,5 +39,5 @@ SPA connects to `/api/v1/events` for live progress; UI shows connection state wh
 ## Related
 
 - [frontend/SPEC.md](../../frontend/SPEC.md)
-- [Flows](/features/flows-and-operations.md)
-- [Master password](/features/master-password.md)
+- [Flows](flows-and-operations.md)
+- [Master password](master-password.md)

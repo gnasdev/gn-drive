@@ -29,4 +29,4 @@ Hand-editing `internal/webui/dist` is not supported; regenerate from `frontend/`
 
 ## Source SPA
 
-`frontend/` — see [frontend/SPEC.md](../../frontend/SPEC.md) and [Workspace feature](/features/workspace-portal.md).
+`frontend/` — see [frontend/SPEC.md](../../frontend/SPEC.md) and [Workspace feature](../features/workspace-portal.md).

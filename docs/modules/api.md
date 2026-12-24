@@ -51,5 +51,5 @@ In-memory token set (`sessionAdd` / `sessionValid`). Process restart invalidates
 
 ## Related
 
-- [API conventions](/shared/api-conventions.md)
-- [Master password](/features/master-password.md)
+- [API conventions](../shared/api-conventions.md)
+- [Master password](../features/master-password.md)

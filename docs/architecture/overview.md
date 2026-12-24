@@ -103,6 +103,6 @@ Primary web workflow uses **flows + operations**. Profiles remain for CLI one-sh
 
 ## Related
 
-- [Overview](/overview.md)
-- [API module](/modules/api.md)
-- [App module](/modules/app.md)
+- [Overview](../overview.md)
+- [API module](../modules/api.md)
+- [App module](../modules/app.md)

@@ -34,5 +34,5 @@ When enabled, a health writer updates `service.health` in the config directory o
 
 ## Related
 
-- [Service module](/modules/service.md)
-- [CLI](/modules/cli.md)
+- [Service module](../modules/service.md)
+- [CLI](../modules/cli.md)

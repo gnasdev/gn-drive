@@ -43,5 +43,5 @@ Invoke the system `rclone` binary with a dedicated config path; parse JSON stats
 
 ## Related
 
-- [Sync engine](/modules/syncengine.md)
-- [Remotes feature](/features/remotes.md)
+- [Sync engine](syncengine.md)
+- [Remotes feature](../features/remotes.md)

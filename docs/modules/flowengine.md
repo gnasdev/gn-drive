@@ -32,5 +32,5 @@ Run a flow's operations **in order** via syncengine; support cancel; retain last
 
 ## Related
 
-- [Flows feature](/features/flows-and-operations.md)
-- [Sync engine](/modules/syncengine.md)
+- [Flows feature](../features/flows-and-operations.md)
+- [Sync engine](syncengine.md)

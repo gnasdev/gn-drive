@@ -32,4 +32,4 @@ Also writes `service.health` JSON periodically when running with health writer a
 
 ## Related
 
-- [Service mode feature](/features/service-mode.md)
+- [Service mode feature](../features/service-mode.md)

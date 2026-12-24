@@ -33,5 +33,5 @@ Execute board graphs: topo-sort edges into layers, run edges (optionally concurr
 
 ## Related
 
-- [CLI module](/modules/cli.md)
-- [Data models](/shared/data-models.md)
+- [CLI module](cli.md)
+- [Data models](../shared/data-models.md)

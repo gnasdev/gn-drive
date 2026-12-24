@@ -44,5 +44,5 @@ Password protects local at-rest data; it is not multi-user auth over a network.
 
 ## Related
 
-- [Auth module](/modules/auth.md)
-- [API conventions](/shared/api-conventions.md)
+- [Auth module](../modules/auth.md)
+- [API conventions](../shared/api-conventions.md)

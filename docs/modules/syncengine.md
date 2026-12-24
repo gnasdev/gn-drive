@@ -33,5 +33,5 @@ Engines may be constructed before store open; `AttachStore` wires store + rclone
 
 ## Related
 
-- [Flow engine](/modules/flowengine.md)
-- [Rclone](/modules/rclone.md)
+- [Flow engine](flowengine.md)
+- [Rclone](rclone.md)

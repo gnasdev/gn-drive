@@ -46,6 +46,6 @@ Construct and own the process graph for both portal (`run`) and one-shot CLI com
 
 ## Related
 
-- [Architecture](/architecture/overview.md)
-- [Auth](/modules/auth.md)
-- [API](/modules/api.md)
+- [Architecture](../architecture/overview.md)
+- [Auth](auth.md)
+- [API](api.md)

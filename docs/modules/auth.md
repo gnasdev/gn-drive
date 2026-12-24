@@ -45,5 +45,5 @@ Optional master password, at-rest encryption of SQLite DB and `rclone.conf`, unl
 
 ## Related
 
-- [Master password feature](/features/master-password.md)
-- [App module](/modules/app.md)
+- [Master password feature](../features/master-password.md)
+- [App module](app.md)

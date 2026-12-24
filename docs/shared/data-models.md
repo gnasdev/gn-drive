@@ -92,5 +92,5 @@ Not persisted as first-class rows for every UI poll; `syncengine` holds active t
 
 ## Related
 
-- [API conventions](/shared/api-conventions.md)
-- [Store module](/modules/store.md)
+- [API conventions](api-conventions.md)
+- [Store module](../modules/store.md)

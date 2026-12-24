@@ -32,5 +32,5 @@ Path browsing for pickers: `GET /operations/fs`.
 
 ## Related
 
-- [Rclone module](/modules/rclone.md)
-- [Workspace](/features/workspace-portal.md)
+- [Rclone module](../modules/rclone.md)
+- [Workspace](workspace-portal.md)

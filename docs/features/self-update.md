@@ -20,5 +20,5 @@ Downloads the matching platform artifact from GitHub Releases and swaps the bina
 
 ## Related
 
-- [CLI](/modules/cli.md)
+- [CLI](../modules/cli.md)
 - Release workflow: `.github/workflows/release.yml`

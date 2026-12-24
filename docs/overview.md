@@ -73,7 +73,7 @@ Config directory: `~/.config/gn-drive/` (Linux: `$XDG_CONFIG_HOME/gn-drive` when
 
 ## Related
 
-- [Architecture](/architecture/overview.md)
-- [API conventions](/shared/api-conventions.md)
-- [Workspace feature](/features/workspace-portal.md)
+- [Architecture](architecture/overview.md)
+- [API conventions](shared/api-conventions.md)
+- [Workspace feature](features/workspace-portal.md)
 - [Developer guide](../DEVELOPER.md)

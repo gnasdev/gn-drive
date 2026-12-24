@@ -80,5 +80,5 @@ Reflects `Origin` when present; allows credentials. Intended for local tooling, 
 
 ## Related
 
-- [API module](/modules/api.md)
-- [Master password feature](/features/master-password.md)
+- [API module](../modules/api.md)
+- [Master password feature](../features/master-password.md)

@@ -39,5 +39,5 @@ Package: `cmd/gn-drive`.
 
 ## Related
 
-- [App](/modules/app.md)
+- [App](app.md)
 - [README usage](../../README.md)
