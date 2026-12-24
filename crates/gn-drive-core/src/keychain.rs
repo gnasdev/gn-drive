@@ -57,19 +57,29 @@ fn map_err(e: security_framework::base::Error) -> SecureStoreError {
     }
 }
 
+/// The app never raises a keychain dialog: what macOS would ask about is
+/// refused, and the user is asked for the master password instead.
+#[cfg(target_os = "macos")]
+fn quietly() -> Option<security_framework::os::macos::keychain::KeychainUserInteractionLock> {
+    security_framework::os::macos::keychain::SecKeychain::disable_user_interaction().ok()
+}
+
 #[cfg(target_os = "macos")]
 impl SecureStore for KeychainStore {
     fn get(&self, account: &str) -> Result<Vec<u8>, SecureStoreError> {
+        let _quiet = quietly();
         security_framework::passwords::get_generic_password(&self.service, account).map_err(map_err)
     }
 
     fn set(&self, account: &str, value: &[u8]) -> Result<(), SecureStoreError> {
         // Updates the existing item or adds a new one.
+        let _quiet = quietly();
         security_framework::passwords::set_generic_password(&self.service, account, value)
             .map_err(map_err)
     }
 
     fn delete(&self, account: &str) -> Result<(), SecureStoreError> {
+        let _quiet = quietly();
         match security_framework::passwords::delete_generic_password(&self.service, account) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),

@@ -72,6 +72,10 @@ impl FlowEngine {
         *self.sync.lock() = None;
     }
 
+    pub fn has_runs(&self) -> bool {
+        !self.state.lock().runs.is_empty()
+    }
+
     pub fn is_running(&self, flow_id: &str) -> bool {
         self.state.lock().runs.contains_key(flow_id)
     }

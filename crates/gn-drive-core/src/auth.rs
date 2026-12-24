@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Holds the random part of the keychain account.
+const KEY_ID_FILE: &str = "keychain-item";
+
 const MAX_ATTEMPTS_BEFORE_DELAY: i64 = 3;
 const MAX_ATTEMPTS_BEFORE_LOCK: i64 = 10;
 const LOCKOUT_DURATION_SECS: i64 = 5 * 60;
@@ -42,6 +45,13 @@ pub enum AuthError {
     PasswordTooShort,
     #[error("auth: another program has the GN Drive database open; close it and lock again")]
     DatabaseInUse,
+    #[error("auth: {0}. Nothing was changed.")]
+    Damaged(String),
+    #[error("auth: could not remove the unencrypted {name}: {source}. Still unlocked.")]
+    PlaintextNotRemoved {
+        name: String,
+        source: std::io::Error,
+    },
     #[error("auth: database: {0}")]
     Database(rusqlite::Error),
     #[error("{0}")]
@@ -99,6 +109,8 @@ pub struct AuthStatus {
     pub locked_at: Option<DateTime<Utc>>,
     pub enabled: bool,
     pub lockout: LockoutStatus,
+    /// Locked, but settings are on disk unencrypted.
+    pub plaintext_left: bool,
 }
 
 struct State {
@@ -117,7 +129,7 @@ pub struct AuthService {
     config_dir: PathBuf,
     logger: Logger,
     key_store: Option<Arc<dyn SecureStore>>,
-    key_account: String,
+    key_prefix: String,
     sleep: Mutex<SleepFn>,
 }
 
@@ -132,10 +144,8 @@ impl AuthService {
         }
         let config_dir_p = PathBuf::from(config_dir);
         let auth_file = config_dir_p.join("auth.json");
-        let auth_data = fs::read(&auth_file)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<AuthData>(&b).ok())
-            .unwrap_or_default();
+        // Before anything on disk is touched.
+        let auth_data = read_auth_data(&config_dir_p)?;
 
         let svc = AuthService {
             state: Mutex::new(State {
@@ -148,7 +158,7 @@ impl AuthService {
             config_dir: config_dir_p,
             logger: logger.clone(),
             key_store,
-            key_account: remembered_key_account(config_dir),
+            key_prefix: remembered_key_prefix(config_dir),
             sleep: Mutex::new(Arc::new(std::thread::sleep)),
         };
 
@@ -179,9 +189,16 @@ impl AuthService {
         *self.sleep.lock() = Arc::new(f);
     }
 
-    /// Account name under which the remembered key is stored.
-    pub fn key_account(&self) -> &str {
-        &self.key_account
+    /// Account name under which the remembered key is stored, if one is.
+    pub fn key_account(&self) -> Option<String> {
+        let id = fs::read_to_string(self.config_dir.join(KEY_ID_FILE)).ok()?;
+        Some(format!("{}/{}", self.key_prefix, id.trim()))
+    }
+
+    /// The account Swift and earlier builds used. Never read: an item another
+    /// program saved may refuse to be changed, and reading it asks the user.
+    fn legacy_key_account(&self) -> String {
+        self.key_prefix.replacen("/v2/", "/v1/", 1)
     }
 
     pub fn is_setup(&self) -> bool {
@@ -222,6 +239,11 @@ impl AuthService {
             locked_at: st.locked_at,
             enabled: st.auth_data.enabled,
             lockout: lockout_status_locked(&st.auth_data),
+            plaintext_left: st.auth_data.enabled
+                && !st.unlocked
+                && CONFIG_FILES
+                    .iter()
+                    .any(|n| self.config_dir.join(n).is_file()),
         }
     }
 
@@ -459,9 +481,18 @@ impl AuthService {
                     &[("file", name)],
                 );
             } else {
-                let _ = fs::remove_file(&enc);
-                self.logger
-                    .warn("auth: crash recovery - removed .enc", &[("file", name)]);
+                // Never delete encrypted data: keep it under another name.
+                let mut aside = with_suffix(&enc, ".orphan");
+                let mut n = 1;
+                while aside.exists() {
+                    n += 1;
+                    aside = with_suffix(&enc, &format!(".orphan{n}"));
+                }
+                let _ = fs::rename(&enc, &aside);
+                self.logger.warn(
+                    "auth: no password is set; an encrypted file was set aside",
+                    &[("file", name)],
+                );
             }
         }
     }
@@ -529,9 +560,32 @@ impl AuthService {
         if let Some(dir) = &files {
             let _ = dir.sync_all();
         }
+        // Rename first: it either works for every file or is undone, so the
+        // app never says "locked" with a plaintext file still in place.
+        let aside = |src: &Path| {
+            let name = src.file_name().unwrap_or_default().to_string_lossy();
+            src.with_file_name(format!(".{name}.lock.tmp"))
+        };
+        for (i, src) in sources.iter().enumerate() {
+            if let Err(source) = fs::rename(src, aside(src)) {
+                let undone = sources[..i]
+                    .iter()
+                    .all(|done| fs::rename(aside(done), done).is_ok());
+                // The next start removes files set aside, so an `.enc` may go
+                // only when every plaintext file is back.
+                for src in sources.iter().filter(|_| undone) {
+                    let _ = fs::remove_file(with_suffix(src, ".enc"));
+                }
+                let name = src.file_name().unwrap_or_default();
+                return Err(AuthError::PlaintextNotRemoved {
+                    name: name.to_string_lossy().into_owned(),
+                    source,
+                });
+            }
+        }
         for src in &sources {
-            // Both copies are complete here, and the next start keeps `.enc`.
-            if let Err(e) = fs::remove_file(src) {
+            if let Err(e) = fs::remove_file(aside(src)) {
+                // The next start removes it.
                 self.logger
                     .error_err("auth: plaintext not removed on lock", &e, &[]);
             }
@@ -559,8 +613,16 @@ impl AuthService {
                 let enc = with_suffix(base, ".enc");
                 crypto::decrypt_file(&path_str(&enc), &path_str(&temp(base)), key)?;
             }
+            // Every file is in place before any `.enc` goes.
+            for (i, base) in bases.iter().enumerate() {
+                if let Err(e) = fs::rename(temp(base), base) {
+                    for done in &bases[..i] {
+                        let _ = fs::remove_file(done);
+                    }
+                    return Err(e.into());
+                }
+            }
             for base in &bases {
-                fs::rename(temp(base), base)?;
                 let _ = fs::remove_file(with_suffix(base, ".enc"));
             }
             Ok(())
@@ -603,20 +665,23 @@ impl AuthService {
         if !self.has_encrypted_config() {
             return;
         }
-        let Ok(mut key) = ks.get(&self.key_account) else {
+        let Some(account) = self.key_account() else {
+            return;
+        };
+        let Ok(mut key) = ks.get(&account) else {
             return;
         };
         if key.len() != argon2id::KEY_LENGTH {
             self.logger
                 .warn("auth: remembered key has invalid length", &[]);
-            let _ = ks.delete(&self.key_account);
+            let _ = self.forget_remembered_key();
             return;
         }
         if let Err(e) = self.decrypt_config_files(&key) {
             crypto::zero_bytes(&mut key);
             self.logger
                 .warn_err("auth: remembered key could not decrypt config", &e, &[]);
-            let _ = ks.delete(&self.key_account);
+            let _ = self.forget_remembered_key();
             return;
         }
         st.enc_key = Some(key);
@@ -628,17 +693,72 @@ impl AuthService {
         let Some(ks) = &self.key_store else {
             return;
         };
-        if let Err(e) = ks.set(&self.key_account, key) {
+        let current = self.key_account();
+        if let Some(account) = &current
+            && ks.set(account, key).is_ok()
+        {
+            return;
+        }
+        // No item yet, or one this build may not change (another program or an
+        // earlier signature saved it): take a new name.
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let account = format!("{}/{id}", self.key_prefix);
+        if let Err(e) = ks.set(&account, key) {
+            self.logger.warn_err("auth: store remembered key", &e, &[]);
+            return;
+        }
+        if let Err(e) = crypto::write_atomic_0600(&self.config_dir.join(KEY_ID_FILE), id.as_bytes())
+        {
             self.logger.warn_err("auth: store remembered key", &e, &[]);
         }
     }
 
+    /// After this the app no longer unlocks by itself, even when the keychain
+    /// refuses to delete the item: its name is what gets forgotten.
     fn forget_remembered_key(&self) -> Result<(), AuthError> {
+        let account = self.key_account();
+        match fs::remove_file(self.config_dir.join(KEY_ID_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
         if let Some(ks) = &self.key_store {
-            ks.delete(&self.key_account)?;
+            for name in account.into_iter().chain([self.legacy_key_account()]) {
+                if let Err(e) = ks.delete(&name) {
+                    self.logger
+                        .warn_err("auth: keychain item not deleted", &e, &[]);
+                }
+            }
         }
         Ok(())
     }
+}
+
+fn read_auth_data(config_dir: &Path) -> Result<AuthData, AuthError> {
+    let file = config_dir.join("auth.json");
+    let damaged = |what: &str| {
+        AuthError::Damaged(format!(
+            "{what}. Restore auth.json from a backup of {}",
+            config_dir.display()
+        ))
+    };
+    let data = match fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice::<AuthData>(&bytes)
+            .map_err(|_| damaged("auth.json is damaged"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => AuthData::default(),
+        Err(e) => return Err(damaged(&format!("auth.json cannot be read ({e})"))),
+    };
+    if data.enabled {
+        if argon2id::extract_salt(&data.password_hash).is_err() {
+            return Err(damaged("auth.json holds no usable password"));
+        }
+    } else if CONFIG_FILES.iter().any(|name| {
+        config_dir.join(format!("{name}.enc")).exists() && !config_dir.join(name).exists()
+    }) {
+        return Err(damaged(
+            "there are encrypted settings but auth.json holds no password",
+        ));
+    }
+    Ok(data)
 }
 
 /// Put everything in the write-ahead log into the database file and prove that
@@ -757,10 +877,10 @@ pub fn standardizing_path(path: &str) -> String {
 }
 
 /// `remember-unlock/v1/` + sha256 hex of the standardized config dir.
-pub fn remembered_key_account(config_dir: &str) -> String {
+pub fn remembered_key_prefix(config_dir: &str) -> String {
     let canonical = standardizing_path(config_dir);
     format!(
-        "remember-unlock/v1/{}",
+        "remember-unlock/v2/{}",
         hex::encode(Sha256::digest(canonical.as_bytes()))
     )
 }
@@ -823,6 +943,14 @@ mod tests {
 
     fn exists(t: &tempfile::TempDir, n: &str) -> bool {
         t.path().join(n).exists()
+    }
+
+    /// A remembered key as a previous process would have left it.
+    fn seed_key(t: &tempfile::TempDir, ks: &MemorySecureStore, key: &[u8]) -> String {
+        fs::write(t.path().join(KEY_ID_FILE), "seeded").unwrap();
+        let account = format!("{}/seeded", remembered_key_prefix(&d(t)));
+        ks.set(&account, key).unwrap();
+        account
     }
 
     const RC: &str = "[gdrive]\ntype = drive\n";
@@ -899,7 +1027,7 @@ mod tests {
             Err(AuthError::AlreadySetup)
         ));
         // key remembered, raw 32 bytes
-        assert_eq!(ks.get(s.key_account()).unwrap().len(), 32);
+        assert_eq!(ks.get(&s.key_account().unwrap()).unwrap().len(), 32);
         // auth.json 0600
         #[cfg(unix)]
         {
@@ -919,7 +1047,7 @@ mod tests {
         assert!(!exists(&t, "gn-drive.db-wal") && !exists(&t, "gn-drive.db-shm"));
         assert!(s.has_encrypted_config());
         // lock() forgets remembered key
-        assert_eq!(ks.get(s.key_account()), Err(SecureStoreError::NotFound));
+        assert_eq!(s.key_account(), None);
 
         assert!(matches!(s.unlock("nope"), Err(AuthError::InvalidPassword)));
         assert_eq!(s.lockout_status().failed_attempts, 1);
@@ -1164,14 +1292,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_json_means_open() {
-        let t = dir();
-        fs::write(t.path().join("auth.json"), "{not json").unwrap();
-        let s = new_svc(&t, None);
-        assert!(!s.is_setup() && s.is_unlocked());
-    }
-
-    #[test]
     fn app_settings_preserved_on_setup() {
         let t = dir();
         let s = new_svc(&t, None);
@@ -1238,7 +1358,7 @@ mod tests {
             assert!(!s.is_unlocked());
             assert!(exists(&t, "rclone.conf.enc") && !exists(&t, "rclone.conf"));
             // key still remembered after suspend
-            assert_eq!(ks.get(s.key_account()).unwrap().len(), 32);
+            assert_eq!(ks.get(&s.key_account().unwrap()).unwrap().len(), 32);
         }
         let s2 = new_svc(&t, Some(ks.clone()));
         assert!(s2.is_unlocked());
@@ -1247,7 +1367,7 @@ mod tests {
         // Resumed service can lock again with the resumed key.
         s2.lock().unwrap();
         assert!(exists(&t, "rclone.conf.enc"));
-        assert_eq!(ks.get(s2.key_account()), Err(SecureStoreError::NotFound));
+        assert_eq!(s2.key_account(), None);
         let s3 = new_svc(&t, Some(ks));
         assert!(!s3.is_unlocked());
     }
@@ -1257,11 +1377,11 @@ mod tests {
         let t = dir();
         write_auth(&t, &seeded(0, ""));
         let ks = mem();
-        ks.set(&remembered_key_account(&d(&t)), &[7u8; 32]).unwrap();
+        let account = seed_key(&t, &ks, &[7u8; 32]);
         let s = new_svc(&t, Some(ks.clone()));
         assert!(!s.is_unlocked());
         // key untouched
-        assert!(ks.get(s.key_account()).is_ok());
+        assert!(ks.get(&account).is_ok());
     }
 
     #[test]
@@ -1270,10 +1390,10 @@ mod tests {
         write_auth(&t, &seeded(0, ""));
         fs::write(t.path().join("rclone.conf.enc"), vec![0u8; 64]).unwrap();
         let ks = mem();
-        ks.set(&remembered_key_account(&d(&t)), &[1u8; 5]).unwrap();
+        let account = seed_key(&t, &ks, &[1u8; 5]);
         let s = new_svc(&t, Some(ks.clone()));
         assert!(!s.is_unlocked());
-        assert_eq!(ks.get(s.key_account()), Err(SecureStoreError::NotFound));
+        assert_eq!(ks.get(&account), Err(SecureStoreError::NotFound));
     }
 
     #[test]
@@ -1290,10 +1410,10 @@ mod tests {
         )
         .unwrap();
         let ks = mem();
-        ks.set(&remembered_key_account(&d(&t)), &[1u8; 32]).unwrap();
+        let account = seed_key(&t, &ks, &[1u8; 32]);
         let s = new_svc(&t, Some(ks.clone()));
         assert!(!s.is_unlocked());
-        assert_eq!(ks.get(s.key_account()), Err(SecureStoreError::NotFound));
+        assert_eq!(ks.get(&account), Err(SecureStoreError::NotFound));
         assert!(exists(&t, "rclone.conf.enc"));
     }
 
@@ -1364,15 +1484,15 @@ mod tests {
     }
 
     #[test]
-    fn remembered_key_account_format() {
-        let a = remembered_key_account("/tmp/x/../y/");
+    fn remembered_key_prefix_format() {
+        let a = remembered_key_prefix("/tmp/x/../y/");
         let expect = format!(
-            "remember-unlock/v1/{}",
+            "remember-unlock/v2/{}",
             hex::encode(Sha256::digest(b"/tmp/y"))
         );
         assert_eq!(a, expect);
-        assert_eq!(a.len(), "remember-unlock/v1/".len() + 64);
-        assert_eq!(remembered_key_account("/tmp/y//"), a);
+        assert_eq!(a.len(), "remember-unlock/v2/".len() + 64);
+        assert_eq!(remembered_key_prefix("/tmp/y//"), a);
     }
 
     #[test]
@@ -1576,5 +1696,219 @@ mod tests {
             }
             assert_eq!(read(&t, "rclone.conf"), RC);
         }
+    }
+    // --- Review points: damaged auth.json, failed lock and unlock, keychain -
+
+    /// A folder locked with "secret" (the shared hash).
+    fn locked_dir() -> tempfile::TempDir {
+        let t = dir();
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        write_auth(&t, &seeded(0, ""));
+        let s = new_svc(&t, None);
+        s.unlock("secret").unwrap();
+        s.lock().unwrap();
+        assert!(exists(&t, "rclone.conf.enc") && !exists(&t, "rclone.conf"));
+        t
+    }
+
+    fn snapshot(t: &tempfile::TempDir) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = fs::read_dir(t.path())
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name, fs::read(e.path()).unwrap_or_default())
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn a_damaged_auth_json_refuses_and_keeps_every_file() {
+        for damage in [
+            "",
+            "not json",
+            r#"{"enabled":true}"#,
+            r#"{"enabled":true,"password_hash":"x"}"#,
+        ] {
+            // With and without a plaintext copy beside the encrypted one.
+            for plain in [false, true] {
+                let t = locked_dir();
+                fs::write(t.path().join("auth.json"), damage).unwrap();
+                if plain {
+                    fs::write(t.path().join("rclone.conf"), "newer").unwrap();
+                }
+                let before = snapshot(&t);
+                let opened = AuthService::new(&d(&t), &log(), None);
+                assert!(opened.is_err(), "{damage:?} {plain}: opened");
+                assert_eq!(snapshot(&t), before, "{damage:?} {plain}: files changed");
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_auth_json_beside_encrypted_files_refuses() {
+        let t = locked_dir();
+        fs::remove_file(t.path().join("auth.json")).unwrap();
+        let before = snapshot(&t);
+        assert!(AuthService::new(&d(&t), &log(), None).is_err());
+        assert_eq!(snapshot(&t), before);
+    }
+
+    #[test]
+    fn a_stray_enc_without_a_password_is_set_aside_not_deleted() {
+        let t = locked_dir();
+        let enc = fs::read(t.path().join("rclone.conf.enc")).unwrap();
+        fs::remove_file(t.path().join("auth.json")).unwrap();
+        fs::write(t.path().join("rclone.conf"), "live").unwrap();
+        let s = new_svc(&t, None);
+        assert!(s.is_unlocked() && !s.is_setup());
+        assert_eq!(read(&t, "rclone.conf"), "live");
+        assert_eq!(
+            fs::read(t.path().join("rclone.conf.enc.orphan")).unwrap(),
+            enc
+        );
+    }
+
+    fn chflags(flag: &str, path: &Path) {
+        let ok = std::process::Command::new("/usr/bin/chflags")
+            .arg(flag)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    }
+
+    #[test]
+    fn a_lock_that_cannot_remove_plaintext_fails_and_stays_unlocked() {
+        let t = dir();
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        let db = t.path().join("gn-drive.db");
+        fs::write(&db, "not sqlite").unwrap();
+        write_auth(&t, &seeded(0, ""));
+        let s = new_svc(&t, None);
+        s.unlock("secret").unwrap();
+        chflags("uchg", &db);
+        let locked = s.lock();
+        chflags("nouchg", &db);
+        assert!(locked.is_err(), "said locked with plaintext on disk");
+        assert!(s.is_unlocked());
+        assert_eq!(read(&t, "rclone.conf"), RC);
+        assert_eq!(read(&t, "gn-drive.db"), "not sqlite");
+        assert!(!exists(&t, "rclone.conf.enc") && !exists(&t, "gn-drive.db.enc"));
+        s.lock().unwrap();
+    }
+
+    #[test]
+    fn an_unlock_stopped_halfway_leaves_no_plaintext() {
+        let t = dir();
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        fs::write(t.path().join("gn-drive.db"), "not sqlite").unwrap();
+        write_auth(&t, &seeded(0, ""));
+        let s = new_svc(&t, None);
+        s.unlock("secret").unwrap();
+        s.lock().unwrap();
+        // The second file cannot be put in place.
+        fs::create_dir_all(t.path().join("gn-drive.db/in-the-way")).unwrap();
+        assert!(s.unlock("secret").is_err());
+        assert!(!s.is_unlocked());
+        assert!(
+            !exists(&t, "rclone.conf"),
+            "plaintext left after a failed unlock"
+        );
+        assert!(exists(&t, "rclone.conf.enc") && exists(&t, "gn-drive.db.enc"));
+    }
+
+    #[test]
+    fn a_locked_folder_with_plaintext_says_so() {
+        let t = dir();
+        write_auth(&t, &seeded(0, ""));
+        assert!(!new_svc(&t, None).status().plaintext_left);
+        // What a killed, unlocked app leaves behind.
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        let s = new_svc(&t, None);
+        assert!(s.status().plaintext_left);
+        s.unlock("secret").unwrap();
+        assert!(!s.status().plaintext_left);
+    }
+
+    /// What macOS does with an item another program saved (`errSecInvalidOwnerEdit`):
+    /// it can be neither replaced nor deleted.
+    #[derive(Default)]
+    struct OwnedElsewhere {
+        items: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        foreign: Mutex<std::collections::HashSet<String>>,
+    }
+
+    impl OwnedElsewhere {
+        fn refuse_everything_stored(&self) {
+            let names: Vec<String> = self.items.lock().keys().cloned().collect();
+            self.foreign.lock().extend(names);
+        }
+    }
+
+    impl SecureStore for OwnedElsewhere {
+        fn get(&self, account: &str) -> Result<Vec<u8>, SecureStoreError> {
+            self.items
+                .lock()
+                .get(account)
+                .cloned()
+                .ok_or(SecureStoreError::NotFound)
+        }
+        fn set(&self, account: &str, value: &[u8]) -> Result<(), SecureStoreError> {
+            if self.foreign.lock().contains(account) {
+                return Err(SecureStoreError::Os(-25244));
+            }
+            self.items.lock().insert(account.into(), value.to_vec());
+            Ok(())
+        }
+        fn delete(&self, account: &str) -> Result<(), SecureStoreError> {
+            if self.foreign.lock().contains(account) {
+                return Err(SecureStoreError::Os(-25244));
+            }
+            self.items.lock().remove(account);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_keychain_item_that_cannot_be_changed_does_not_block_anything() {
+        let t = dir();
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        write_auth(&t, &seeded(0, ""));
+        let ks = Arc::new(OwnedElsewhere::default());
+        let open = || {
+            let s =
+                AuthService::new(&d(&t), &log(), Some(ks.clone() as Arc<dyn SecureStore>)).unwrap();
+            s.set_sleep(|_| {});
+            s
+        };
+        let s = open();
+        s.unlock("secret").unwrap();
+        ks.refuse_everything_stored();
+
+        s.lock().expect("lock");
+        assert!(!s.is_unlocked());
+        assert!(
+            !open().is_unlocked(),
+            "the old key must not unlock a locked folder"
+        );
+
+        // Remembering still works afterwards, under a new name.
+        s.unlock("secret").unwrap();
+        s.suspend();
+        let resumed = open();
+        assert!(resumed.is_unlocked());
+        resumed.suspend();
+
+        ks.refuse_everything_stored();
+        let s = open();
+        s.change_password("secret", "other-pw")
+            .expect("change password");
+        s.lock().expect("lock after change");
+        s.unlock("other-pw").unwrap();
+        s.remove_password("other-pw").expect("remove password");
     }
 }
