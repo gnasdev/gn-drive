@@ -1,3 +1,7 @@
-//! Release version. Overwritten by packaging scripts; keep "dev" in the repo.
+//! Release version. Packaging sets `GN_DRIVE_VERSION` when it compiles; any
+//! other build says "dev".
 
-pub const CURRENT: &str = "dev";
+pub const CURRENT: &str = match option_env!("GN_DRIVE_VERSION") {
+    Some(version) => version,
+    None => "dev",
+};

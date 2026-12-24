@@ -184,9 +184,9 @@ pub(crate) fn compact_back(cx: &mut Context<GnDriveWindow>) -> Option<AnyElement
 }
 
 /// The version of this build: a release number, or "dev" from the repo.
-#[cfg(all(any(test, feature = "devtools"), feature = "core"))]
+#[cfg(feature = "core")]
 pub(crate) const BUILD_VERSION: &str = gn_drive_core::build_version::CURRENT;
-#[cfg(all(any(test, feature = "devtools"), not(feature = "core")))]
+#[cfg(not(feature = "core"))]
 pub(crate) const BUILD_VERSION: &str = "dev";
 
 /// A short version for the status bar, or nothing when the engine has not
@@ -492,6 +492,8 @@ pub(crate) struct GnDriveWindow {
     pub(crate) logs: Option<LogsPage>,
     pub(crate) history: Vec<HistoryEntry>,
     pub(crate) update: Option<UpdateCheck>,
+    /// The one look for a new version this launch has been made.
+    update_looked: bool,
     pub(crate) update_text: String,
     pub(crate) update_url: String,
     pub(crate) settings_error: Option<String>,
@@ -938,6 +940,7 @@ impl GnDriveWindow {
             logs: None,
             history: Vec::new(),
             update: None,
+            update_looked: false,
             update_text: String::new(),
             update_url: String::new(),
             settings_error: None,
@@ -2187,6 +2190,10 @@ impl GnDriveWindow {
     }
 
     fn apply_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        if look_for_update(BUILD_VERSION, self.update_looked) {
+            self.update_looked = true;
+            self.check_update(cx);
+        }
         let was_locked = self.locked();
         self.load_error = None;
         let locked = snapshot.locked;
@@ -4308,6 +4315,13 @@ impl GnDriveWindow {
             .into_any_element()
     }
 
+    /// The newer release the check found, when there is a page to send the
+    /// reader to.
+    fn new_version(&self) -> Option<&str> {
+        let update = self.update.as_ref()?;
+        (update.update_available && !self.update_url.is_empty()).then_some(&update.latest)
+    }
+
     fn status_bar(&mut self, cx: &mut Context<Self>) -> StatusBar {
         let cancelling = self
             .runtime
@@ -4335,6 +4349,18 @@ impl GnDriveWindow {
             .items_center()
             .gap_2()
             .children(self.is_mock().then(|| chip(t("Demo data"), Tone::Warn)))
+            .children(self.new_version().map(|version| {
+                let url = self.update_url.clone();
+                tip_button(
+                    "status-update",
+                    "globe",
+                    tf("Version {version} is out", &[("version", &version)]),
+                    t("Open the release page in your web browser"),
+                    None,
+                    Look::Primary,
+                    move |_, _, _| ns_ui::open_url(&url),
+                )
+            }))
             .child(tip_icon(
                 "status-lock",
                 "eye-off",
@@ -4734,6 +4760,22 @@ fn discover_exec_path() -> String {
         }
     }
     "gn-drive".into()
+}
+
+/// A released build looks once per launch. A dev build has no version to
+/// compare, and must not reach the network on its own.
+fn look_for_update(version: &str, looked: bool) -> bool {
+    !looked && version != "dev"
+}
+
+#[cfg(test)]
+mod update_tests {
+    #[test]
+    fn only_a_released_build_looks_for_updates_and_only_once() {
+        assert!(super::look_for_update("0.7.0", false));
+        assert!(!super::look_for_update("0.7.0", true));
+        assert!(!super::look_for_update("dev", false));
+    }
 }
 
 /// Every menu and item title in the current language.
