@@ -276,6 +276,19 @@ impl SyncEngine {
         *self.inner.rclone.lock() = None;
     }
 
+    /// Detach unless a sync is running. No run can start in between.
+    pub fn detach_if_idle(&self) -> bool {
+        let _admit = self.inner.admit.lock();
+        {
+            let g = self.inner.active.lock();
+            if !g.tasks.is_empty() || !g.busy.is_empty() {
+                return false;
+            }
+        }
+        self.detach();
+        true
+    }
+
     pub fn start(&self) {
         let _life = self.inner.life.lock();
         if self
@@ -477,7 +490,8 @@ impl Inner {
         }
 
         let _admit = self.admit.lock();
-        if !self.is_running() {
+        // Without rclone (locked) a run would do nothing and report success.
+        if !self.is_running() || self.rclone.lock().is_none() {
             self.active.lock().busy.remove(busy_key);
             return Err(SyncEngineError::NotRunning);
         }
@@ -630,7 +644,12 @@ impl Inner {
                     ("err", &raw_log),
                 ],
             );
-            let hist_err = truncate_string(&raw, 1000);
+            // History shows rclone's reason when it gave one; the full command
+            // line and output are in the log.
+            let hist_err = match rclone_reason(&err.result.stderr) {
+                Some(_) if !msg.is_empty() => msg.clone(),
+                _ => truncate_string(&raw, 1000),
+            };
             task.set_ended_at(ended_at);
             self.save_history(&history_done(
                 &task,

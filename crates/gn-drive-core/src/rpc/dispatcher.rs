@@ -633,12 +633,55 @@ impl Dispatcher {
             }
             Err(e) => return Err(e.into()),
         }
-        self.container.after_unlock()?;
+        if let Err(error) = self.container.after_unlock() {
+            // A failed unlock must not leave the settings in plaintext.
+            self.container.before_lock();
+            let error = RpcError::from(error);
+            return Err(match self.container.auth.lock() {
+                Ok(()) => error,
+                Err(e) => RpcError::new(
+                    &error.code,
+                    format!(
+                        "{} The settings could not be locked again and are still unencrypted: {e}",
+                        error.message
+                    ),
+                ),
+            });
+        }
         self.publish_state(BusEvent::auth_unlocked());
         Ok(json::auth_status(&self.container.auth.status()))
     }
 
+    /// Why the app cannot be locked now. Locking closes the database and
+    /// encrypts `rclone.conf`, so anything still using them has to finish.
+    fn lock_blocker(&self) -> Option<RpcError> {
+        let c = &self.container;
+        let signing_in = self
+            .oauth_manager
+            .lock()
+            .as_ref()
+            .is_some_and(|m| m.has_active_session());
+        if signing_in {
+            return Some(RpcError::new(
+                "sync_running",
+                "A sign-in is waiting. Finish or cancel it, then lock.",
+            ));
+        }
+        (c.flow_engine.has_runs() || c.board_engine.has_runs() || !c.sync_engine.detach_if_idle())
+            .then(|| {
+                RpcError::new(
+                    "sync_running",
+                    "A sync is running. Stop it or wait for it to finish, then lock.",
+                )
+            })
+    }
+
     fn auth_lock(&self) -> Res {
+        if self.container.auth.is_setup()
+            && let Some(blocker) = self.lock_blocker()
+        {
+            return Err(blocker);
+        }
         self.container.before_lock();
         let locked = self.container.auth.lock();
         // Refused, or there is no password: the app goes on, so do its data.

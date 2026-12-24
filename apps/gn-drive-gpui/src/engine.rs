@@ -63,6 +63,9 @@ pub struct AuthStatus {
     pub enabled: bool,
     #[serde(default)]
     pub lockout: Lockout,
+    /// Locked, but settings are on disk unencrypted.
+    #[serde(default)]
+    pub plaintext_left: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -674,6 +677,9 @@ pub(crate) trait Backend: Send + Sync {
     }
     /// Retry after a fatal startup condition (instance busy, engine missing).
     fn retry(&self) {}
+    /// Stop the background service that holds the engine, then start here. The
+    /// service is started again on shutdown.
+    fn stop_service(&self) {}
     fn shutdown(&self);
     fn is_mock(&self) -> bool {
         false
@@ -769,6 +775,10 @@ impl Engine {
     /// Retry after a fatal startup condition (instance busy, engine missing).
     pub fn retry(&self) {
         self.backend.retry();
+    }
+
+    pub fn stop_service(&self) {
+        self.backend.stop_service();
     }
 
     pub fn shutdown(&self) {
@@ -870,5 +880,21 @@ mod tests {
                 holder: Some("service".into()),
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod auth_status_tests {
+    use super::AuthStatus;
+
+    /// The unlock screen warns from this field, so its wire name matters.
+    #[test]
+    fn plaintext_left_is_read_from_the_engine() {
+        let status: AuthStatus = serde_json::from_value(serde_json::json!({
+            "setup": true, "unlocked": false, "lockedAt": null, "enabled": true,
+            "plaintextLeft": true,
+        }))
+        .unwrap();
+        assert!(status.plaintext_left);
     }
 }
