@@ -1,99 +1,81 @@
 # GN Drive
 
-Local-only sync engine and web UI for cloud storage, powered by [rclone](https://rclone.org/). One binary, one process, one port — the sync engine, HTTP API, and Vue 3 SPA share a single process and bind loopback only.
+Local-only sync engine and macOS app for cloud storage, powered by [rclone](https://rclone.org/). Google Drive, Dropbox, OneDrive, iCloud Drive, Yandex Disk, Google Photos and any other rclone provider.
 
-> **Status**: engine and CLI are Rust (`crates/gn-drive-core`, `crates/gn-drive-cli`). The window is the GPUI app in `apps/gn-drive-gpui`, which links `gn-drive-core` in-process. Swift (`Sources/`) stays until the coordinator removes it. Go (`internal/`, `cmd/`) and the Vue SPA are reference only.
+## State of the code
+
+| Part | Status |
+|---|---|
+| Engine and CLI: `crates/gn-drive-core`, `crates/gn-drive-cli` | Current (Rust) |
+| Window: `apps/gn-drive-gpui` | Current (GPUI), links the engine in-process |
+| Swift: `Sources/`, `Tests/`, `Package.swift` | Old, but **releases are still built from it** (up to v0.6.0); removed once releases switch to Rust |
+| Go: `cmd/`, `internal/`; Vue portal: `frontend/` | Reference only |
+
+The Rust engine has no HTTP server and no web UI.
 
 ## Features
 
-- **Multi-cloud sync** — Google Drive, Dropbox, OneDrive, iCloud Drive, Yandex Disk, Google Photos, and [any rclone-supported provider](https://rclone.org/docs/)
-- **Flows & operations** — sequential work units (source → target + action) with optional cron; primary product surface in the web UI
-- **Sync profiles** — named option bags for CLI one-shot sync (`push` / `bi` / `bi-resync`; CLI also supports `pull` / `dry-run`)
-- **Remotes** — manage rclone remotes (list / add / test / delete)
-- **Boards** — DAG of nodes/edges for CLI `gn-drive board` (store + board engine; not shown in the current workspace UI)
-- **File browse** — path pickers via `/api/v1/operations/fs`
-- **Local-only loopback** — web UI and API bind `127.0.0.1` on static port **53241**
-- **Opt-in service** — systemd (Linux), launchd (macOS), SCM (Windows)
-- **Master password** — Argon2id + AES-256-GCM encrypts `rclone.conf` and the SQLite DB at rest; portal mode unlocks in the browser
-- **Self-update** — `gn-drive self-update` or Settings UI
+- **Flows and operations**: sequential work units (source → target + action) with optional cron
+- **Sync profiles**: named option bags for CLI one-shot sync (`push`, `pull`, `bi`, `bi-resync`, `dry-run`)
+- **Remotes**: list, add, test and delete rclone remotes
+- **Boards**: DAG of nodes and edges, CLI `gn-drive board` only (legacy; prefer flows)
+- **Master password**: Argon2id + AES-256-GCM encrypts `rclone.conf` and the SQLite database at rest
+- **Background service**: opt-in, launchd
+- **Self-update**: `gn-drive self-update`
 
-## Tech stack (Rust)
+## Install the latest release
 
-| Component | Technology |
-|-----------|------------|
-| Core | `gn-drive-core` — auth, SQLite, rclone, sync/flow/board, RPC `Dispatcher` |
-| CLI | `gn-drive-cli` — binary `gn-drive` (clap) |
-| UI | GPUI window in `apps/gn-drive-gpui` (path dep on this core) |
-| Database | SQLite via `rusqlite` (bundled) — same schema and file names as Swift |
-| Sync | rclone shell-out behind `RcloneRunner` (tests use `FakeRunner`) |
-| Auth | Argon2id (`$argon2id$v=19$m=65536,t=3,p=4$…`) + AES-256-GCM `[12-byte nonce][ct\|\|tag]` |
+macOS on Apple silicon. The release is the Swift build, not yet the Rust code above. It is not notarized.
 
-Build: `cargo build --workspace` or `task build`. Tests: `cargo test --workspace` or `task test`. SwiftPM remains available as `task swift:build` / `task swift:test` until Swift is removed. Mapping and data-compat notes: [docs/rust-port.md](./docs/rust-port.md).
+- App: download `GNDrive-<version>-macos.zip` from [the latest release](https://github.com/gnasdev/gn-drive/releases/latest). rclone is bundled.
+- CLI with rclone:
 
-## Installation
+```bash
+VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/gnasdev/gn-drive/releases/latest | sed 's#.*/v##')
+curl -fsSLO https://github.com/gnasdev/gn-drive/releases/download/v$VER/gn-drive-$VER-macos-arm64.tar.gz
+curl -fsSLO https://github.com/gnasdev/gn-drive/releases/download/v$VER/gn-drive-$VER-macos-arm64.tar.gz.sha256
+shasum -a 256 -c gn-drive-$VER-macos-arm64.tar.gz.sha256
+tar -xzf gn-drive-$VER-macos-arm64.tar.gz    # gn-drive and rclone
+```
 
-### From source
+Update by installing the newer release the same way: the v0.6.0 `self-update` looks for an asset name the releases do not publish.
 
-### Build locally
+## Build from source
 
 ```bash
 git clone https://github.com/gnasdev/gn-drive.git
 cd gn-drive
-task build          # cargo build --workspace
-task cli:install:dev
+task build             # cargo build --workspace
+task cli:install:dev   # release CLI -> ~/.local/state/gn-drive/dev/bin/gn-drive
+task dev:install       # that, plus "GN Drive Dev.app"
 ```
 
-Requires: Rust 1.95+, rclone on `PATH` at runtime (dev and tests inject a fake). A Swift toolchain is only needed for `task swift:*` and the optional fixture verifier.
+Needs Rust 1.95+, [Task](https://taskfile.dev), and `rclone` on `PATH` to run a real sync. `task dev:install` also needs a checkout of the private `ns-gpui` repository (`NS_GPUI_DIR`, default `~/Github/ngosangns/ns-gpui`), as does any build of the window. Test and check commands are in [DEVELOPER.md](./DEVELOPER.md).
 
 ## Usage
 
 ```bash
-# Diagnose environment
-gn-drive doctor
-
-# Foreground portal (http://127.0.0.1:53241/, opens browser)
-gn-drive run
-
-# Fixed port override (still loopback-only)
-gn-drive run --port 54000
-
-# No browser
-gn-drive run --no-browser
-
-# Background service (opt-in)
-gn-drive service install
+gn-drive doctor                        # diagnose the environment
+gn-drive run                           # engine in the foreground, headless
+gn-drive service install               # opt-in background service
 gn-drive service start
 gn-drive service status
-
-# One-shot sync (no web server)
-gn-drive sync push --profile backup
-gn-drive sync bi --profile workspace
+gn-drive sync push --profile backup    # one-shot sync
 gn-drive sync dry-run --profile backup
-
-# Profiles / remotes / board DAG
 gn-drive profile list
 gn-drive remote list
-gn-drive board <id-or-name>
-
-# Update binary
-gn-drive self-update
+gn-drive self-update --check
 ```
 
-Run `gn-drive <subcommand> --help` for flags.
-
-### Service unlock
-
-Service mode has no UI. Pass the master password at start:
+Run `gn-drive <subcommand> --help` for flags. The service has no UI, so give it the master password at start:
 
 ```bash
-gn-drive run --service --password '…'
-# or
 GN_DRIVE_PASSWORD='…' gn-drive run --service
 ```
 
 ## Configuration
 
-Default config dir: `~/.config/gn-drive/` (Linux honors `XDG_CONFIG_HOME`).
+`~/.config/gn-drive/` (override with `GN_DRIVE_CONFIG_DIR`):
 
 ```text
 gn-drive.db          # SQLite (or .enc when locked)
@@ -104,30 +86,14 @@ gn-drive.lock        # flock advisory lock
 gn-drive.pid         # pid file
 ```
 
-## GPUI window & dev install
-
-The GPUI window (`gn-drive-gpui` in `apps/gn-drive-gpui`) links `gn-drive-core` in-process and calls `Dispatcher::handle` / `subscribe` ([docs/gpui/rpc.md](./docs/gpui/rpc.md)). `gn-drive serve --stdio` is the same protocol on NDJSON. The SwiftUI app stays until the coordinator removes Swift.
-
-```bash
-task cli:install:dev   # release gn-drive -> ~/.local/state/gn-drive/dev/bin/gn-drive
-task dev:install       # that, plus the Dev app via ns-gpui/scripts/install-dev.sh
-task dev:run           # cargo run -p gn-drive-gpui; GN_DRIVE_MOCK=1 unless overridden
-task check             # cargo fmt --check, clippy -D warnings, cargo test --workspace
-task smoke             # scripts/rpc-smoke.sh (fake rclone, temp config)
-```
-
-`NS_GPUI_DIR` overrides the ns-gpui checkout that holds `scripts/install-dev.sh` (default `~/Github/ngosangns/ns-gpui`). `task dist` builds the release CLI; the Dev `.app` bundle comes from `task dev:install`. Tests and the smoke script use a fake rclone and a temp `GN_DRIVE_CONFIG_DIR`. They never start an OAuth flow. Do not launch the release `/Applications` GN Drive app from here.
-
 ## Documentation
 
 | Doc | Purpose |
 |-----|---------|
-| [DEVELOPER.md](./DEVELOPER.md) | Setup, tasks, crate map |
+| [DEVELOPER.md](./DEVELOPER.md) | Setup, tasks, crate map, release |
 | [docs/rust-port.md](./docs/rust-port.md) | Swift → Rust module map and data compatibility |
-| [docs/README.md](./docs/README.md) | Knowledge base entry |
-| [docs/overview.md](./docs/overview.md) | Product scope and runtime shape |
-| [docs/_index.md](./docs/_index.md) | Navigation map |
-| [frontend/SPEC.md](./frontend/SPEC.md) | Workspace UI product surface |
+| [docs/gpui/rpc.md](./docs/gpui/rpc.md) | Engine protocol (`gn-drive serve --stdio` and the window) |
+| [docs/README.md](./docs/README.md) | Index of the other docs, most of which describe the Go code |
 
 ## License
 

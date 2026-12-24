@@ -7,7 +7,7 @@ Contributor notes for GN Drive. User-facing install/usage stays in [README.md](.
 ```text
 crates/gn-drive-core/     Engine library (auth, store, rclone, engines, rpc::Dispatcher)
 crates/gn-drive-cli/      Binary `gn-drive`
-Sources/                  Swift engine + CLI + SwiftUI app (kept until the coordinator deletes it)
+Sources/                  Swift engine + CLI + SwiftUI app (releases are still built from it)
 internal/, cmd/, frontend/  Go + Vue reference only — do not extend
 docs/gpui/                RPC protocol and use cases the GPUI window codes against
 docs/rust-port.md         Swift → Rust module map and data-compat notes
@@ -61,16 +61,6 @@ task test
 
 The Go server and Vue SPA are reference only. Do not start them for GN Drive development.
 
-## Frontend notes (reference only)
-
-- **Product shell**: Unlock → Workspace (`/`) → Settings (`/settings`). Legacy multi-page routes redirect to `/`.
-- **Domain**: Flow = unit of work; Operation = one source/target step; Remotes for path pickers. Profiles are CLI/API option bags, not workspace cards. Boards are not on the workspace surface.
-- Types mirror Go JSON contracts in `frontend/src/api/types.ts`.
-- i18n: `en` + `vi` under `frontend/src/i18n/locales/`.
-- E2E: Puppeteer via `frontend/scripts/e2e-run.mjs` (`pnpm run test:e2e` / `test:e2e:coverage`).
-
-See [frontend/SPEC.md](./frontend/SPEC.md).
-
 ## Backend notes
 
 - **Config dir**: `~/.config/gn-drive` (override `GN_DRIVE_CONFIG_DIR`). Files: `auth.json`, `rclone.conf` / `.enc`, `gn-drive.db` / `.enc`, `gn-drive.lock`, `service.health`.
@@ -81,7 +71,7 @@ See [frontend/SPEC.md](./frontend/SPEC.md).
 
 ## Release
 
-`task dist` builds `target/release/gn-drive`. Packing `GN Drive.app` (window + bundled rclone) is not done here. The GitHub workflow that publishes the Go/Swift artifacts is unchanged until the coordinator switches it. The known self-update asset-name mismatch is documented in `docs/gpui/rpc.md` §14.2.
+`task dist` builds `target/release/gn-drive`. Packing `GN Drive.app` (window + bundled rclone) is not done here. A `v*.*.*` tag runs `.github/workflows/release.yml`, which still builds and publishes the Swift app and CLI with `scripts/bundle-app.sh`, until the coordinator switches it. The known self-update asset-name mismatch is documented in `docs/gpui/rpc.md` §14.2.
 
 ## GPUI window & dev install
 
@@ -100,13 +90,7 @@ Safety: temp `GN_DRIVE_CONFIG_DIR`, fake rclone (`--rclone` or a temp `PATH`). N
 
 ## Docs
 
-Knowledge base under `docs/` follows Open Knowledge Format (YAML frontmatter + markdown). Entry points:
-
-- [docs/overview.md](./docs/overview.md)
-- [docs/_index.md](./docs/_index.md)
-- [docs/_sync.md](./docs/_sync.md)
-
-When behavior changes, update the smallest set of docs and refresh `_sync.md`.
+[docs/README.md](./docs/README.md) is the index: it says which docs describe the current code. When behavior changes, update the smallest set of current docs.
 
 ## Layout conventions
 

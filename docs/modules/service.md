@@ -8,6 +8,8 @@ status: active
 compliance: current-state
 ---
 
+> **Reference only.** Describes the Go and Vue code (`internal/`, `cmd/`, `frontend/`), not the current Rust engine or GPUI window. See the [docs index](../README.md).
+
 # Service
 
 Package: `internal/service`.

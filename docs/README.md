@@ -1,32 +1,26 @@
 ---
 type: index
 title: "GN Drive Docs"
-description: "Entry point for the GN Drive knowledge base."
+description: "Which docs describe the current code."
 tags: ["docs"]
-timestamp: 2026-07-11T00:00:00Z
+timestamp: 2026-12-24T00:00:00Z
 status: active
 ---
 
 # GN Drive Docs
 
-Repository knowledge base for current product behavior, architecture, module boundaries, and shared contracts.
+## Current (Rust engine, CLI, GPUI window)
 
-## Structure
+- [../README.md](../README.md), [../DEVELOPER.md](../DEVELOPER.md)
+- [rust-port.md](./rust-port.md): module map and data compatibility
+- [gpui/rpc.md](./gpui/rpc.md): engine protocol
+- [gpui/use-cases.md](./gpui/use-cases.md): use-case inventory the window was built against (written from the Swift app)
+- [gpui/DESIGN.md](./gpui/DESIGN.md): window design
 
-| Path | Role |
-|------|------|
-| [overview.md](./overview.md) | Product scope, runtime, guardrails |
-| [_index.md](./_index.md) | Navigation and dependency map |
-| [_sync.md](./_sync.md) | Docs/code sync snapshot |
-| [architecture/](./architecture/) | System architecture |
-| [modules/](./modules/) | Package boundaries and APIs |
-| [features/](./features/) | Shipped user-facing behavior |
-| [shared/](./shared/) | Models, glossary, API conventions |
-| [development/](./development/) | Dev conventions (see also root [DEVELOPER.md](../DEVELOPER.md)) |
-| [specs/planning/](./specs/planning/) | Plans (pre/during implementation) |
+## Records of finished work
 
-## Rules
+[gpui/gn-drive-parity.md](./gpui/gn-drive-parity.md), [gpui/gn-drive-ux-review.md](./gpui/gn-drive-ux-review.md), [gpui/gn-drive-inspector-redesign.md](./gpui/gn-drive-inspector-redesign.md), [gpui/deps.md](./gpui/deps.md), [ui-redesign.md](./ui-redesign.md)
 
-- Describe **current** behavior only. History belongs in root `CHANGELOG.md`.
-- Prefer short statements, real relative links, and OKF frontmatter (`type` required).
-- When code changes behavior, update the smallest docs set and refresh `_sync.md`.
+## Go and Vue (reference only)
+
+These describe `internal/`, `cmd/` and `frontend/`, not the current code. [_index.md](./_index.md) maps them: [overview.md](./overview.md), `architecture/`, `modules/`, `features/`, `shared/`, `development/`, `specs/`, and [../frontend/SPEC.md](../frontend/SPEC.md).
