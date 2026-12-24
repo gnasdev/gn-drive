@@ -1,0 +1,54 @@
+# Tests the Swift app and builds the bundle the way release.yml does,
+# without publishing anything.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # Keep the runner and Xcode the same as release.yml.
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  swift:
+    runs-on: macos-26
+    name: Swift test and app bundle
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install rclone (bundled into the app, used by the tests)
+        run: brew install rclone
+
+      - name: Test
+        run: swift test
+
+      - name: Build app bundle
+        run: |
+          VERSION=$(sed -n 's/^## \[v\([0-9.]*\)\].*/\1/p' CHANGELOG.md | head -1)
+          test -n "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          scripts/bundle-app.sh release "$VERSION"
+
+      - name: Package app zip
+        # The same ditto call as the release; a plain upload would drop exec bits.
+        run: ditto -c -k --sequesterRsrc --keepParent dist/GNDrive.app "GNDrive-$VERSION-macos.zip"
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: GNDrive-${{ env.VERSION }}-macos-${{ github.event.pull_request.head.sha || github.sha }}
+          path: GNDrive-${{ env.VERSION }}-macos.zip
+          if-no-files-found: error

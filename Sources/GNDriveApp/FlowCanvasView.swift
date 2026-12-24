@@ -188,9 +188,13 @@ struct FlowCanvasView: View {
         let z = min(min(size.width / contentW, size.height / contentH), 1.2)
         zoom = max(0.4, min(z, 2.0))
         zoomCommit = zoom
-        panOffset = CGSize(
-            width: size.width / 2 - (minX + nodeSize.width / 2) * zoom - 120 * zoom,
-            height: size.height / 2 - (minY + nodeSize.height / 2) * zoom - 80 * zoom)
+        // Split with explicit types: newer compilers time out on one expression.
+        let scale = CGFloat(zoom)
+        let left: CGFloat = CGFloat(minX) + nodeSize.width / 2
+        let top: CGFloat = CGFloat(minY) + nodeSize.height / 2
+        let offsetX: CGFloat = size.width / 2 - left * scale - 120 * scale
+        let offsetY: CGFloat = size.height / 2 - top * scale - 80 * scale
+        panOffset = CGSize(width: offsetX, height: offsetY)
         panCommit = panOffset
         persistViewport()
     }
