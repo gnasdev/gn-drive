@@ -214,11 +214,8 @@ impl AppContainer {
         };
 
         // Portal processes hold the instance lock, so a `running` row is stale.
-        if self.portal_mode
-            && let Err(e) = st.close_interrupted_history()
-        {
-            self.log
-                .warn_err("history: close interrupted runs", &e, &[]);
+        if self.portal_mode {
+            self.close_interrupted_runs(&st);
         }
 
         *self.store.lock() = Some(st.clone());
@@ -229,6 +226,22 @@ impl AppContainer {
         self.flow_engine.attach(st, self.sync_engine.clone());
         self.log.info("data plane ready", &[("db", &db_path)]);
         Ok(())
+    }
+
+    /// Close history rows no live run owns. Only for a process that holds the
+    /// instance lock: CLI one-shots write no history, so every other `running`
+    /// row is from a killed process. Runs that outlived a lock are still ours.
+    pub fn close_interrupted_runs(&self, store: &Store) {
+        let active: Vec<String> = self
+            .sync_engine
+            .active_tasks()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        if let Err(e) = store.close_interrupted_history(&active) {
+            self.log
+                .warn_err("history: close interrupted runs", &e, &[]);
+        }
     }
 
     fn open_rclone(&self, config_path: &str) -> Result<Arc<RcloneClient>, RcloneError> {

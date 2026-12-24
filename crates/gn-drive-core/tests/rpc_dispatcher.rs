@@ -304,6 +304,40 @@ fn a_wrong_password_on_remove_keeps_the_data_open() {
 }
 
 #[test]
+fn a_running_sync_is_not_marked_as_cut_off_by_a_password_change() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let open = gate.clone();
+    f.runner.on(&["sync"], Response::new().stderr("line"));
+    f.runner.set_line_hook(move |_, _, _| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !open.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    f.container
+        .sync_engine
+        .start_path_sync("push", "p", "/tmp/a", "/tmp/b", None)
+        .unwrap();
+    let state = || {
+        let rows = f.container.store()?.list_history(1, 0).ok()?;
+        rows.first().map(|h| h.state.clone())
+    };
+    poll(1000, || state().filter(|s| s == "running")).expect("running row");
+    f.ok(
+        "auth.changePassword",
+        json!({"oldPassword": "testpass", "newPassword": "newpass"}),
+    );
+    assert_eq!(state().unwrap(), "running");
+    f.ok("auth.lock", json!({}));
+    f.ok("auth.unlock", json!({"password": "newpass"}));
+    assert_eq!(state().unwrap(), "running");
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+    poll(4000, || state().filter(|s| s == "completed")).expect("completed row");
+}
+
+#[test]
 fn a_refused_lock_keeps_the_data_open() {
     let f = fixture();
     f.ok("auth.setup", json!({"password": "testpass"}));

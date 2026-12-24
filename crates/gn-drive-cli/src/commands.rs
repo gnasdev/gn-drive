@@ -99,11 +99,11 @@ pub fn run(a: RunArgs) -> CliResult {
     let locker = InstanceLocker::acquire(&dir)?;
 
     let app = App(AppContainer::new(opts)?);
-    app.sync_engine.start();
-    // `run` holds the instance lock, so a `running` row is from a killed process.
+    // `run` holds the instance lock. Before the engine starts: a schedule may fire.
     if let Some(store) = app.store() {
-        let _ = store.close_interrupted_history();
+        app.close_interrupted_runs(&store);
     }
+    app.sync_engine.start();
 
     if a.service {
         let health = HealthWriter::new(&app.config.config_dir);
