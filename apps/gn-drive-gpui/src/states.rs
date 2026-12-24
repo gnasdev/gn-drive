@@ -4,11 +4,10 @@
 //! only after a test. The unlock note keeps the folder path, shortened in the
 //! middle, with the full path in a tooltip.
 
-use gpui::{AnyElement, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, IntoElement, SharedString, Window, div, prelude::*, px};
 use gpui_kit::component::{
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
     skeleton::Skeleton,
-    tag::Tag,
 };
 use ns_ui::Tone;
 
@@ -242,17 +241,29 @@ pub(crate) fn simulated_engine_fault() -> Fault {
     Fault::from_explained(format::explain("spawn_failed", raw), raw)
 }
 
-/// A status word on Kit's tag, coloured by its tone.
-pub(crate) fn chip(label: impl Into<SharedString>, tone: Tone) -> gpui::Div {
-    let tag = match tone {
-        Tone::Neutral => Tag::secondary(),
-        Tone::Accent => Tag::primary(),
-        Tone::Ok => Tag::success(),
-        Tone::Warn => Tag::warning(),
-        Tone::Err => Tag::danger(),
-    };
-    // A column would stretch the tag; the row keeps it to its words.
-    div().flex().flex_shrink_0().child(tag.child(label.into()))
+/// A status word on `ns-ui`'s soft tag: a light tint under text of the tone's
+/// colour, grey for [`Tone::Neutral`].
+#[derive(IntoElement)]
+pub(crate) struct Chip {
+    label: SharedString,
+    tone: Tone,
+}
+
+impl RenderOnce for Chip {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A column would stretch the tag; the row keeps it to its words.
+        div()
+            .flex()
+            .flex_shrink_0()
+            .child(ns_ui::soft_tag(self.tone, cx).child(self.label))
+    }
+}
+
+pub(crate) fn chip(label: impl Into<SharedString>, tone: Tone) -> Chip {
+    Chip {
+        label: label.into(),
+        tone,
+    }
 }
 
 /// What it is, one sentence, and one primary action.
