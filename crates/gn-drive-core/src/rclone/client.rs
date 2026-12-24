@@ -314,6 +314,9 @@ struct SyncState {
     stderr_buf: String,
 }
 
+/// Shown in History and on the flow; the window translates it.
+const RESYNC_REFUSED: &str = "Re-sync was not run: an interrupted run may have left incomplete files in the \"From\" folder, and they could not be repaired. Check the connection, then try again.";
+
 impl RcloneClient {
     /// Resolve the binary (see [`RcloneClient::resolve_binary`]) and wrap a [`ProcessRunner`].
     pub fn new(
@@ -676,6 +679,12 @@ impl RcloneClient {
         };
         let marker = Marker::new(&self.config_path, "bisync", src, dst);
         let dry_run = cfg.profile.as_ref().is_some_and(|p| p.dry_run);
+        if cfg.action == RcloneAction::BiResync
+            && !dry_run
+            && let Some(window) = marker.window()
+        {
+            self.repair_path1(cfg, &marker, src, dst, window, on_progress, token)?;
+        }
         if marker.window().is_some() {
             args = careful()?;
         } else if !dry_run {
@@ -695,6 +704,45 @@ impl RcloneClient {
             marker.clear();
         }
         Ok(result)
+    }
+
+    /// A re-sync lets path 1 win. After an unclean run, files cut short there
+    /// are sent again from path 2 first; if that cannot be done, nothing runs.
+    #[allow(clippy::result_large_err, clippy::too_many_arguments)]
+    fn repair_path1(
+        &self,
+        cfg: &SyncConfig,
+        marker: &Marker,
+        path1: &str,
+        path2: &str,
+        window: Window,
+        on_progress: Option<ProgressFn<'_>>,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), SyncFailedError> {
+        // rclone writes local files under a temporary name: none is ever cut.
+        if !path1.contains(':') {
+            return Ok(());
+        }
+        // What gets replaced is a verified partial copy: nothing to back up.
+        let mut cfg = cfg.clone();
+        if let Some(p) = &mut cfg.profile {
+            p.backup_dir.clear();
+            p.suffix.clear();
+        }
+        let why =
+            match self.resend_short_files(&cfg, marker, path2, path1, window, on_progress, token) {
+                Ok(true) => return Ok(()),
+                Ok(false) => "the two sides could not be compared".to_string(),
+                Err(e) if e.cancelled => return Err(e),
+                Err(e) => e.message,
+            };
+        self.log
+            .warn("rclone bisync: re-sync refused", &[("reason", &why)]);
+        Err(SyncFailedError {
+            result: SyncResult::default(),
+            message: RESYNC_REFUSED.into(),
+            cancelled: false,
+        })
     }
 
     fn record(&self, marker: &Marker, since: i64) {
@@ -777,7 +825,12 @@ impl RcloneClient {
         let list = |path: &str, source: bool| {
             let mut args = sv(&["lsjson", path, "-R", "--files-only", "--no-mimetype"]);
             args.extend(recovery::filter_flags(&profile, source));
-            self.read(args, token).map(|out| parse_file_entries(&out))
+            match self.read(args, token) {
+                Ok(out) => Ok(parse_file_entries(&out)),
+                // A folder that does not exist yet holds no cut file.
+                Err(e) if e.to_string().contains("directory not found") => Ok(Vec::new()),
+                Err(e) => Err(e),
+            }
         };
         // A listing that fails (offline, or no target folder yet) is left to the
         // run itself to report.
@@ -1671,6 +1724,100 @@ mod tests {
             .unwrap_err();
         assert!(e.cancelled);
         assert_eq!(fake.calls_for("sync").len(), 1);
+    }
+
+    /// Path 1 on a remote, as after a two-way run that did not finish.
+    fn unclean_resync(c: &RcloneClient) -> (SyncConfig, Marker) {
+        let cfg = SyncConfig {
+            action: RcloneAction::BiResync,
+            source: "r:one".into(),
+            dest: "/two".into(),
+            ..Default::default()
+        };
+        let marker = Marker::new(&c.config_path, "bisync", "r:one", "/two");
+        marker
+            .set(Window {
+                since: recovery::unix_now(),
+                until: None,
+            })
+            .unwrap();
+        (cfg, marker)
+    }
+
+    fn script_short_path1(fake: &FakeRunner) {
+        fake.on_contains(
+            &["lsjson", "r:one", "-R"],
+            listing(40, &chrono::Utc::now().to_rfc3339()),
+        );
+        fake.on_contains(
+            &["lsjson", "/two", "-R"],
+            listing(100, "2020-01-01T00:00:00Z"),
+        );
+    }
+
+    #[test]
+    fn a_resync_repairs_cut_files_on_path1_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let (cfg, marker) = unclean_resync(&c);
+        script_short_path1(&fake);
+        c.sync(&cfg, None, None).unwrap();
+        let calls = fake.calls();
+        let at = |f: &dyn Fn(&Vec<String>) -> bool| calls.iter().position(f);
+        let repair = at(&|a| a[..3] == ["copy", "/two", "r:one"]).expect("repair");
+        assert!(repair < at(&|a| a[0] == "bisync").expect("re-sync"));
+        assert_eq!(marker.window(), None);
+    }
+
+    #[test]
+    fn a_resync_that_cannot_repair_is_refused() {
+        let failing: [&[&str]; 3] = [&["lsjson", "r:one", "-R"], &["cat"], &["copy"]];
+        for fail in failing {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new());
+            let c = guarded_client(&fake, dir.path());
+            let (cfg, marker) = unclean_resync(&c);
+            script_short_path1(&fake);
+            // The latest script wins.
+            fake.on_contains(fail, Response::new().stderr("offline").exit(1));
+            let e = c.sync(&cfg, None, None).expect_err(fail[0]);
+            assert!(
+                e.message.starts_with("Re-sync was not run"),
+                "{fail:?}: {}",
+                e.message
+            );
+            assert!(!e.cancelled);
+            assert!(fake.calls_for("bisync").is_empty(), "{fail:?}");
+            assert!(marker.window().is_some(), "{fail:?}");
+        }
+    }
+
+    #[test]
+    fn a_resync_is_not_held_up_without_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let (cfg, marker) = unclean_resync(&c);
+        // A folder that was never created has nothing cut in it.
+        fake.on(
+            &["lsjson"],
+            Response::new()
+                .stderr("error listing: directory not found")
+                .exit(3),
+        );
+        c.sync(&cfg, None, None).unwrap();
+        // With no unfinished run there is nothing to look at.
+        assert_eq!(marker.window(), None);
+        // Only the repair lists path 2.
+        let listed = || {
+            let calls = fake.calls_for("lsjson");
+            calls.iter().filter(|a| a[1] == "/two").count()
+        };
+        let before = listed();
+        c.sync(&cfg, None, None).unwrap();
+        assert_eq!(listed(), before);
+        assert_eq!(fake.calls_for("bisync").len(), 2);
     }
 
     #[test]
