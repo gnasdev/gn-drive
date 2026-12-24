@@ -65,8 +65,10 @@ tasks:
     summary: Release CLI. The release app bundle is not packed by this repo
     cmds:
       - cargo build -p gn-drive-cli --release
-      - echo "Rust CLI: target/release/gn-drive"
-      - echo "Dev app bundle: task dev:install (apps/gn-drive-gpui, packed by {{.NS_GPUI_DIR}}/scripts/install-dev.sh). This repo no longer packs the GPUI window. Swift .app remains 'task swift:dist' until Swift is removed."
+      - |
+        echo "Rust CLI: target/release/gn-drive"
+      - |
+        echo "Dev app bundle: task dev:install (apps/gn-drive-gpui, packed by {{.NS_GPUI_DIR}}/scripts/install-dev.sh). This repo no longer packs the GPUI window. Swift .app remains 'task swift:dist' until Swift is removed."
 
   doctor:
     summary: gn-drive doctor against a temp config and a fake rclone
