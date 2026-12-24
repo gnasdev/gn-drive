@@ -395,8 +395,8 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
         ))
         .child(switch_row(
             "set-tray",
-            t("Minimize to tray"),
-            t("Closing the window hides GN Drive so syncs keep running. Quit still exits."),
+            t("Hide window on close"),
+            t("Closing the window only hides GN Drive, and syncs keep running. Click its Dock icon to show it again. Quit still exits."),
             "minimizeToTray",
             settings.minimize_to_tray,
             cx,
