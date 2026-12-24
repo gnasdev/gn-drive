@@ -28,6 +28,8 @@ pub(crate) struct Palette {
     pub muted: Rgba,
     pub accent: Rgba,
     pub accent_hover: Rgba,
+    /// Accent-coloured text and icons. `accent` is for fills and lines.
+    pub link: Rgba,
     pub ok: Rgba,
     pub err: Rgba,
     pub err_bg: Rgba,
@@ -64,6 +66,7 @@ pub(crate) fn refresh(cx: &App) {
         muted: theme.muted_foreground.into(),
         accent: theme.primary.into(),
         accent_hover: theme.primary_hover.into(),
+        link: theme.link.into(),
         ok: theme.success.into(),
         err: theme.danger.into(),
         err_bg: tint(theme.danger),

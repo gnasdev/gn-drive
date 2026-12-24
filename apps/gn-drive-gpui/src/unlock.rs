@@ -251,7 +251,7 @@ pub(crate) fn screen(
                         .items_center()
                         .justify_center()
                         .child(
-                            Icon::new(icon_of("server")).text_color(gpui::Hsla::from(theme.accent)),
+                            Icon::new(icon_of("server")).text_color(gpui::Hsla::from(theme.link)),
                         ),
                 )
                 .child(

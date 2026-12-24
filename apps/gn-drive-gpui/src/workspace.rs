@@ -797,7 +797,7 @@ fn empty_workspace(_this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -
             Empty::new()
                 .header(
                     EmptyHeader::new()
-                        .media(EmptyMedia::new().child(icon_tinted("sync", theme.accent)))
+                        .media(EmptyMedia::new().child(icon_tinted("sync", theme.link)))
                         .title(EmptyTitle::new().child("Build your first flow"))
                         .description(EmptyDescription::new().child(
                             "A flow routes folders between this Mac and your remotes. Create one, add a node for each side, then drag a connection between them.",
@@ -1555,8 +1555,8 @@ fn node_face(
     let path_line = copy.path.as_str();
     let theme = theme();
     let glyph_name = if is_local { "folder" } else { "globe" };
-    // A folder on this Mac uses the text colour. A cloud account uses the accent.
-    let glyph = icon_tinted(glyph_name, if is_local { theme.text } else { theme.accent });
+    // A folder on this Mac uses the text colour. A cloud account uses the accent text colour.
+    let glyph = icon_tinted(glyph_name, if is_local { theme.text } else { theme.link });
     let dot = div()
         .size(px(graph::NODE_DOT))
         .flex_shrink_0()
@@ -1716,7 +1716,7 @@ fn edge_card(
             .flex()
             .items_center()
             .justify_center()
-            .child(icon_tinted(glyph_name, theme.accent))
+            .child(icon_tinted(glyph_name, theme.link))
     } else {
         let caption = graph::chip_caption(mode, action_label(action));
         card.flex()
@@ -1727,7 +1727,7 @@ fn edge_card(
             .child(
                 div()
                     .flex_shrink_0()
-                    .child(icon_tinted(glyph_name, theme.accent)),
+                    .child(icon_tinted(glyph_name, theme.link)),
             )
             .child({
                 let mut column = div().flex_1().flex().flex_col().gap_0p5();
