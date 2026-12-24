@@ -117,6 +117,16 @@ pub trait RcloneRunner: Send + Sync {
         token: Option<&CancellationToken>,
         on_line: &(dyn Fn(StreamKind, &str) + Sync),
     ) -> std::io::Result<i32>;
+
+    /// Run a command and return its exit code and a hash of its output.
+    /// [`Self::run_streaming`] hands out text: it replaces bytes that are not
+    /// valid UTF-8, so two different files could look the same.
+    fn digest_stdout(
+        &self,
+        args: &[String],
+        token: Option<&CancellationToken>,
+        on_stderr: &(dyn Fn(&str) + Sync),
+    ) -> std::io::Result<(i32, String)>;
 }
 
 /// Progress callback for syncs.

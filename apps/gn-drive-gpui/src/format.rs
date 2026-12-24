@@ -494,6 +494,10 @@ const ENGINE_PATTERNS: &[(&str, &str)] = &[
         "The run made no progress, so it was stopped. Check the network connection.",
     ),
     (
+        "incomplete",
+        "Re-sync was not run: an interrupted run may have left incomplete files in the \"From\" folder, and they could not be repaired. Check the connection, then try again.",
+    ),
+    (
         "unencrypted",
         "An unencrypted file could not be removed, so GN Drive stays unlocked.",
     ),
@@ -800,6 +804,18 @@ fn local_offset_secs(unix: i64) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    /// The engine's refusal has to stay the sentence the window translates.
+    #[test]
+    fn the_resync_refusal_is_the_engines_own_sentence() {
+        let engine = include_str!("../../../crates/gn-drive-core/src/rclone/client.rs");
+        let known = super::ENGINE_PATTERNS
+            .iter()
+            .find(|(needle, _)| *needle == "incomplete")
+            .expect("pattern");
+        let written = known.1.replace('"', "\\\"");
+        assert!(engine.contains(&written), "{written}");
+    }
+
     use super::*;
 
     #[test]
