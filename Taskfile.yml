@@ -10,6 +10,8 @@
 #   task cli:install:dev  — release gn-drive → ~/.local/state/gn-drive/dev/bin
 #   task dev:install      — that CLI + apps/gn-drive-gpui via ns-gpui scripts/install-dev.sh
 #   task dev:run          — cargo run -p gn-drive-gpui (GN_DRIVE_MOCK=1 by default)
+#   task uat              — user journeys (real rclone, temporary folders)
+#   task uat:window       — the same through the window, with screenshots
 #   task dist             — release CLI; the dev .app bundle comes from task dev:install
 #   task swift:*          — previous SwiftPM tasks
 
@@ -108,6 +110,19 @@ tasks:
     summary: TLA+ models and the tests tied to them (Java 11+, rclone). See formal/README.md
     cmds:
       - formal/check.sh
+
+  uat:
+    summary: User journeys through the engine with a real rclone on temporary folders (no cloud)
+    cmds:
+      - cargo build -p gn-drive-cli
+      - python3 scripts/uat/journeys.py --bin target/debug/gn-drive --rclone "$(command -v rclone)" {{.CLI_ARGS}}
+
+  uat:window:
+    summary: The same through the built window, by keyboard, with screenshots in target/uat-shots
+    cmds:
+      - cargo build -p gn-drive-cli
+      - cargo build --manifest-path apps/gn-drive-gpui/Cargo.toml --release --features devtools
+      - python3 scripts/uat/window_journeys.py --bin target/debug/gn-drive --window apps/gn-drive-gpui/target/release/gn-drive-gpui --rclone "$(command -v rclone)" --shots target/uat-shots {{.CLI_ARGS}}
 
   smoke:
     summary: stdio RPC smoke with a fake rclone and a temp config dir

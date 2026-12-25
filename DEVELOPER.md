@@ -55,6 +55,8 @@ task test
 | `task test:all` | `task check`, the RPC smoke script and the window tests |
 | `task hooks:install` | Once per clone: run the window tests before each push (CI cannot build the window) |
 | `task smoke` | `scripts/rpc-smoke.sh` (fake rclone, temp config) |
+| `task uat` | user journeys through the built engine with a real rclone on temporary folders (`scripts/uat/`) |
+| `task uat:window` | the same through the built window, by keyboard; screenshots in `target/uat-shots` (needs `ns-gpui`, a desktop session) |
 | `task cli:install:dev` | Release CLI → `~/.local/state/gn-drive/dev/bin/gn-drive` |
 | `task dev:install` | Dev CLI + Dev app (`ns-gpui/scripts/install-dev.sh gn-drive`) |
 | `task dev:run` | `cargo run -p gn-drive-gpui` with `GN_DRIVE_MOCK=1` |
