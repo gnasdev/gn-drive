@@ -566,38 +566,38 @@ mod tests {
 
     #[test]
     fn runtime_snapshot_throttled_and_immediate() {
+        let interval = Duration::from_millis(500);
         let r = rig(BridgeTimings {
-            runtime_interval: Duration::from_millis(80),
+            runtime_interval: interval,
             ..fast()
         });
         // First request pushes right away (nothing pushed before).
+        let t0 = Instant::now();
         r.bridge.request_runtime_snapshot(false);
         assert_eq!(recv(&r.rx).name, "runtime:snapshot");
         // A burst now collapses into a single delayed snapshot.
-        let t0 = Instant::now();
         for _ in 0..10 {
             r.bridge.request_runtime_snapshot(false);
         }
         assert_eq!(recv(&r.rx).name, "runtime:snapshot");
-        assert!(
-            t0.elapsed() >= Duration::from_millis(40),
-            "throttled: {:?}",
-            t0.elapsed()
-        );
+        // A busy machine can make it late, never early.
+        assert!(t0.elapsed() >= interval, "throttled: {:?}", t0.elapsed());
         assert!(
             r.rx.recv_timeout(Duration::from_millis(200)).is_err(),
             "burst collapsed to one frame"
         );
         assert_eq!(r.snaps.load(Ordering::SeqCst), 2);
-        // Immediate bypasses the throttle window.
-        let t1 = Instant::now();
+
+        // Immediate bypasses the throttle window: here the window never ends,
+        // so only a bypass can deliver the second frame.
+        let r = rig(BridgeTimings {
+            runtime_interval: Duration::from_secs(3600),
+            ..fast()
+        });
+        r.bridge.request_runtime_snapshot(false);
+        assert_eq!(recv(&r.rx).name, "runtime:snapshot");
         r.bridge.request_runtime_snapshot(true);
         assert_eq!(recv(&r.rx).name, "runtime:snapshot");
-        assert!(
-            t1.elapsed() < Duration::from_millis(70),
-            "immediate: {:?}",
-            t1.elapsed()
-        );
     }
 
     #[test]
