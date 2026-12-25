@@ -608,7 +608,15 @@ impl Dispatcher {
         self.container.auth.setup_password(&password)?;
         self.container.after_unlock()?;
         self.publish_state(BusEvent::auth_unlocked());
-        Ok(json::auth_status(&self.container.auth.status()))
+        let mut out = json::auth_status(&self.container.auth.status());
+        // An installed background service stops running from now on.
+        if self
+            .launchd()
+            .is_installed(&crate::launchd::ServiceSpec::default())
+        {
+            out["serviceWillStop"] = Value::Bool(true);
+        }
+        Ok(out)
     }
 
     fn auth_unlock(&self, p: &Params) -> Res {

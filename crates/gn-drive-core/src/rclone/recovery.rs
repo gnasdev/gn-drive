@@ -199,6 +199,9 @@ pub(super) const KEPT_AFTER_PUSH: &str = "Some files were kept as they are becau
 pub(super) const KEPT_AFTER_OPPOSITE: &str = "Some files were kept as they are because a sync the other way did not finish. Run that sync again to finish them.";
 pub(super) const KEPT_AFTER_TWO_WAY: &str = "Some files were kept as they are because a two-way sync did not finish. Run the two-way sync again to finish them.";
 
+/// A file was edited while a broken run was sending it.
+pub(super) const KEPT_BOTH: &str = "Some files were edited while a run was unfinished, so both versions were kept. The edit has the file's name and the other copy ends in .conflict.";
+
 /// What the run result says about the files it left alone.
 pub(super) fn kept_notice(mut names: Vec<&str>, head: &str) -> String {
     const SHOWN: usize = 10;
@@ -348,6 +351,57 @@ pub(super) fn short_files(
                 target: t.path.clone(),
                 size: t.size,
             })
+        })
+        .collect()
+}
+
+/// Files saved on `source` while the unclean run was going, whose copy on
+/// `target` was written then too and is not older. A broken upload of the
+/// earlier text looks like that, and so does the newer one: a push would skip
+/// the edit and a pull would replace it. The content decides.
+pub(super) fn edited_during(
+    source: &[FileEntry],
+    target: &[FileEntry],
+    run: Window,
+    source_is_local: bool,
+    names: Names,
+) -> Vec<(ShortFile, i64)> {
+    let time = |e: &FileEntry| {
+        DateTime::parse_from_rfc3339(&e.mod_time)
+            .ok()
+            .map(|d| d.timestamp())
+    };
+    // Our own clock needs no slack before the start; a server's does.
+    let first = run.since - if source_is_local { 2 } else { CLOCK_SLACK_SECS };
+    let last = run.until.map(|end| end + CLOCK_SLACK_SECS);
+    let folded: HashMap<String, &FileEntry> =
+        source.iter().map(|e| (names.key(&e.path), e)).collect();
+    target
+        .iter()
+        .filter_map(|t| {
+            let same = source.iter().find(|s| s.path == t.path);
+            let s = same.or_else(|| folded.get(&names.key(&t.path)).copied())?;
+            if t.size < 0 || s.size < 0 {
+                return None;
+            }
+            // An unknown time cannot rule a file out.
+            let saved = time(s);
+            if saved.is_some_and(|at| at < first || last.is_some_and(|end| at > end)) {
+                return None;
+            }
+            if let Some(written) = time(t)
+                && (written < run.since - CLOCK_SLACK_SECS
+                    || last.is_some_and(|end| written > end)
+                    || saved.is_some_and(|at| written < at - CLOCK_SLACK_SECS))
+            {
+                return None;
+            }
+            let file = ShortFile {
+                source: s.path.clone(),
+                target: t.path.clone(),
+                size: t.size,
+            };
+            Some((file, s.size))
         })
         .collect()
 }

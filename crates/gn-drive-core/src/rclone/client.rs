@@ -17,6 +17,7 @@ use crate::logger::Logger;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
@@ -253,6 +254,29 @@ fn sv(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
+/// What `rclone obscure` prints: AES-256-CTR with the key rclone publishes, so
+/// it only hides a password from a glance.
+fn obscure(plain: &str) -> String {
+    use aes_gcm::aes::Aes256;
+    use aes_gcm::aes::cipher::{BlockCipherEncrypt, KeyInit};
+    use base64::Engine;
+    const KEY: [u8; 32] = [
+        0x9c, 0x93, 0x5b, 0x48, 0x73, 0x0a, 0x55, 0x4d, 0x6b, 0xfd, 0x7c, 0x63, 0xc8, 0x86, 0xa9,
+        0x2b, 0xd3, 0x90, 0x19, 0x8e, 0xb8, 0x12, 0x8a, 0xfb, 0xf4, 0xde, 0x16, 0x2b, 0x8b, 0x95,
+        0xf6, 0x38,
+    ];
+    let cipher = Aes256::new(&KEY.into());
+    let iv: [u8; 16] = rand::random();
+    let mut out = iv.to_vec();
+    for (i, chunk) in plain.as_bytes().chunks(16).enumerate() {
+        let counter = u128::from_be_bytes(iv).wrapping_add(i as u128);
+        let mut block = counter.to_be_bytes().into();
+        cipher.encrypt_block(&mut block);
+        out.extend(chunk.iter().zip(block.iter()).map(|(a, b)| a ^ b));
+    }
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out)
+}
+
 fn run_failed(command: &str, stderr: &str) -> RcloneError {
     RcloneError::RunFailed {
         command: command.to_string(),
@@ -354,6 +378,8 @@ struct SyncState {
 /// How two sides differ after an unfinished run.
 struct Compared {
     cut: Vec<ShortFile>,
+    /// Edited while the unclean run was going: neither copy may be dropped.
+    both: Vec<ShortFile>,
     only_from: Vec<String>,
 }
 
@@ -362,6 +388,23 @@ const HOLD_REFUSED: &str = "Nothing was changed: an interrupted run may have lef
 
 /// Shown in History and on the flow; the window translates it.
 const RESYNC_REFUSED: &str = "Re-sync was not run: an interrupted run may have left incomplete files in the \"From\" folder, and they could not be repaired. Check the connection, then try again.";
+
+fn both_notice(copies: &[String]) -> String {
+    if copies.is_empty() {
+        return String::new();
+    }
+    let names = copies.iter().map(String::as_str).collect();
+    recovery::kept_notice(names, recovery::KEPT_BOTH)
+}
+
+/// One sentence and its files per line.
+fn join_notices(a: String, b: String) -> String {
+    [a, b]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 impl RcloneClient {
     /// Resolve the binary (see [`RcloneClient::resolve_binary`]) and wrap a [`ProcessRunner`].
@@ -474,6 +517,100 @@ impl RcloneClient {
             &self.config_path,
         ]));
         self.run_raw(&args)
+    }
+
+    /// Create a remote without a credential in a command argument, where every
+    /// user of the Mac can read it: rclone's secret options go straight into
+    /// the config file (obscured, as rclone would), and rclone adds the rest.
+    pub fn create_remote_privately(
+        &self,
+        name: &str,
+        r#type: &str,
+        config_kvs: &[String],
+    ) -> Result<ProcessResult, RcloneError> {
+        if config_kvs.is_empty() {
+            return self.create_remote_non_interactive(name, r#type, config_kvs);
+        }
+        let providers = self.providers()?;
+        let options: Vec<&Value> = providers
+            .iter()
+            .filter(|p| p.get("Name").and_then(Value::as_str) == Some(r#type))
+            .filter_map(|p| p.get("Options").and_then(Value::as_array))
+            .flatten()
+            .collect();
+        let mut open = Vec::new();
+        let mut section = format!("[{name}]\ntype = {type}\n");
+        for kv in config_kvs {
+            let (key, value) = kv.split_once('=').unwrap_or((kv, ""));
+            let mut known = options
+                .iter()
+                .filter(|o| o.get("Name").and_then(Value::as_str) == Some(key))
+                .peekable();
+            let unknown = known.peek().is_none();
+            let (mut password, mut sensitive) = (false, false);
+            for o in known {
+                password |= o.get("IsPassword") == Some(&Value::Bool(true));
+                sensitive |= o.get("Sensitive") == Some(&Value::Bool(true));
+            }
+            if !(unknown || password || sensitive) {
+                open.push(kv.clone());
+                continue;
+            }
+            let value = if password {
+                obscure(value)
+            } else {
+                value.to_string()
+            };
+            if value.contains(char::is_control) || key.contains(['\n', '\r', '=', ':']) {
+                return Err(run_failed("config create", "an option has a line break"));
+            }
+            // In back quotes rclone takes a value as it is.
+            let quote = if value.contains('`') { "" } else { "`" };
+            section.push_str(&format!("{key} = {quote}{value}{quote}\n"));
+        }
+        if open.len() == config_kvs.len() {
+            return self.create_remote_non_interactive(name, r#type, config_kvs);
+        }
+        self.add_section(name, r#type, &section)?;
+        let mut args = sv(&["config", "update", name]);
+        args.extend(open);
+        args.extend(sv(&[
+            "--non-interactive",
+            "--obscure",
+            "--config",
+            &self.config_path,
+        ]));
+        self.run_raw(&args).inspect_err(|_| {
+            let _ = self.delete_remote(name);
+        })
+    }
+
+    fn add_section(&self, name: &str, r#type: &str, section: &str) -> Result<(), RcloneError> {
+        let refuse = |why: &str| Err(run_failed("config create", why));
+        let fits = |c: char| c.is_alphanumeric() || "_.+@- ".contains(c);
+        if name.trim() != name || name.starts_with('-') || !name.chars().all(fits) {
+            return refuse("the name has characters rclone does not allow");
+        }
+        if !r#type.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return refuse("unknown type");
+        }
+        let path = Path::new(&self.config_path);
+        let mut text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return refuse(&e.to_string()),
+        };
+        if text.contains("RCLONE_ENCRYPT_V") {
+            return refuse("the rclone config has a password of its own");
+        }
+        if text.lines().any(|l| l.trim() == format!("[{name}]")) {
+            return refuse("the account already exists");
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(section);
+        crate::crypto::write_atomic_0600(path, text.as_bytes()).or_else(|e| refuse(&e.to_string()))
     }
 
     /// Continue the config wizard from a prior `State` with one answer.
@@ -708,7 +845,7 @@ impl RcloneClient {
         } else {
             self.recorded(cfg, &args, from, to, on_progress, token)
         }?;
-        result.notice = notice;
+        result.notice = join_notices(notice, result.notice);
         Ok(result)
     }
 
@@ -738,17 +875,38 @@ impl RcloneClient {
         let profile = cfg.profile.clone().unwrap_or_default();
         let mut compare = cfg.clone();
         compare.profile = Some(recovery::names_only(&profile));
-        let Some(Compared { cut, only_from }) = self.find_cut(&compare, to, from, None, token)?
-        else {
+        let unclean = self.unclean_window(&[
+            ("one-way", to, from),
+            ("bisync", from, to),
+            ("bisync", to, from),
+        ]);
+        let refused = || {
             self.log
                 .warn("rclone: refused, cut files cannot be told apart", &[]);
-            return Err(fail(HOLD_REFUSED.into()));
+            fail(HOLD_REFUSED.into())
         };
+        let Some(Compared {
+            cut,
+            both,
+            only_from,
+        }) = self.find_cut(&compare, to, from, None, Some(unclean), token)?
+        else {
+            return Err(refused());
+        };
+        // Before the run: it must not meet the two under one name.
+        let mut saved = String::new();
+        if !both.is_empty() {
+            let marker = Marker::new(&self.config_path, "one-way", to, from);
+            let copies = self
+                .keep_both(&profile, &marker, to, from, both, None, token)
+                .map_err(|e| if e.cancelled { e } else { refused() })?;
+            saved = both_notice(&copies);
+        }
         // Only these two delete on the target.
         let mirrors = matches!(cfg.action, RcloneAction::Push | RcloneAction::Pull);
         let only_from = if mirrors { only_from } else { Vec::new() };
         if cut.is_empty() && only_from.is_empty() && !profile.delete_excluded {
-            return Ok((args, String::new()));
+            return Ok((args, saved));
         }
         let mut careful = profile.clone();
         // Deleting excluded files would delete the very files being kept.
@@ -774,7 +932,7 @@ impl RcloneClient {
             .chain(only_from.iter().map(String::as_str))
             .collect();
         if kept.is_empty() {
-            return Ok((args, String::new()));
+            return Ok((args, saved));
         }
         self.log.warn(
             "rclone: keeping files an unfinished run may not have completed",
@@ -785,7 +943,7 @@ impl RcloneClient {
             (true, _) => recovery::KEPT_AFTER_OPPOSITE,
             (false, _) => recovery::KEPT_AFTER_TWO_WAY,
         };
-        Ok((args, recovery::kept_notice(kept, head)))
+        Ok((args, join_notices(saved, recovery::kept_notice(kept, head))))
     }
 
     /// Run a one-way action that needs no repair pass of its own, keeping a
@@ -838,7 +996,7 @@ impl RcloneClient {
         }
         let mut compare = cfg.clone();
         compare.profile = Some(recovery::names_only(&profile));
-        matches!(self.find_cut(&compare, from, to, None, token), Ok(Some(c)) if c.cut.is_empty())
+        matches!(self.find_cut(&compare, from, to, None, None, token), Ok(Some(c)) if c.cut.is_empty())
     }
 
     #[allow(clippy::result_large_err)]
@@ -860,12 +1018,13 @@ impl RcloneClient {
                 })
         };
         let marker = Marker::new(&self.config_path, "bisync", src, dst);
+        let mut copies = Vec::new();
         let dry_run = cfg.profile.as_ref().is_some_and(|p| p.dry_run);
         if cfg.action == RcloneAction::BiResync
             && !dry_run
             && self.path1_may_be_cut(&marker, src, dst)
         {
-            self.repair_path1(cfg, &marker, src, dst, on_progress, token)?;
+            copies = self.repair_path1(cfg, &marker, src, dst, on_progress, token)?;
         }
         // A push or pull between the two that did not finish leaves the same cut
         // files, and the complete copy would be the one deleted.
@@ -880,7 +1039,7 @@ impl RcloneClient {
             self.record(&marker, recovery::unix_now());
         }
         let seed_path = pending_seed_path(cfg);
-        let result = match self.execute(&args, on_progress, &seed_path, token) {
+        let mut result = match self.execute(&args, on_progress, &seed_path, token) {
             // A lock left by a killed run would block the flow for good.
             Err(e) if !e.cancelled && recovery::remove_dead_lock(&e.result.stderr) => {
                 self.log
@@ -892,6 +1051,7 @@ impl RcloneClient {
         if !dry_run {
             marker.clear();
         }
+        result.notice = both_notice(&copies);
         Ok(result)
     }
 
@@ -913,10 +1073,10 @@ impl RcloneClient {
         path2: &str,
         on_progress: Option<ProgressFn<'_>>,
         token: Option<&CancellationToken>,
-    ) -> Result<(), SyncFailedError> {
+    ) -> Result<Vec<String>, SyncFailedError> {
         // rclone writes local files under a temporary name: none is ever cut.
         if !path1.contains(':') {
-            return Ok(());
+            return Ok(Vec::new());
         }
         // What gets replaced is a verified partial copy: nothing to back up.
         let mut cfg = cfg.clone();
@@ -931,13 +1091,29 @@ impl RcloneClient {
             p.min_size.clear();
             p.max_size.clear();
         }
-        let why =
-            match self.resend_short_files(&cfg, marker, path2, path1, None, on_progress, token) {
-                Ok(true) => return Ok(()),
-                Ok(false) => "the two sides could not be compared".to_string(),
-                Err(e) if e.cancelled => return Err(e),
-                Err(e) => e.message,
-            };
+        let unclean = self.unclean_window(&[
+            ("bisync", path1, path2),
+            ("bisync", path2, path1),
+            ("one-way", path2, path1),
+        ]);
+        let mut copies = Vec::new();
+        let sent = self.resend_short_files(
+            &cfg,
+            marker,
+            path2,
+            path1,
+            None,
+            unclean,
+            &mut copies,
+            on_progress,
+            token,
+        );
+        let why = match sent {
+            Ok(true) => return Ok(copies),
+            Ok(false) => "the two sides could not be compared".to_string(),
+            Err(e) if e.cancelled => return Err(e),
+            Err(e) => e.message,
+        };
         self.log
             .warn("rclone bisync: re-sync refused", &[("reason", &why)]);
         Err(SyncFailedError {
@@ -945,6 +1121,22 @@ impl RcloneClient {
             message: RESYNC_REFUSED.into(),
             cancelled: false,
         })
+    }
+
+    /// From the earliest start to the latest end of the recorded runs.
+    fn unclean_window(&self, records: &[(&str, &str, &str)]) -> Window {
+        records
+            .iter()
+            .filter_map(|(kind, a, b)| Marker::new(&self.config_path, kind, a, b).window())
+            .reduce(|x, y| Window {
+                since: x.since.min(y.since),
+                until: x.until.zip(y.until).map(|(a, b)| a.max(b)),
+            })
+            // A record a crash left empty says nothing about when.
+            .unwrap_or(Window {
+                since: 0,
+                until: None,
+            })
     }
 
     fn record(&self, marker: &Marker, since: i64) {
@@ -967,8 +1159,21 @@ impl RcloneClient {
         token: Option<&CancellationToken>,
     ) -> Result<SyncResult, SyncFailedError> {
         let marker = Marker::new(&self.config_path, "one-way", from, to);
-        let resend =
-            |w| self.resend_short_files(cfg, &marker, from, to, Some(w), on_progress, token);
+        let copies = RefCell::new(Vec::new());
+        let resend = |w| {
+            let mut copies = copies.borrow_mut();
+            self.resend_short_files(
+                cfg,
+                &marker,
+                from,
+                to,
+                Some(w),
+                w,
+                &mut copies,
+                on_progress,
+                token,
+            )
+        };
         // An earlier run did not finish cleanly: repair before trusting the
         // target again. What could not be checked or sent stays open.
         let mut open = marker.window();
@@ -985,7 +1190,7 @@ impl RcloneClient {
         }
         let since = open.map_or_else(recovery::unix_now, |w| w.since);
         self.record(&marker, since);
-        let result = self
+        let mut result = self
             .execute(args, on_progress, &pending_seed_path(cfg), token)
             .inspect_err(|_| {
                 let until = Some(recovery::unix_now());
@@ -1003,6 +1208,7 @@ impl RcloneClient {
         if clean {
             marker.clear();
         }
+        result.notice = both_notice(&copies.borrow());
         Ok(result)
     }
 
@@ -1019,16 +1225,23 @@ impl RcloneClient {
         from: &str,
         to: &str,
         window: Option<Window>,
+        unclean: Window,
+        copies: &mut Vec<String>,
         on_progress: Option<ProgressFn<'_>>,
         token: Option<&CancellationToken>,
     ) -> Result<bool, SyncFailedError> {
-        let Some(Compared { cut, .. }) = self.find_cut(cfg, from, to, window, token)? else {
+        let Some(Compared { cut, both, .. }) =
+            self.find_cut(cfg, from, to, window, Some(unclean), token)?
+        else {
             return Ok(false);
         };
+        let profile = cfg.profile.clone().unwrap_or_default();
+        if !both.is_empty() {
+            copies.extend(self.keep_both(&profile, marker, from, to, both, on_progress, token)?);
+        }
         if cut.is_empty() {
             return Ok(true);
         }
-        let profile = cfg.profile.clone().unwrap_or_default();
         self.send_again(&profile, marker, from, to, cut, on_progress, token)
     }
 
@@ -1042,6 +1255,7 @@ impl RcloneClient {
         from: &str,
         to: &str,
         window: Option<Window>,
+        unclean: Option<Window>,
         token: Option<&CancellationToken>,
     ) -> Result<Option<Compared>, SyncFailedError> {
         let profile = cfg.profile.clone().unwrap_or_default();
@@ -1079,7 +1293,31 @@ impl RcloneClient {
             any_case: window.is_none() && !from.contains(':'),
         };
         let only_from = recovery::missing_from(&source, &target, names);
-        for file in recovery::short_files(&source, &target, window, names) {
+        // rclone writes local files under a temporary name, and `--immutable`
+        // forbids replacing one.
+        let unclean = unclean.filter(|_| to.contains(':') && !profile.immutable);
+        let mut both = Vec::new();
+        if let Some(run) = unclean {
+            let local = !from.contains(':');
+            for (file, source_size) in recovery::edited_during(&source, &target, run, local, names)
+            {
+                // The start of the source file, or all of it, loses nothing.
+                let ours = file.size <= source_size
+                    && match self.is_cut_copy(from, to, &file, true, token) {
+                        Ok(ours) => ours,
+                        Err(_) if is_stopped() => return Err(stopped()),
+                        Err(_) => return Ok(None),
+                    };
+                if !ours {
+                    both.push(file);
+                }
+            }
+        }
+        let decided = |f: &ShortFile| both.iter().any(|b| b.target == f.target);
+        for file in recovery::short_files(&source, &target, window, names)
+            .into_iter()
+            .filter(|f| !decided(f))
+        {
             let is_cut = self.is_cut_copy(from, to, &file, window.is_none(), token);
             if is_stopped() {
                 return Err(stopped());
@@ -1097,7 +1335,11 @@ impl RcloneClient {
             );
         }
         if cut.is_empty() {
-            return Ok(Some(Compared { cut, only_from }));
+            return Ok(Some(Compared {
+                cut,
+                both,
+                only_from,
+            }));
         }
         // Comparing can take long. A file changed since then is not ours.
         if window.is_none() {
@@ -1116,7 +1358,48 @@ impl RcloneClient {
                 return Ok(None);
             }
         }
-        Ok(Some(Compared { cut, only_from }))
+        Ok(Some(Compared {
+            cut,
+            both,
+            only_from,
+        }))
+    }
+
+    /// Keep both versions of files edited while a broken run was sending them,
+    /// as a two-way conflict does: the other copy gets a name of its own on
+    /// both sides, then the edit takes the file's name on both. Returns the
+    /// names of the other copies.
+    #[allow(clippy::result_large_err, clippy::too_many_arguments)]
+    fn keep_both(
+        &self,
+        profile: &ProfileFlags,
+        marker: &Marker,
+        source: &str,
+        target: &str,
+        files: Vec<ShortFile>,
+        on_progress: Option<ProgressFn<'_>>,
+        token: Option<&CancellationToken>,
+    ) -> Result<Vec<String>, SyncFailedError> {
+        // To the millisecond: a second run must not write over an earlier copy.
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+        let mut copies = Vec::new();
+        for file in files {
+            let copy = format!("{}.conflict-{stamp}", file.source);
+            let send = |from: &str, to: &str, name: &str, as_name: &str| {
+                let one = ShortFile {
+                    source: name.to_string(),
+                    target: as_name.to_string(),
+                    size: 0,
+                };
+                self.send_again(profile, marker, from, to, vec![one], on_progress, token)
+            };
+            // In this order the edit is not touched until the other copy is safe.
+            send(target, source, &file.target, &copy)?;
+            send(source, target, &copy, &copy)?;
+            send(source, target, &file.source, &file.target)?;
+            copies.push(copy);
+        }
+        Ok(copies)
     }
 
     #[allow(clippy::result_large_err, clippy::too_many_arguments)]
@@ -2234,7 +2517,8 @@ mod tests {
         let (cfg, _) = unclean_resync(&c);
         let now = chrono::Utc::now().to_rfc3339();
         fake.on_contains(&["lsjson", "r:one", "-R"], listing(3 * MIB, &now));
-        fake.on_contains(&["lsjson", "/two", "-R"], listing(4 * MIB, &now));
+        let old = "2020-01-01T00:00:00Z";
+        fake.on_contains(&["lsjson", "/two", "-R"], listing(4 * MIB, old));
         // The last part is the same (say, all zeros); the start was edited.
         fake.on_contains(
             &["cat", "r:one/big.bin", "0"],
@@ -2428,6 +2712,125 @@ mod tests {
         let result = c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
         assert_eq!(result.notice, "");
         assert!(filters(&fake.calls_for("sync")[0]).is_empty());
+    }
+
+    /// A file saved during an unfinished push: the remote copy is newer and
+    /// is not the start of what was saved.
+    fn edited_while_sent(fake: &FakeRunner, saved: i64, remote: i64) {
+        let at = |secs: i64| {
+            (chrono::Utc::now() + chrono::Duration::seconds(secs))
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string()
+        };
+        fake.on_contains(&["lsjson", "/src", "-R"], listing(saved, &at(1)));
+        fake.on_contains(&["lsjson", "r:dst", "-R"], listing(remote, &at(2)));
+        fake.on(&["cat", "/src/big.bin"], Response::new().stdout("edit"));
+        fake.on(&["cat", "r:dst/big.bin"], Response::new().stdout("cut"));
+    }
+
+    /// The other copy goes to the edit's side first, then the edit goes over.
+    fn assert_kept_both(fake: &FakeRunner, result: &SyncResult) {
+        let sent: Vec<(String, String)> = fake
+            .calls_for("copyto")
+            .iter()
+            .map(|a| (a[1].clone(), a[2].clone()))
+            .collect();
+        let copy = sent[0].1.strip_prefix("/src/").unwrap().to_string();
+        assert!(copy.starts_with("big.bin.conflict-"), "{copy}");
+        assert_eq!(
+            sent[0],
+            ("r:dst/big.bin".to_string(), format!("/src/{copy}"))
+        );
+        assert_eq!(sent.len(), 1);
+        // Then the other copy and the edit, each by name, edit's side to the other.
+        let calls = fake.calls_for("copy");
+        let listed = calls.iter().filter(|a| {
+            a[1] == "/src" && a[2] == "r:dst" && a.contains(&"--files-from-raw".into())
+        });
+        assert_eq!(listed.count(), 2, "{calls:?}");
+        assert!(
+            result.notice.contains("both versions were kept") && result.notice.ends_with(&copy),
+            "{}",
+            result.notice
+        );
+    }
+
+    #[test]
+    fn an_edit_saved_during_a_broken_push_is_kept_with_the_other_copy() {
+        // Longer, shorter and equal: none is the start of the saved file.
+        for remote in [150, 40, 100] {
+            for action in [RcloneAction::Push, RcloneAction::Pull] {
+                let dir = tempfile::tempdir().unwrap();
+                let fake = Arc::new(FakeRunner::new());
+                let c = guarded_client(&fake, dir.path());
+                unclean(&c, "/src", "r:dst");
+                edited_while_sent(&fake, 100, remote);
+                let result = c.sync(&cfg(action), None, None).unwrap();
+                assert_kept_both(&fake, &result);
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_copy_does_not_replace_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        for _ in 0..2 {
+            unclean(&c, "/src", "r:dst");
+            edited_while_sent(&fake, 100, 150);
+            c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let sent = fake.calls_for("copyto");
+        assert_eq!(sent.len(), 2);
+        assert_ne!(sent[0][2], sent[1][2]);
+    }
+
+    #[test]
+    fn a_resync_keeps_both_versions_of_an_edit_saved_during_a_broken_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        unclean(&c, "/src", "r:dst");
+        edited_while_sent(&fake, 100, 40);
+        // Path 1 is the cut side of the re-sync.
+        let resync = SyncConfig {
+            source: "r:dst".into(),
+            dest: "/src".into(),
+            ..cfg(RcloneAction::BiResync)
+        };
+        let result = c.sync(&resync, None, None).unwrap();
+        assert_kept_both(&fake, &result);
+    }
+
+    #[test]
+    fn an_edit_that_cannot_be_kept_stops_the_pull() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        unclean(&c, "/src", "r:dst");
+        edited_while_sent(&fake, 100, 150);
+        fake.on(&["copyto"], Response::new().exit(1));
+        let error = c.sync(&cfg(RcloneAction::Pull), None, None).unwrap_err();
+        assert_eq!(error.message, HOLD_REFUSED);
+        assert!(fake.calls_for("sync").is_empty());
+    }
+
+    #[test]
+    fn the_start_of_the_saved_file_and_a_clean_history_make_no_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        edited_while_sent(&fake, 100, 40);
+        // Nothing on record: an ordinary pull.
+        c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+        assert!(fake.calls_for("copyto").is_empty());
+        unclean(&c, "/src", "r:dst");
+        fake.on(&["cat", "/src/big.bin"], Response::new().stdout("cut"));
+        let result = c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+        assert!(fake.calls_for("copyto").is_empty());
+        assert!(!result.notice.contains("both versions"));
     }
 
     #[test]
@@ -3266,6 +3669,55 @@ mod tests {
     }
 
     // ---- wizard helpers / providers ----
+
+    /// No credential may be an argument of any command.
+    #[test]
+    fn credentials_reach_rclone_without_an_argument() {
+        let typed = ["p a`ss#;\"=ü%", "S3/secret+k#ey;=="];
+        let schema = r#"[{"Name":"webdav","Options":[{"Name":"url"},{"Name":"user","Sensitive":true},{"Name":"pass","IsPassword":true},{"Name":"bearer_token","Sensitive":true}]}]"#;
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("rclone.conf");
+        std::fs::write(&conf, "[old]\ntype = local").unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        fake.on(&["config", "providers"], Response::new().stdout(schema));
+        let c = RcloneClient::with_runner(fake.clone(), &conf.to_string_lossy(), &Logger::quiet());
+        let kvs = [
+            format!("bearer_token={}", typed[1]),
+            format!("pass={}", typed[0]),
+            "url=http://x".to_string(),
+            "user=me".to_string(),
+        ];
+        c.create_remote_privately("my nas", "webdav", &kvs).unwrap();
+        for call in fake.calls() {
+            assert!(!call.iter().any(|a| typed.iter().any(|t| a.contains(t))));
+        }
+        let update = fake.last_call().unwrap();
+        assert_eq!(update[..4], ["config", "update", "my nas", "url=http://x"]);
+        let text = std::fs::read_to_string(&conf).unwrap();
+        assert!(text.starts_with("[old]\ntype = local\n[my nas]\ntype = webdav\n"));
+        assert!(text.contains(&format!("bearer_token = `{}`\n", typed[1])));
+        assert!(!text.contains(typed[0]), "stored as typed");
+        // A name or value that would add a section of its own, and a duplicate.
+        for (name, kv) in [
+            ("a]\n[b", "pass=x"),
+            ("b", "user=x\n[c]"),
+            ("old", "pass=x"),
+        ] {
+            assert!(
+                c.create_remote_privately(name, "webdav", &[kv.into()])
+                    .is_err()
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), text);
+    }
+
+    #[test]
+    fn obscure_is_undone_by_rclones_key_and_never_repeats() {
+        assert_ne!(obscure("same"), obscure("same"));
+        // 16 bytes in front of the text, in base64 without padding.
+        assert_eq!(obscure("").len(), 22);
+        assert_eq!(obscure(&"x".repeat(40)).len(), 75);
+    }
 
     #[test]
     fn wizard_helpers_build_args_and_return_raw() {

@@ -173,14 +173,25 @@ fn weekday_name(dow: &str) -> Option<&'static str> {
     }
 }
 
-/// Five cron fields, or empty (manual). Used to explain a bad Advanced value.
+#[cfg(feature = "core")]
+fn engine_runs(cron: &str) -> bool {
+    gn_drive_core::cron::CronSchedule::parse(cron).is_ok()
+}
+
+/// The stdio engine checks the rest when the flow is saved.
+#[cfg(not(feature = "core"))]
+fn engine_runs(cron: &str) -> bool {
+    cron.starts_with('@') || matches!(cron.split_whitespace().count(), 5 | 6)
+}
+
+/// Whether the engine can run it, or empty (manual). Explains a bad Advanced value.
 pub fn cron_error(cron: &str) -> Option<&'static str> {
     let cron = cron.trim();
     if cron.is_empty() {
         return None;
     }
     // What the engine can run: 5 or 6 fields, `@hourly` and the rest.
-    if gn_drive_core::cron::CronSchedule::parse(cron).is_ok() {
+    if engine_runs(cron) {
         None
     } else {
         Some(t(
@@ -429,16 +440,22 @@ const KEPT_HEADS: &[&str] = &[
     "Some files were kept as they are because a push did not finish. Run the push again to finish them.",
     "Some files were kept as they are because a sync the other way did not finish. Run that sync again to finish them.",
     "Some files were kept as they are because a two-way sync did not finish. Run the two-way sync again to finish them.",
+    "Some files were edited while a run was unfinished, so both versions were kept. The edit has the file's name and the other copy ends in .conflict.",
 ];
 // i18n:end
 
 /// That message in the window's language, with every file name it lists: it
 /// is not cut to the length of an error.
 pub fn kept_notice(message: &str) -> Option<String> {
-    let (head, files) = message.split_once(" Kept: ")?;
-    KEPT_HEADS
-        .contains(&head)
-        .then(|| format!("{} {}", t(head), tf("Kept: {1}", &[("1", &files)])))
+    // One sentence and its files per line.
+    let lines = message.lines().map(|line| {
+        let (head, files) = line.split_once(" Kept: ")?;
+        KEPT_HEADS
+            .contains(&head)
+            .then(|| format!("{} {}", t(head), tf("Kept: {1}", &[("1", &files)])))
+    });
+    let lines = lines.collect::<Option<Vec<_>>>()?;
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// One sentence for an engine failure. The code is not part of the sentence.
@@ -464,6 +481,10 @@ pub fn explain(code: &str, message: &str) -> Explained {
         "profile_not_found" | "remote_not_found" => t("That item is no longer there.").into(),
         "rclone_missing" => t("GN Drive could not find rclone.").into(),
         "instance_busy" => t("Another GN Drive is already using this setup.").into(),
+        "service_password_set" => t("The background service was not installed. GN Drive has a master password, and the service cannot ask for it. Keep the GN Drive window open to run schedules, or remove the master password.").into(),
+        "service_locked" => t("The background service did not start: GN Drive is locked, and the service cannot ask for the master password.").into(),
+        "service_waiting" => t("The background service is not running yet: GN Drive is open. It starts after the window is closed.").into(),
+        "service_not_ready" => t("The background service is not ready yet. It may still be starting, so check its status in a moment. Its log is gn-drive.err.log in the settings folder.").into(),
         "binary_missing" | "spawn_failed" => t("GN Drive could not start its engine.").into(),
         "oauth_session_not_found" => t("That sign-in session is no longer there.").into(),
         "sync_failed" => engine_sentence(sentence(&humanize_error(message), t("The sync failed."))),
@@ -501,6 +522,7 @@ const ENGINE_MESSAGES: &[&str] = &[
     "Record not found.",
     "A sync is running. Stop it or wait for it to finish, then lock.",
     "A sign-in is waiting. Finish or cancel it, then lock.",
+    "The background service did not start: GN Drive is locked, and the service cannot ask for the master password.",
 ];
 
 /// Engine sentences with a path or a number in them: a fragment to look for,
@@ -860,6 +882,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// The window's sentences for the service are the engine's own.
+    #[test]
+    fn service_sentences_are_the_engines() {
+        use gn_drive_core::launchd as engine;
+        for (code, sentence) in [
+            ("service_password_set", engine::INSTALL_REFUSED),
+            ("service_locked", engine::START_LOCKED),
+            ("service_waiting", engine::START_WAITING),
+            ("service_not_ready", engine::START_NOT_READY),
+        ] {
+            assert_eq!(explain(code, sentence).text, sentence);
+        }
+        // The health card gets it as text.
+        assert_eq!(explain("", engine::START_LOCKED).text, engine::START_LOCKED);
+        assert!(ENGINE_MESSAGES.contains(&engine::START_LOCKED));
+    }
 
     #[test]
     fn bytes_use_rclone_units() {

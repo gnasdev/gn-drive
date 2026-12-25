@@ -286,6 +286,8 @@ pub(crate) enum Overlay {
     Browse(BrowseTarget),
     ChangePassword,
     RemovePassword,
+    /// The first password, chosen from Settings.
+    SetPassword,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -447,6 +449,8 @@ pub(crate) struct GnDriveWindow {
     pub(crate) layout_saving: bool,
 
     pub(crate) password_input: Entity<TextInput>,
+    /// The password field was given the focus for this lock screen.
+    unlock_focused: bool,
     pub(crate) confirm_input: Entity<TextInput>,
     pub(crate) old_password_input: Entity<TextInput>,
     pub(crate) new_password_input: Entity<TextInput>,
@@ -1021,6 +1025,7 @@ impl GnDriveWindow {
             updating_fields: false,
             inputs_locked: false,
             canvas_focus: cx.focus_handle(),
+            unlock_focused: false,
             subs: [
                 flow_sub,
                 add_search_sub,
@@ -1877,7 +1882,15 @@ impl GnDriveWindow {
                 self.toast_error(&error, t("Update failed"), cx);
             }
             Pending::ServiceAction { label } => {
-                self.toast_error(&error, label, cx);
+                if error.code == "service_waiting" {
+                    let explained = format::explain(&error.code, &error.message);
+                    self.notice(Severity::Warning, &explained.text, cx);
+                } else {
+                    self.toast_error(&error, label, cx);
+                }
+                // The action may have got part of the way.
+                self.send("service.status", json!({}), Pending::ServiceStatus, cx);
+                self.send("service.health", json!({}), Pending::Health, cx);
             }
             Pending::History => {
                 let explained = format::explain(&error.code, &error.message);
@@ -2042,10 +2055,22 @@ impl GnDriveWindow {
                 self.auth_busy = false;
                 self.clear_auth_error();
                 self.password_error = None;
-                self.password_input
-                    .update(cx, |input, cx| input.set_text("", cx));
-                self.confirm_input
-                    .update(cx, |input, cx| input.set_text("", cx));
+                self.clear_password_fields(cx);
+                if self.overlay == Overlay::SetPassword {
+                    self.overlay = Overlay::None;
+                    // Both may still describe a service that needs no password.
+                    self.service = None;
+                    self.health = None;
+                    self.notice(Severity::Success, t("Password set"), cx);
+                }
+                if result.get("serviceWillStop") == Some(&Value::Bool(true)) {
+                    self.service = None;
+                    self.notice(
+                        Severity::Warning,
+                        t("The background service will stop running: it cannot ask for the master password. Keep the GN Drive window open to run schedules."),
+                        cx,
+                    );
+                }
                 self.reload(cx);
             }
             Pending::ChangePassword => {
@@ -2062,6 +2087,9 @@ impl GnDriveWindow {
             Pending::RemovePassword => {
                 self.password_error = None;
                 self.overlay = Overlay::None;
+                // Both may still say that the service is locked.
+                self.service = None;
+                self.health = None;
                 self.notice(Severity::Success, t("Password removed"), cx);
                 self.reload(cx);
             }
@@ -3669,6 +3697,9 @@ impl GnDriveWindow {
     // MARK: - Security
 
     pub(crate) fn submit_auth(&mut self, cx: &mut Context<Self>) {
+        if self.overlay == Overlay::SetPassword {
+            return self.submit_new_password(cx);
+        }
         if self.auth_busy || !self.locked() {
             cx.propagate();
             return;
@@ -3688,34 +3719,60 @@ impl GnDriveWindow {
             return;
         }
         if !self.auth().setup {
-            let confirm = self.confirm_input.read(cx).text().to_string();
-            if password.chars().count() < 4 {
-                self.auth_error = Some(t("Use at least 4 characters.").into());
-                self.auth_error_code = None;
-                self.auth_error_simulated = false;
-                cx.notify();
-                return;
-            }
-            if password != confirm {
-                self.auth_error = Some(t("The passwords do not match.").into());
-                self.auth_error_code = None;
-                self.auth_error_simulated = false;
-                cx.notify();
-                return;
-            }
-            self.auth_busy = true;
-            self.clear_auth_error();
-            self.send(
-                "auth.setup",
-                json!({ "password": password }),
-                Pending::Auth,
-                cx,
-            );
+            return self.submit_new_password(cx);
         } else {
             self.auth_busy = true;
             self.clear_auth_error();
             self.send(
                 "auth.unlock",
+                json!({ "password": password }),
+                Pending::Auth,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Open the first-password dialog with empty fields.
+    pub(crate) fn open_set_password(&mut self, cx: &mut Context<Self>) {
+        self.clear_password_fields(cx);
+        self.clear_auth_error();
+        self.overlay = Overlay::SetPassword;
+        cx.notify();
+    }
+
+    fn clear_password_fields(&mut self, cx: &mut Context<Self>) {
+        for input in [&self.password_input, &self.confirm_input] {
+            input.update(cx, |input, cx| {
+                input.set_text("", cx);
+                input.set_masked(true, cx);
+            });
+        }
+    }
+
+    /// `auth.setup`, once the password is long enough and typed twice.
+    fn submit_new_password(&mut self, cx: &mut Context<Self>) {
+        if self.auth_busy || self.auth().setup {
+            return;
+        }
+        let password = self.password_input.read(cx).text().to_string();
+        let confirm = self.confirm_input.read(cx).text().to_string();
+        let problem = if password.chars().count() < 4 {
+            Some(t("Use at least 4 characters."))
+        } else if password != confirm {
+            Some(t("The passwords do not match."))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            self.auth_error = Some(problem.into());
+            self.auth_error_code = None;
+            self.auth_error_simulated = false;
+        } else {
+            self.auth_busy = true;
+            self.clear_auth_error();
+            self.send(
+                "auth.setup",
                 json!({ "password": password }),
                 Pending::Auth,
                 cx,
@@ -4266,6 +4323,11 @@ impl GnDriveWindow {
         self.oauth_busy = false;
         self.add_busy = false;
         self.password_error = None;
+        if self.overlay == Overlay::SetPassword {
+            // Do not keep a typed password around.
+            self.clear_password_fields(cx);
+            self.clear_auth_error();
+        }
         self.overlay = Overlay::None;
         cx.notify();
     }
@@ -4759,8 +4821,15 @@ impl Render for GnDriveWindow {
                 self.starting_screen()
             }
         } else if self.locked() {
+            // Ready to type as soon as the screen appears.
+            if !self.unlock_focused {
+                self.unlock_focused = true;
+                let handle = gpui::Focusable::focus_handle(self.password_input.read(cx), cx);
+                window.defer(cx, move |window, cx| handle.focus(window, cx));
+            }
             unlock::screen(self, window, cx)
         } else {
+            self.unlock_focused = false;
             self.workspace(window, cx)
         };
 
@@ -5884,6 +5953,7 @@ impl ns_ui::DevControl for GnDriveWindow {
                         self.overlay = Overlay::ChangePassword;
                         cx.notify();
                     }
+                    "set-password" => self.open_set_password(cx),
                     "remove-password" => {
                         self.password_error = None;
                         self.overlay = Overlay::RemovePassword;

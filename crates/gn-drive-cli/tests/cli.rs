@@ -328,3 +328,28 @@ fn serve_stdio_smoke_and_instance_busy() {
     let status = child.wait().unwrap();
     assert!(status.success(), "{status:?}");
 }
+
+/// A locked service ends with success, so launchd does not start it again.
+#[test]
+fn a_locked_service_exits_cleanly_and_says_why() {
+    let e = env();
+    let cfg = std::path::Path::new(&e.cfg);
+    std::fs::create_dir_all(cfg).unwrap();
+    gn_drive_core::auth::AuthService::new(&e.cfg, &gn_drive_core::logger::Logger::quiet(), None)
+        .unwrap()
+        .setup_password("test-pass-1")
+        .unwrap();
+    for password in [None, Some("not-the-password")] {
+        let _ = std::fs::remove_file(cfg.join("service.health"));
+        let mut c = e.cmd();
+        c.args(["run", "--service"]);
+        if let Some(p) = password {
+            c.env("GN_DRIVE_PASSWORD", p);
+        }
+        c.timeout(std::time::Duration::from_secs(30))
+            .assert()
+            .success();
+        let health = gn_drive_core::health::ServiceHealth::read(&e.cfg).unwrap();
+        assert!(health.locked);
+    }
+}
