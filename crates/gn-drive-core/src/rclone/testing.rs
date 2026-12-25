@@ -104,6 +104,7 @@ pub struct FakeRunner {
     binary: String,
     scripts: Mutex<Vec<Script>>,
     calls: Mutex<Vec<Vec<String>>>,
+    envs: Mutex<Vec<(String, String)>>,
     hook: Mutex<Option<LineHook>>,
     seq: Mutex<usize>,
 }
@@ -124,6 +125,7 @@ impl FakeRunner {
             binary: binary.to_string(),
             scripts: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
+            envs: Mutex::new(Vec::new()),
             hook: Mutex::new(None),
             seq: Mutex::new(0),
         }
@@ -169,6 +171,10 @@ impl FakeRunner {
     /// Every invocation so far (`run` and `run_streaming`), in order.
     pub fn calls(&self) -> Vec<Vec<String>> {
         self.calls.lock().clone()
+    }
+    /// Every variable handed to `run_with_env`, in order.
+    pub fn envs(&self) -> Vec<(String, String)> {
+        self.envs.lock().clone()
     }
     pub fn call_count(&self) -> usize {
         self.calls.lock().len()
@@ -224,6 +230,15 @@ impl RcloneRunner for FakeRunner {
             stderr: r.joined(StreamKind::Stderr),
             exit_code: r.exit_code,
         })
+    }
+
+    fn run_with_env(
+        &self,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> std::io::Result<ProcessOutput> {
+        self.envs.lock().extend_from_slice(env);
+        self.run(args)
     }
 
     fn run_streaming(

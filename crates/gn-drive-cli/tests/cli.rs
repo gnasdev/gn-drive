@@ -32,6 +32,7 @@ case "$1" in
   listremotes) echo "alpha:"; echo "beta:" ;;
   config) case "$2" in
       dump) echo '{"alpha":{"type":"drive"},"beta":{"type":"s3"}}' ;;
+      providers) echo '[{"Name":"local","Options":[{"Name":"a"},{"Name":"c"}]}]' ;;
       *) : ;;
     esac ;;
   lsd) : ;;
@@ -207,6 +208,12 @@ fn remote_list_and_mutations_via_fake_rclone() {
         .assert()
         .success()
         .stdout("✓ added remote \"n1\" (type=local)\n");
+    // A saved account is never replaced.
+    e.cmd()
+        .args(["remote", "add", "--name", "alpha", "--type", "local"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("remote alpha already exists"));
     e.cmd()
         .args(["remote", "test", "alpha"])
         .assert()
@@ -352,4 +359,19 @@ fn a_locked_service_exits_cleanly_and_says_why() {
         let health = gn_drive_core::health::ServiceHealth::read(&e.cfg).unwrap();
         assert!(health.locked);
     }
+
+    // A damaged auth.json ends with success too: launchd must not start the
+    // service again and again. It says what is wrong.
+    std::fs::write(cfg.join("auth.json"), "{not json").unwrap();
+    e.cmd()
+        .args(["run", "--service"])
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .success();
+    let health = gn_drive_core::health::ServiceHealth::read(&e.cfg).unwrap();
+    assert!(
+        health.last_error.contains("auth.json is damaged"),
+        "{}",
+        health.last_error
+    );
 }

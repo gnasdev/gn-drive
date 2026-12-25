@@ -809,6 +809,11 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("Parallel transfers", "Số file song song"),
     ("Passed", "Đạt"),
     ("Password", "Mật khẩu"),
+    (
+        "auth.json in the settings folder is damaged. Restore it from a backup. Nothing was changed.",
+        "Tệp auth.json trong thư mục cài đặt bị hỏng. Hãy khôi phục từ bản sao lưu. Chưa có gì bị thay đổi.",
+    ),
+    ("Port", "Cổng"),
     ("Password changed", "Đã đổi mật khẩu"),
     ("Password removed", "Đã xoá mật khẩu"),
     (
