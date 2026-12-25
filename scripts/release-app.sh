@@ -31,6 +31,7 @@ done
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || die "needs a Mac with Apple silicon"
 
 version="${tag#v}"
+[[ "$version" != 0.[0-6].* ]] || die "0.6 and older are the Swift app"
 slug=gnasdev/gn-drive
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/dist/release"
@@ -46,12 +47,15 @@ if [ -z "$ref" ]; then
     is_draft || die "$tag is not a draft release; run the Release (Rust) workflow first"
     # A draft has no tag yet: build the commit CI built.
     ref="$(gh release view "$tag" -R "$slug" --json targetCommitish --jq .targetCommitish)"
+    [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || die "the draft names no commit: $ref"
+    # With a tag already there, publishing would take the tag's commit instead.
+    [ -z "$(git -C "$root" ls-remote --tags origin "refs/tags/$tag")" ] || die "the tag $tag exists already"
     git -C "$root" fetch -q origin "$ref"
-    ref=FETCH_HEAD
-    # Publishing creates the tag. While the commit still has the Swift release
-    # workflow, that tag would start it and replace these files with Swift ones.
-    if [ "$publish" = 1 ] && git -C "$root" cat-file -e "$ref:.github/workflows/release.yml" 2>/dev/null; then
-        die "retire .github/workflows/release.yml, then make a new draft; publishing would start it"
+    # Publishing creates the tag. On a commit whose Swift release workflow still
+    # answers to every version, it would replace these files with Swift ones.
+    swift="$(git -C "$root" show "$ref:.github/workflows/release.yml" 2>/dev/null || true)"
+    if [[ "$swift" == *'v*'* ]]; then
+        die "this commit's .github/workflows/release.yml answers to $tag; make a draft from a newer one"
     fi
     # Ship the rclone that is in the CLI download.
     mkdir "$work/cli"
@@ -79,7 +83,14 @@ gh release upload "$tag" -R "$slug" "$out/$zip" "$out/$zip.sha256" --clobber
 # Publish only what downloads back as it was built.
 mkdir "$work/check"
 gh release download "$tag" -R "$slug" -D "$work/check"
-(cd "$work/check" && for sum in *.sha256; do shasum -a 256 -c "$sum"; done)
-[ -f "$work/check/$zip" ] || die "$zip is missing from the draft"
+# These files and no others, each with a checksum that matches.
+want=""
+for file in "$zip" "$cli" gn-drive-darwin-arm64.tar.gz; do
+    want="$want$file"$'\n'"$file.sha256"$'\n'
+    [ "$(awk '{print $2}' "$work/check/$file.sha256")" = "$file" ] || die "$file.sha256 is about another file"
+    (cd "$work/check" && shasum -a 256 -c "$file.sha256") || die "$file does not match its checksum"
+done
+[ "$(ls "$work/check" | sort)" = "$(printf %s "$want" | sort)" ] || die "the draft holds other files than expected"
+cmp "$out/$zip" "$work/check/$zip" || die "$zip is not the one built here"
 gh release edit "$tag" -R "$slug" --draft=false --latest
 echo "==> published https://github.com/$slug/releases/tag/$tag"

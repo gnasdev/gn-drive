@@ -16,6 +16,23 @@ export GN_DRIVE_VERSION="$VERSION"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 TARGET="${CARGO_TARGET_DIR:-}"
 
+# Panic messages carry source paths. Keep this machine's folders and user name
+# out of a public download.
+CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+sep=$'\x1f'
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build${sep}--remap-path-prefix=$ROOT=/build/gn-drive"
+CARGO_ENCODED_RUSTFLAGS+="${sep}--remap-path-prefix=$CARGO_DIR=/build/cargo"
+for dir in "$CARGO_DIR"/git/checkouts/ns-gpui-*/*; do
+    [ ! -d "$dir" ] || CARGO_ENCODED_RUSTFLAGS+="${sep}--remap-path-prefix=$dir=/build/ui"
+done
+export CARGO_ENCODED_RUSTFLAGS
+no_local_paths() {
+    if LC_ALL=C grep -qF -e "$HOME/" -e "$ROOT/" "$1"; then
+        echo "✗ $1 contains paths of this machine" >&2
+        exit 1
+    fi
+}
+
 RCLONE_SRC="${RCLONE_SRC:-$(command -v rclone || true)}"
 if [ -z "$RCLONE_SRC" ] || [ ! -x "$RCLONE_SRC" ]; then
     echo "✗ rclone not found; install it or set RCLONE_SRC=/path/to/rclone" >&2
@@ -29,6 +46,7 @@ APP="$ROOT/dist/rust/GNDrive.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$CLI" "$APP/Contents/MacOS/gn-drive"
+no_local_paths "$APP/Contents/MacOS/gn-drive"
 # Follow a package manager's link: the bundle needs the file.
 cp -L "$RCLONE_SRC" "$APP/Contents/MacOS/rclone"
 chmod u+w "$APP/Contents/MacOS/rclone"
@@ -41,6 +59,7 @@ fi
 (cd apps/gn-drive-gpui && cargo build --release --locked)
 WINDOW="${TARGET:-$ROOT/apps/gn-drive-gpui/target}/release/gn-drive-gpui"
 cp "$WINDOW" "$APP/Contents/MacOS/GNDrive"
+no_local_paths "$APP/Contents/MacOS/GNDrive"
 
 # The icon, at every size macOS asks for.
 ICONS="$(mktemp -d)/AppIcon.iconset"

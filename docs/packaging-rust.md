@@ -11,9 +11,10 @@ Swift app's bundle id (`com.gndrive.app`), so it replaces the Swift app in
   command line. The window depends on the private `ns-gpui` repository; its
   tests and the bundle run only when the secret `NS_GPUI_DEPLOY_KEY` (a
   read-only deploy key on `ns-gpui`) exists. Without it the job warns.
-- `release-rust.yml`: started by hand only. It creates a draft release with the
-  command-line files and no app, so it needs no access to `ns-gpui`. Version
-  tags still publish the Swift app.
+- `release-rust.yml`: started by hand only, for 0.7.0 and later. It creates a
+  draft release with the command-line files and no app, so it needs no access
+  to `ns-gpui`. It refuses a version that has a release, a draft or a tag.
+- `release.yml`: the Swift app, for `v0.6.*` tags only.
 
 ## Adding the app to a release
 
@@ -26,8 +27,10 @@ It builds the commit the draft was made from, not the files in the checkout,
 ships the `rclone` that is in the draft's command-line download, checks every
 checksum on the draft, and never touches a published release.
 
-Publishing creates the `v*` tag, which the Swift `release.yml` answers to. So
-`--publish` refuses until that file is gone from the draft's commit.
+It publishes only if the draft then holds exactly the three downloads and their
+checksums. If it stops before that, the draft stays a draft and the command can
+be run again. Publishing creates the tag, so `--publish` also refuses a commit
+whose Swift `release.yml` would answer to it.
 
 ## Updating
 

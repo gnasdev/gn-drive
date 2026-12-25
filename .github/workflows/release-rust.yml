@@ -1,9 +1,7 @@
-# The Rust app's release. Prepared, not in use: no tag starts it. Releases are
-# still built from the Swift tree by release.yml.
-#
-# To switch over: retire release.yml and add the tag trigger here, so that one
-# tag never publishes both apps. Asset names match the Swift release, because
-# the installed `gn-drive self-update` looks for them.
+# The Rust app's release, from 0.7.0 on. Started by hand only. release.yml
+# (Swift) answers to v0.6.* tags alone, so one tag never publishes both apps.
+# Asset names match the Swift release, because the installed
+# `gn-drive self-update` looks for them.
 #
 # Two steps make a release:
 #   1. this workflow creates a draft with the CLI files;
@@ -21,6 +19,8 @@ on:
 permissions:
   contents: write
 
+concurrency: release-rust
+
 jobs:
   build:
     runs-on: macos-26
@@ -35,6 +35,20 @@ jobs:
       - name: Check the version
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must look like 1.2.3"; exit 1; }
+          [[ "$VERSION" != 0.[0-6].* ]] || { echo "::error::0.6 and older are the Swift app"; exit 1; }
+
+      # The step that creates the draft would otherwise change a release that
+      # is already there: turn it back into a draft and replace its files.
+      - name: Refuse a version that exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          tags="$(git ls-remote --tags origin "refs/tags/v$VERSION")"
+          if grep -qxF "v$VERSION" <<<"$releases" || [ -n "$tags" ]; then
+            echo "::error::v$VERSION exists already. Delete its draft first, or take the next version."
+            exit 1
+          fi
 
       - name: Pin the toolchain
         run: |

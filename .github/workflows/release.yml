@@ -6,8 +6,11 @@ name: Release
 
 on:
   push:
+    # Fixes for the Swift app only. From 0.7.0 on, releases are the Rust app
+    # (release-rust.yml): this must not answer to their tags, or it would
+    # replace their files.
     tags:
-      - "v*.*.*"
+      - "v0.6.*"
 
 permissions:
   contents: write
