@@ -1272,6 +1272,10 @@ Implementation contract:
    **Do not** use the Swift `createRemote` as-is: it omits `--non-interactive`
    (`RcloneClient.swift:222-227`), which can block on a browser prompt. The
    serve bridge must implement the non-interactive form.
+   Options rclone marks as a password or sensitive, and options it does not
+   know, are never arguments (other users of the Mac can read those). They are
+   written into the config file first, passwords obscured, and the command is
+   then `rclone config update <name> <other k=v>… --non-interactive --obscure`.
 3. Parse stdout:
    - empty / `State == ""` → remote created.
    - `State` contains `oauth` → delete the partial remote and return
@@ -2078,6 +2082,7 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2026-12-25 — No method or shape changes. `remotes.add` no longer passes credentials to rclone as command arguments.
 - 2026-12-25 — No method or shape changes. A completed run can now carry an `errorMessage` (history and the `sync:progress` event): the files it kept because a run the other way had not finished (see [sync-safety.md](../sync-safety.md)).
 - 2026-12-25 — Auth safety. `auth.status` gains `plaintextLeft`. New error code `sync_running`: `auth.lock` is refused while a sync, flow or board runs or a sign-in waits. A failed `auth.unlock` leaves the app locked. A damaged or unreadable `auth.json` (or encrypted files with no password in it) stops startup and changes nothing. The remembered key is a new keychain item per build that can write it; the item Swift saved is never read.
 - 2026-12-25 — No method or shape changes. Syncs gain safety defaults and can fail with "No progress for 5 min"; history `errorMessage` carries rclone's reason instead of the command line (see [sync-safety.md](../sync-safety.md)). The window can pause the background service that holds the engine.

@@ -253,6 +253,29 @@ fn sv(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
+/// What `rclone obscure` prints: AES-256-CTR with the key rclone publishes, so
+/// it only hides a password from a glance.
+fn obscure(plain: &str) -> String {
+    use aes_gcm::aes::Aes256;
+    use aes_gcm::aes::cipher::{BlockCipherEncrypt, KeyInit};
+    use base64::Engine;
+    const KEY: [u8; 32] = [
+        0x9c, 0x93, 0x5b, 0x48, 0x73, 0x0a, 0x55, 0x4d, 0x6b, 0xfd, 0x7c, 0x63, 0xc8, 0x86, 0xa9,
+        0x2b, 0xd3, 0x90, 0x19, 0x8e, 0xb8, 0x12, 0x8a, 0xfb, 0xf4, 0xde, 0x16, 0x2b, 0x8b, 0x95,
+        0xf6, 0x38,
+    ];
+    let cipher = Aes256::new(&KEY.into());
+    let iv: [u8; 16] = rand::random();
+    let mut out = iv.to_vec();
+    for (i, chunk) in plain.as_bytes().chunks(16).enumerate() {
+        let counter = u128::from_be_bytes(iv).wrapping_add(i as u128);
+        let mut block = counter.to_be_bytes().into();
+        cipher.encrypt_block(&mut block);
+        out.extend(chunk.iter().zip(block.iter()).map(|(a, b)| a ^ b));
+    }
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out)
+}
+
 fn run_failed(command: &str, stderr: &str) -> RcloneError {
     RcloneError::RunFailed {
         command: command.to_string(),
@@ -474,6 +497,100 @@ impl RcloneClient {
             &self.config_path,
         ]));
         self.run_raw(&args)
+    }
+
+    /// Create a remote without a credential in a command argument, where every
+    /// user of the Mac can read it: rclone's secret options go straight into
+    /// the config file (obscured, as rclone would), and rclone adds the rest.
+    pub fn create_remote_privately(
+        &self,
+        name: &str,
+        r#type: &str,
+        config_kvs: &[String],
+    ) -> Result<ProcessResult, RcloneError> {
+        if config_kvs.is_empty() {
+            return self.create_remote_non_interactive(name, r#type, config_kvs);
+        }
+        let providers = self.providers()?;
+        let options: Vec<&Value> = providers
+            .iter()
+            .filter(|p| p.get("Name").and_then(Value::as_str) == Some(r#type))
+            .filter_map(|p| p.get("Options").and_then(Value::as_array))
+            .flatten()
+            .collect();
+        let mut open = Vec::new();
+        let mut section = format!("[{name}]\ntype = {type}\n");
+        for kv in config_kvs {
+            let (key, value) = kv.split_once('=').unwrap_or((kv, ""));
+            let mut known = options
+                .iter()
+                .filter(|o| o.get("Name").and_then(Value::as_str) == Some(key))
+                .peekable();
+            let unknown = known.peek().is_none();
+            let (mut password, mut sensitive) = (false, false);
+            for o in known {
+                password |= o.get("IsPassword") == Some(&Value::Bool(true));
+                sensitive |= o.get("Sensitive") == Some(&Value::Bool(true));
+            }
+            if !(unknown || password || sensitive) {
+                open.push(kv.clone());
+                continue;
+            }
+            let value = if password {
+                obscure(value)
+            } else {
+                value.to_string()
+            };
+            if value.contains(char::is_control) || key.contains(['\n', '\r', '=', ':']) {
+                return Err(run_failed("config create", "an option has a line break"));
+            }
+            // In back quotes rclone takes a value as it is.
+            let quote = if value.contains('`') { "" } else { "`" };
+            section.push_str(&format!("{key} = {quote}{value}{quote}\n"));
+        }
+        if open.len() == config_kvs.len() {
+            return self.create_remote_non_interactive(name, r#type, config_kvs);
+        }
+        self.add_section(name, r#type, &section)?;
+        let mut args = sv(&["config", "update", name]);
+        args.extend(open);
+        args.extend(sv(&[
+            "--non-interactive",
+            "--obscure",
+            "--config",
+            &self.config_path,
+        ]));
+        self.run_raw(&args).inspect_err(|_| {
+            let _ = self.delete_remote(name);
+        })
+    }
+
+    fn add_section(&self, name: &str, r#type: &str, section: &str) -> Result<(), RcloneError> {
+        let refuse = |why: &str| Err(run_failed("config create", why));
+        let fits = |c: char| c.is_alphanumeric() || "_.+@- ".contains(c);
+        if name.trim() != name || name.starts_with('-') || !name.chars().all(fits) {
+            return refuse("the name has characters rclone does not allow");
+        }
+        if !r#type.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return refuse("unknown type");
+        }
+        let path = Path::new(&self.config_path);
+        let mut text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return refuse(&e.to_string()),
+        };
+        if text.contains("RCLONE_ENCRYPT_V") {
+            return refuse("the rclone config has a password of its own");
+        }
+        if text.lines().any(|l| l.trim() == format!("[{name}]")) {
+            return refuse("the account already exists");
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(section);
+        crate::crypto::write_atomic_0600(path, text.as_bytes()).or_else(|e| refuse(&e.to_string()))
     }
 
     /// Continue the config wizard from a prior `State` with one answer.
@@ -3266,6 +3383,55 @@ mod tests {
     }
 
     // ---- wizard helpers / providers ----
+
+    /// No credential may be an argument of any command.
+    #[test]
+    fn credentials_reach_rclone_without_an_argument() {
+        let typed = ["p a`ss#;\"=ü%", "S3/secret+k#ey;=="];
+        let schema = r#"[{"Name":"webdav","Options":[{"Name":"url"},{"Name":"user","Sensitive":true},{"Name":"pass","IsPassword":true},{"Name":"bearer_token","Sensitive":true}]}]"#;
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("rclone.conf");
+        std::fs::write(&conf, "[old]\ntype = local").unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        fake.on(&["config", "providers"], Response::new().stdout(schema));
+        let c = RcloneClient::with_runner(fake.clone(), &conf.to_string_lossy(), &Logger::quiet());
+        let kvs = [
+            format!("bearer_token={}", typed[1]),
+            format!("pass={}", typed[0]),
+            "url=http://x".to_string(),
+            "user=me".to_string(),
+        ];
+        c.create_remote_privately("my nas", "webdav", &kvs).unwrap();
+        for call in fake.calls() {
+            assert!(!call.iter().any(|a| typed.iter().any(|t| a.contains(t))));
+        }
+        let update = fake.last_call().unwrap();
+        assert_eq!(update[..4], ["config", "update", "my nas", "url=http://x"]);
+        let text = std::fs::read_to_string(&conf).unwrap();
+        assert!(text.starts_with("[old]\ntype = local\n[my nas]\ntype = webdav\n"));
+        assert!(text.contains(&format!("bearer_token = `{}`\n", typed[1])));
+        assert!(!text.contains(typed[0]), "stored as typed");
+        // A name or value that would add a section of its own, and a duplicate.
+        for (name, kv) in [
+            ("a]\n[b", "pass=x"),
+            ("b", "user=x\n[c]"),
+            ("old", "pass=x"),
+        ] {
+            assert!(
+                c.create_remote_privately(name, "webdav", &[kv.into()])
+                    .is_err()
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), text);
+    }
+
+    #[test]
+    fn obscure_is_undone_by_rclones_key_and_never_repeats() {
+        assert_ne!(obscure("same"), obscure("same"));
+        // 16 bytes in front of the text, in base64 without padding.
+        assert_eq!(obscure("").len(), 22);
+        assert_eq!(obscure(&"x".repeat(40)).len(), 75);
+    }
 
     #[test]
     fn wizard_helpers_build_args_and_return_raw() {

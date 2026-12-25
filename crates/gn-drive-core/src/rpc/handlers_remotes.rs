@@ -95,7 +95,7 @@ impl Dispatcher {
         }
 
         let res = rc
-            .create_remote_non_interactive(&name, &r#type, &kvs)
+            .create_remote_privately(&name, &r#type, &kvs)
             .map_err(|e| map_error(&e))?;
         if let Some(q) = question(&res.stdout) {
             let state = json::string_of(json::field(&q, "State"));
@@ -743,6 +743,11 @@ mod tests {
     #[test]
     fn remotes_add_success_passes_sorted_kvs_and_verifies() {
         let f = fx();
+        f.fake.on(
+            &["config", "providers"],
+            Response::new()
+                .stdout(r#"[{"Name":"local","Options":[{"Name":"a"},{"Name":"n"},{"Name":"z"}]}]"#),
+        );
         let r =
             f.d.handle(
                 "remotes.add",

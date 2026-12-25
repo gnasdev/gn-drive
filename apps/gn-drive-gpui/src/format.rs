@@ -173,14 +173,25 @@ fn weekday_name(dow: &str) -> Option<&'static str> {
     }
 }
 
-/// Five cron fields, or empty (manual). Used to explain a bad Advanced value.
+#[cfg(feature = "core")]
+fn engine_runs(cron: &str) -> bool {
+    gn_drive_core::cron::CronSchedule::parse(cron).is_ok()
+}
+
+/// The stdio engine checks the rest when the flow is saved.
+#[cfg(not(feature = "core"))]
+fn engine_runs(cron: &str) -> bool {
+    cron.starts_with('@') || matches!(cron.split_whitespace().count(), 5 | 6)
+}
+
+/// Whether the engine can run it, or empty (manual). Explains a bad Advanced value.
 pub fn cron_error(cron: &str) -> Option<&'static str> {
     let cron = cron.trim();
     if cron.is_empty() {
         return None;
     }
     // What the engine can run: 5 or 6 fields, `@hourly` and the rest.
-    if gn_drive_core::cron::CronSchedule::parse(cron).is_ok() {
+    if engine_runs(cron) {
         None
     } else {
         Some(t(
