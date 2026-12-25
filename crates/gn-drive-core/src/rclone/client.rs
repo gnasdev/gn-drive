@@ -1263,7 +1263,8 @@ impl RcloneClient {
         on_progress: Option<ProgressFn<'_>>,
         token: Option<&CancellationToken>,
     ) -> Result<Vec<String>, SyncFailedError> {
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        // To the millisecond: a second run must not write over an earlier copy.
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
         let mut copies = Vec::new();
         for file in files {
             let copy = format!("{}.conflict-{stamp}", file.source);
@@ -2651,6 +2652,22 @@ mod tests {
                 assert_kept_both(&fake, &result);
             }
         }
+    }
+
+    #[test]
+    fn a_second_copy_does_not_replace_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        for _ in 0..2 {
+            unclean(&c, "/src", "r:dst");
+            edited_while_sent(&fake, 100, 150);
+            c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let sent = fake.calls_for("copyto");
+        assert_eq!(sent.len(), 2);
+        assert_ne!(sent[0][2], sent[1][2]);
     }
 
     #[test]
