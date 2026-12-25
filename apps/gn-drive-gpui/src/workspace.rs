@@ -1019,7 +1019,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
     };
     let grid_color: Hsla = theme.border.into();
     let palette = EdgePalette {
-        idle: Hsla::from(theme.border).opacity(0.85),
+        idle: Hsla::from(theme.control_border),
         running: Hsla::from(theme.accent),
         ok: Hsla::from(theme.ok),
         failed: Hsla::from(theme.err),
