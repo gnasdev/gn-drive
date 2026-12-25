@@ -25,6 +25,8 @@ pub(crate) struct Palette {
     /// `selected` over a card, for surfaces that must hide what is under them.
     pub selected_solid: Rgba,
     pub border: Rgba,
+    /// The edge of a control, and a line that carries meaning.
+    pub control_border: Rgba,
     pub text: Rgba,
     pub muted: Rgba,
     pub accent: Rgba,
@@ -76,6 +78,7 @@ pub(crate) fn refresh(cx: &App) {
         selected: theme.list_active.into(),
         selected_solid: theme.popover.blend(theme.list_active).into(),
         border: theme.border.into(),
+        control_border: theme.input.into(),
         text: theme.foreground.into(),
         muted: theme.muted_foreground.into(),
         accent: theme.primary.into(),
