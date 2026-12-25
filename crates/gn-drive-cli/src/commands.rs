@@ -307,6 +307,9 @@ pub fn sync(a: SyncArgs) -> CliResult {
                 human_bytes(res.stats.bytes),
                 res.stats.errors
             );
+            if !res.notice.is_empty() {
+                println!("! {}", res.notice);
+            }
             Ok(())
         }
         Err(e) => {

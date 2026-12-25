@@ -623,6 +623,24 @@ impl Inner {
                 truncate_string(&reason.unwrap_or_else(|| sanitize_rclone_err(&raw)), 240)
             };
             task.set_error(&msg);
+            // History shows rclone's reason when it gave one; the full command
+            // line and output are in the log.
+            let hist_err = match rclone_reason(&err.result.stderr) {
+                Some(_) if !msg.is_empty() => msg.clone(),
+                _ => truncate_string(&raw, 1000),
+            };
+            task.set_ended_at(ended_at);
+            self.save_history(&history_done(
+                &task,
+                &profile,
+                &action,
+                state,
+                started_at,
+                ended_at,
+                &last_stats,
+                &hist_err,
+            ));
+            // Told only now: whoever hears it can read the run in History.
             self.publish_progress(task.id(), &profile.name, &action, state, &last_stats, &msg);
             let mut failed = SyncProgressEvent {
                 task_id: task.id().to_string(),
@@ -644,13 +662,11 @@ impl Inner {
                     ("err", &raw_log),
                 ],
             );
-            // History shows rclone's reason when it gave one; the full command
-            // line and output are in the log.
-            let hist_err = match rclone_reason(&err.result.stderr) {
-                Some(_) if !msg.is_empty() => msg.clone(),
-                _ => truncate_string(&raw, 1000),
-            };
+        } else {
+            let state = "completed";
+            task.set_status(state);
             task.set_ended_at(ended_at);
+            let notice = result.as_ref().map_or("", |r| r.notice.as_str());
             self.save_history(&history_done(
                 &task,
                 &profile,
@@ -659,12 +675,16 @@ impl Inner {
                 started_at,
                 ended_at,
                 &last_stats,
-                &hist_err,
+                notice,
             ));
-        } else {
-            let state = "completed";
-            task.set_status(state);
-            self.publish_progress(task.id(), &profile.name, &action, state, &last_stats, "");
+            self.publish_progress(
+                task.id(),
+                &profile.name,
+                &action,
+                state,
+                &last_stats,
+                notice,
+            );
             let duration = result
                 .as_ref()
                 .map(|r| r.ended_at - r.started_at)
@@ -686,17 +706,6 @@ impl Inner {
                     ("bytes", &bytes),
                 ],
             );
-            task.set_ended_at(ended_at);
-            self.save_history(&history_done(
-                &task,
-                &profile,
-                &action,
-                state,
-                started_at,
-                ended_at,
-                &last_stats,
-                "",
-            ));
         }
     }
 
@@ -1172,6 +1181,35 @@ mod tests {
         assert!(saw_started && saw_completed);
         assert!(sync.active_tasks().is_empty());
         sync.stop();
+    }
+
+    /// The window reloads History when it hears a run ended, so the row has to
+    /// be saved by then. A second connection takes the write lock while rclone
+    /// is running: the last save has to wait for it, and so must the event.
+    #[test]
+    fn a_run_is_announced_only_after_it_is_in_history() {
+        for (code, topic) in [(0, topic::SYNC_COMPLETED), (1, topic::SYNC_FAILED)] {
+            let (dir, store, fake, sync, bus) = engine();
+            fake.on(&["sync"], Response::new().stderr("working").exit(code));
+            let other = Arc::new(parking_lot::Mutex::new(
+                rusqlite::Connection::open(dir.path().join("db.sqlite")).unwrap(),
+            ));
+            let held = other.clone();
+            fake.set_line_hook(move |_, _, _| {
+                held.lock().execute_batch("BEGIN IMMEDIATE").unwrap();
+            });
+            let sub = bus.subscribe(&[topic]);
+            profile(&store, "box");
+            sync.start();
+            sync.start_sync("push", "box").unwrap();
+            let early = sub.recv_timeout(std::time::Duration::from_millis(500));
+            assert!(early.is_none(), "announced before it was saved: {early:?}");
+            other.lock().execute_batch("COMMIT").unwrap();
+            sub.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the run ends");
+            assert_ne!(store.list_history(10, 0).unwrap()[0].state, "running");
+            sync.stop();
+        }
     }
 
     #[test]

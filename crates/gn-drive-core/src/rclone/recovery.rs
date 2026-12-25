@@ -4,9 +4,10 @@
 use super::types::{FileEntry, ProfileFlags, RcloneAction, SyncConfig};
 use chrono::DateTime;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use unicode_normalization::UnicodeNormalization;
 
 /// A target's clock may be behind ours by this much.
 const CLOCK_SLACK_SECS: i64 = 600;
@@ -16,6 +17,10 @@ pub(super) fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Present while an operation has a run that was not verified as clean. It
@@ -35,7 +40,7 @@ pub(super) struct Window {
 impl Marker {
     pub(super) fn new(config_path: &str, kind: &str, from: &str, to: &str) -> Marker {
         let digest = Sha256::digest(format!("{kind}\0{from}\0{to}").as_bytes());
-        let name: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+        let name = hex(&digest[..16]);
         let dir = Path::new(config_path)
             .parent()
             .unwrap_or_else(|| Path::new("."));
@@ -57,6 +62,11 @@ impl Marker {
             since: times.next()??,
             until: times.next().flatten(),
         })
+    }
+
+    /// Also true for a record a crash left empty.
+    pub(super) fn is_set(&self) -> bool {
+        self.path.exists()
     }
 
     pub(super) fn set(&self, w: Window) -> std::io::Result<()> {
@@ -110,6 +120,96 @@ pub(super) fn guarded_direction<'a>(
         _ => return None,
     };
     to.contains(':').then_some((from, to))
+}
+
+/// `(data flows from, data flows to)` for a run that writes files.
+pub(super) fn data_direction<'a>(
+    cfg: &SyncConfig,
+    src: &'a str,
+    dst: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    if cfg.profile.as_ref().is_some_and(|p| p.dry_run) {
+        return None;
+    }
+    match cfg.action {
+        RcloneAction::Push | RcloneAction::Copy | RcloneAction::Move => Some((src, dst)),
+        RcloneAction::Pull => Some((dst, src)),
+        _ => None,
+    }
+}
+
+/// The profile for finding cut files: the rules that choose by name stay,
+/// rules that see only one side of a cut file (its size or age) do not.
+pub(super) fn names_only(p: &ProfileFlags) -> ProfileFlags {
+    let mut p = p.clone();
+    p.exclude_if_present.clear();
+    p.min_age.clear();
+    p.max_age.clear();
+    p.min_size.clear();
+    p.max_size.clear();
+    p
+}
+
+/// Filter rules that leave `held` alone on both sides, followed by the
+/// profile's own. rclone applies every `--include` before any `--exclude`,
+/// so all of them have to be `--filter` rules for ours to come first.
+pub(super) fn holding_filters(p: &ProfileFlags, held: &[ShortFile]) -> Vec<String> {
+    let literal = |name: &str| {
+        let mut out = String::from("- /");
+        for c in name.chars() {
+            // rclone trims a rule, so a name that ends in a space needs it
+            // spelled as a set.
+            if c.is_whitespace() {
+                out.extend(['[', c, ']']);
+                continue;
+            }
+            if "\\*?[]{}".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
+    };
+    let mut rules: Vec<String> = Vec::new();
+    for f in held {
+        rules.push(literal(&f.target));
+        if f.source != f.target {
+            rules.push(literal(&f.source));
+        }
+    }
+    let trimmed = |list: &[String]| -> Vec<String> {
+        let all = list.iter().map(|s| s.trim().to_string());
+        all.filter(|s| !s.is_empty()).collect()
+    };
+    let includes = trimmed(&p.includes);
+    rules.extend(includes.iter().map(|v| format!("+ {v}")));
+    rules.extend(trimmed(&p.excludes).iter().map(|v| format!("- {v}")));
+    if !includes.is_empty() {
+        rules.push("- **".to_string());
+    }
+    rules
+        .into_iter()
+        .flat_map(|r| ["--filter".to_string(), r])
+        .collect()
+}
+
+/// What to run again, one whole sentence each: the window translates them.
+pub(super) const KEPT_AFTER_PUSH: &str = "Some files were kept as they are because a push did not finish. Run the push again to finish them.";
+/// A flow has no pull: the opposite direction is a connection the other way.
+pub(super) const KEPT_AFTER_OPPOSITE: &str = "Some files were kept as they are because a sync the other way did not finish. Run that sync again to finish them.";
+pub(super) const KEPT_AFTER_TWO_WAY: &str = "Some files were kept as they are because a two-way sync did not finish. Run the two-way sync again to finish them.";
+
+/// What the run result says about the files it left alone.
+pub(super) fn kept_notice(mut names: Vec<&str>, head: &str) -> String {
+    const SHOWN: usize = 10;
+    names.sort_unstable();
+    let more = names.len().saturating_sub(SHOWN);
+    names.truncate(SHOWN);
+    let mut list = names.join(", ");
+    if more > 0 {
+        list.push_str(&format!(", +{more}"));
+    }
+    format!("{head} Kept: {list}")
 }
 
 /// A run after an unclean one may meet a file cut short on one side as a
@@ -181,29 +281,88 @@ pub(super) fn filter_flags(p: &ProfileFlags, source: bool) -> Vec<String> {
     f
 }
 
-/// Target files that are shorter than their source and were written during the
-/// unclean run: what a cut connection or a killed process leaves behind. Also
-/// what an edit there can look like, so the content is compared before use.
+/// Which differences in spelling still mean the same file.
+#[derive(Clone, Copy)]
+pub(super) struct Names {
+    /// Accents in another Unicode form, as rclone pairs names by default.
+    pub(super) nfc: bool,
+    pub(super) any_case: bool,
+}
+
+impl Names {
+    fn key(self, name: &str) -> String {
+        let name: String = if self.nfc {
+            name.nfc().collect()
+        } else {
+            name.to_string()
+        };
+        if self.any_case {
+            name.to_lowercase()
+        } else {
+            name
+        }
+    }
+}
+
+/// A file whose copy on the target is shorter. The two names differ when one
+/// side spells accents in another Unicode form.
+#[derive(Debug, PartialEq)]
+pub(super) struct ShortFile {
+    pub(super) source: String,
+    pub(super) target: String,
+    /// What the target holds.
+    pub(super) size: i64,
+}
+
+/// Target files that are shorter than their source and, given a `window`, were
+/// written during the unclean run: what a cut connection or a killed process
+/// leaves behind. Also what an edit there can look like, so the content is
+/// compared before use.
 pub(super) fn short_files(
     source: &[FileEntry],
     target: &[FileEntry],
-    window: Window,
-) -> Vec<(String, i64)> {
-    let sizes: HashMap<&str, i64> = source.iter().map(|e| (e.path.as_str(), e.size)).collect();
+    window: Option<Window>,
+    names: Names,
+) -> Vec<ShortFile> {
+    let exact: HashMap<&str, &FileEntry> = source.iter().map(|e| (e.path.as_str(), e)).collect();
+    let folded: HashMap<String, &FileEntry> =
+        source.iter().map(|e| (names.key(&e.path), e)).collect();
     let in_window = |t: i64| {
-        t >= window.since - CLOCK_SLACK_SECS
-            && window.until.is_none_or(|end| t <= end + CLOCK_SLACK_SECS)
+        window.is_none_or(|w| {
+            t >= w.since - CLOCK_SLACK_SECS && w.until.is_none_or(|end| t <= end + CLOCK_SLACK_SECS)
+        })
     };
     target
         .iter()
+        // Unknown time: treat it as possibly ours.
         .filter(|t| {
             t.size >= 0
-                && sizes.get(t.path.as_str()).is_some_and(|s| t.size < *s)
-                // Unknown time: treat it as possibly ours.
                 && DateTime::parse_from_rfc3339(&t.mod_time)
                     .map_or(true, |d| in_window(d.timestamp()))
         })
-        .map(|t| (t.path.clone(), t.size))
+        .filter_map(|t| {
+            let same = exact.get(t.path.as_str()).copied();
+            let s = same.or_else(|| folded.get(&names.key(&t.path)).copied())?;
+            (t.size < s.size).then(|| ShortFile {
+                source: s.path.clone(),
+                target: t.path.clone(),
+                size: t.size,
+            })
+        })
+        .collect()
+}
+
+/// Files of `complete` that have no counterpart in `other`.
+pub(super) fn missing_from(
+    complete: &[FileEntry],
+    other: &[FileEntry],
+    names: Names,
+) -> Vec<String> {
+    let there: HashSet<String> = other.iter().map(|e| names.key(&e.path)).collect();
+    complete
+        .iter()
+        .filter(|e| !there.contains(&names.key(&e.path)))
+        .map(|e| e.path.clone())
         .collect()
 }
 
@@ -257,6 +416,15 @@ fn lock_path(line: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    const SAME: Names = Names {
+        nfc: true,
+        any_case: false,
+    };
+    const EXACT: Names = Names {
+        nfc: false,
+        any_case: false,
+    };
+
     fn entry(path: &str, size: i64, mod_time: &str) -> FileEntry {
         FileEntry {
             path: path.into(),
@@ -285,13 +453,43 @@ mod tests {
             entry("only-on-target", 1, "2026-05-01T12:00:05Z"),
         ];
         let open = Window { since, until: None };
-        assert_eq!(short_files(&src, &dst, open), [("cut".to_string(), 40)]);
+        assert_eq!(names(short_files(&src, &dst, Some(open), SAME)), ["cut"]);
         // Written long after the run was seen to end: someone else's edit.
         let ended = Window {
             since: since - 7200,
             until: Some(since - 3600),
         };
-        assert!(short_files(&src, &dst, ended).is_empty());
+        assert!(short_files(&src, &dst, Some(ended), SAME).is_empty());
+        // A re-sync looks at every shorter file.
+        let all = names(short_files(&src, &dst, None, SAME));
+        assert_eq!(all, ["cut", "edited-before"]);
+    }
+
+    fn names(files: Vec<ShortFile>) -> Vec<String> {
+        files.into_iter().map(|f| f.target).collect()
+    }
+
+    #[test]
+    fn a_name_spelled_in_another_unicode_form_is_the_same_file() {
+        let src = [entry("tie\u{302}\u{301}ng", 100, "2026-01-01T00:00:00Z")];
+        let dst = [entry("ti\u{1ebf}ng", 40, "2026-01-01T00:00:00Z")];
+        let found = short_files(&src, &dst, None, SAME);
+        assert_eq!(found[0].source, src[0].path);
+        assert_eq!(found[0].target, dst[0].path);
+        assert!(short_files(&src, &dst, None, EXACT).is_empty());
+    }
+
+    #[test]
+    fn a_held_name_is_taken_literally() {
+        let held = [ShortFile {
+            source: "a[1]{x}*? ".into(),
+            target: "a[1]{x}*? ".into(),
+            size: 1,
+        }];
+        assert_eq!(
+            holding_filters(&ProfileFlags::default(), &held),
+            ["--filter", r"- /a\[1\]\{x\}\*\?[ ]"]
+        );
     }
 
     #[test]

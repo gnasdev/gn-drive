@@ -1,9 +1,12 @@
-# The Rust app's release. Prepared, not in use: no tag starts it. Releases are
-# still built from the Swift tree by release.yml.
+# The Rust app's release, from 0.7.0 on. Started by hand only. release.yml
+# (Swift) answers to v0.6.* tags alone, so one tag never publishes both apps.
+# Asset names match the Swift release, because the installed
+# `gn-drive self-update` looks for them.
 #
-# To switch over: retire release.yml and add the tag trigger here, so that one
-# tag never publishes both apps. Asset names match the Swift release, because
-# the installed `gn-drive self-update` looks for them.
+# Two steps make a release:
+#   1. this workflow creates a draft with the CLI files;
+#   2. `scripts/release-app.sh vX.Y.Z --publish`, on a Mac with Apple silicon
+#      that can read ns-gpui, adds GNDrive.app and publishes the draft.
 name: Release (Rust)
 
 on:
@@ -15,6 +18,8 @@ on:
 
 permissions:
   contents: write
+
+concurrency: release-rust
 
 jobs:
   build:
@@ -30,6 +35,20 @@ jobs:
       - name: Check the version
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must look like 1.2.3"; exit 1; }
+          [[ "$VERSION" != 0.[0-6].* ]] || { echo "::error::0.6 and older are the Swift app"; exit 1; }
+
+      # The step that creates the draft would otherwise change a release that
+      # is already there: turn it back into a draft and replace its files.
+      - name: Refuse a version that exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          tags="$(git ls-remote --tags origin "refs/tags/v$VERSION")"
+          if grep -qxF "v$VERSION" <<<"$releases" || [ -n "$tags" ]; then
+            echo "::error::v$VERSION exists already. Delete its draft first, or take the next version."
+            exit 1
+          fi
 
       - name: Pin the toolchain
         run: |
@@ -39,29 +58,24 @@ jobs:
       - name: Install rclone (bundled into the app)
         run: brew install rclone
 
-      - name: Window dependency access
-        env:
-          KEY: ${{ secrets.NS_GPUI_DEPLOY_KEY }}
-        run: scripts/ci-ns-gpui-access.sh
-
-      - name: Build app bundle
-        run: scripts/bundle-rust-app.sh "$VERSION"
+      # No window here: it needs the private ns-gpui repository, and CI gets no
+      # key for it. scripts/release-app.sh adds the app from a Mac.
+      - name: Build the CLI
+        run: CLI_ONLY=1 scripts/bundle-rust-app.sh "$VERSION"
 
       - name: Package
         run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/rust/GNDrive.app "GNDrive-$VERSION-macos.zip"
-          scripts/verify-app-zip.sh "GNDrive-$VERSION-macos.zip"
           mkdir -p pkg
           cp dist/rust/GNDrive.app/Contents/MacOS/gn-drive dist/rust/GNDrive.app/Contents/MacOS/rclone pkg/
           tar czf "gn-drive-$VERSION-macos-arm64.tar.gz" -C pkg gn-drive rclone
           cp "gn-drive-$VERSION-macos-arm64.tar.gz" gn-drive-darwin-arm64.tar.gz
-          for file in "GNDrive-$VERSION-macos.zip" "gn-drive-$VERSION-macos-arm64.tar.gz" gn-drive-darwin-arm64.tar.gz; do
+          for file in "gn-drive-$VERSION-macos-arm64.tar.gz" gn-drive-darwin-arm64.tar.gz; do
             shasum -a 256 "$file" > "$file.sha256"
           done
           mkdir -p docs/releases
           touch "docs/releases/$VERSION.md"
 
-      # A draft: a person reads it and publishes it.
+      # A draft, without the app. scripts/release-app.sh adds it and publishes.
       - name: Create a draft release
         uses: softprops/action-gh-release@v2
         with:
@@ -70,8 +84,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           body_path: docs/releases/${{ inputs.version }}.md
           files: |
-            GNDrive-${{ inputs.version }}-macos.zip
-            GNDrive-${{ inputs.version }}-macos.zip.sha256
             gn-drive-${{ inputs.version }}-macos-arm64.tar.gz
             gn-drive-${{ inputs.version }}-macos-arm64.tar.gz.sha256
             gn-drive-darwin-arm64.tar.gz

@@ -18,6 +18,7 @@ mod palette;
 mod perf;
 mod prefs;
 mod remotes;
+mod reveal;
 mod settings;
 mod states;
 mod sync_config;
@@ -94,6 +95,26 @@ pub(crate) enum Selection {
     Edge(String),
     /// Canvas background. The inspector shows the empty state.
     None,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HistoryRefresh {
+    Now,
+    AfterReply,
+    No,
+}
+
+/// What an engine event means for the History list. The engine saves a run
+/// before it reports the end, so loading now includes it.
+fn history_refresh(event: &str, visible: bool, loading: bool) -> HistoryRefresh {
+    // i18n:off
+    let ended = matches!(event, "sync:completed" | "sync:failed");
+    // i18n:on
+    match (ended && visible, loading) {
+        (false, _) => HistoryRefresh::No,
+        (true, false) => HistoryRefresh::Now,
+        (true, true) => HistoryRefresh::AfterReply,
+    }
 }
 
 /// Which page is open in the editor. `Closed` is the flow workspace.
@@ -491,6 +512,8 @@ pub(crate) struct GnDriveWindow {
     pub(crate) doctor: Option<DoctorReport>,
     pub(crate) logs: Option<LogsPage>,
     pub(crate) history: Vec<HistoryEntry>,
+    /// A run ended while History was loading; load once more.
+    history_stale: bool,
     pub(crate) update: Option<UpdateCheck>,
     /// The one look for a new version this launch has been made.
     update_looked: bool,
@@ -939,6 +962,7 @@ impl GnDriveWindow {
             doctor: None,
             logs: None,
             history: Vec::new(),
+            history_stale: false,
             update: None,
             update_looked: false,
             update_text: String::new(),
@@ -961,7 +985,11 @@ impl GnDriveWindow {
             sync_edge: None,
             sync_config: None,
             inspector_open: HashMap::new(),
-            inspector_scroll: ScrollHandle::new(),
+            inspector_scroll: {
+                let scroll = ScrollHandle::new();
+                cx.set_global(reveal::InspectorScroll(scroll.clone()));
+                scroll
+            },
             inspector_width: prefs::inspector_width(),
             inspector_drag: None,
             sidebar_width: prefs::sidebar_width(),
@@ -991,7 +1019,7 @@ impl GnDriveWindow {
         };
         window_state.install_actions(cx);
         window_state.spawn_tick(cx);
-        // Minimize to tray (UC-144): the close button hides GN Drive instead of
+        // Hide window on close (UC-144): the close button hides GN Drive instead of
         // closing it, so syncs keep running. The Dock icon brings it back and
         // Quit still exits. GPUI has no status-bar item, so there is no tray icon.
         let view = cx.entity().downgrade();
@@ -1608,6 +1636,13 @@ impl GnDriveWindow {
                     progress.state = event.trim_start_matches("sync:").to_string();
                 }
                 self.apply_sync(progress, cx);
+                let visible =
+                    self.panel == Panel::Settings && self.settings_tab == SettingsTab::History;
+                match history_refresh(event, visible, self.history_in_flight()) {
+                    HistoryRefresh::Now => self.load_history(cx),
+                    HistoryRefresh::AfterReply => self.history_stale = true,
+                    HistoryRefresh::No => {}
+                }
             }
             "remotes:oauth" => {
                 let status = data
@@ -1743,6 +1778,12 @@ impl GnDriveWindow {
                 self.toast_error(&RpcError::new("sync_failed", message), t("Sync failed"), cx);
             }
         }
+        // Told once: the `sync:completed` event carries no message.
+        if state == "completed"
+            && let Some(text) = format::kept_notice(&progress.error_message)
+        {
+            self.notice(Severity::Warning, &text, cx);
+        }
         self.refresh_runtime_cache();
         if matches!(self.selection, Selection::Flow) {
             self.follow_edge();
@@ -1820,6 +1861,10 @@ impl GnDriveWindow {
                 let explained = format::explain(&error.code, &error.message);
                 self.history_error = Some(explained.text);
                 self.history_error_code = Some(explained.code).filter(|code| !code.is_empty());
+                // A run ended while this load was failing: its row is still due.
+                if self.history_stale {
+                    self.load_history(cx);
+                }
             }
             Pending::Logs => {
                 let explained = format::explain(&error.code, &error.message);
@@ -2124,6 +2169,9 @@ impl GnDriveWindow {
                     self.history_loaded = true;
                     self.history_error = Some(t("The history reply could not be read.").into());
                     self.history_error_code = None;
+                }
+                if self.history_stale {
+                    self.load_history(cx);
                 }
             }
             Pending::ClearHistory => {
@@ -3677,6 +3725,11 @@ impl GnDriveWindow {
         cx.notify();
     }
 
+    pub(crate) fn load_history(&mut self, cx: &mut Context<Self>) {
+        self.history_stale = false;
+        self.send("history.list", json!({ "limit": 20 }), Pending::History, cx);
+    }
+
     pub(crate) fn load_settings_tab(&mut self, cx: &mut Context<Self>) {
         match self.settings_tab {
             SettingsTab::Service => {
@@ -3685,9 +3738,7 @@ impl GnDriveWindow {
                 }
                 self.send("service.health", json!({}), Pending::Health, cx);
             }
-            SettingsTab::History => {
-                self.send("history.list", json!({ "limit": 20 }), Pending::History, cx);
-            }
+            SettingsTab::History => self.load_history(cx),
             SettingsTab::Logs => {
                 self.send(
                     "doctor",
@@ -3729,7 +3780,7 @@ impl GnDriveWindow {
             self.notice(
                 Severity::Success,
                 if value {
-                    t("Closing the window hides GN Drive and syncs keep running. Quit still exits.")
+                    t("Closing the window only hides GN Drive, and syncs keep running. Click its Dock icon to show it again. Quit still exits.")
                 } else {
                     t("Closing the window closes GN Drive. Syncs stop when you quit.")
                 },
@@ -4651,7 +4702,10 @@ impl Render for GnDriveWindow {
             window.defer(cx, move |window, cx| {
                 // A dev-only path: parsing needs a string that lives on.
                 if let Ok(keystroke) = gpui::Keystroke::parse(Box::leak(key.into_boxed_str())) {
-                    window.dispatch_keystroke(keystroke, cx);
+                    window.dispatch_keystroke(keystroke.clone(), cx);
+                    // A button is pressed when Enter or Space comes back up.
+                    let up = gpui::KeyUpEvent { keystroke };
+                    window.dispatch_event(gpui::PlatformInput::KeyUp(up), cx);
                 }
             });
         }
@@ -4980,16 +5034,9 @@ impl GnDriveWindow {
             return;
         }
         cx.stop_propagation();
-        if let Some(source) = self.connect_from.clone() {
-            if source == id {
-                self.notice(Severity::Warning, graph::ConnectError::SelfLoop.label(), cx);
-            } else {
-                self.connect_nodes(source, id, cx);
-            }
-            return;
-        }
-        self.select_node(id.clone(), cx);
-        if self.selected_running() {
+        let connecting = self.connect_from.is_some();
+        self.node_pressed(id.clone(), cx);
+        if connecting || self.selected_running() {
             return;
         }
         if let Some(node) = self.node(&id) {
@@ -4999,6 +5046,18 @@ impl GnDriveWindow {
                 start_node: (node.x, node.y),
                 moved: false,
             });
+        }
+    }
+
+    /// A folder was chosen, by mouse or keyboard: it ends a pending
+    /// connection, and otherwise becomes the selection.
+    pub(crate) fn node_pressed(&mut self, id: String, cx: &mut Context<Self>) {
+        match self.connect_from.clone() {
+            Some(source) if source == id => {
+                self.notice(Severity::Warning, graph::ConnectError::SelfLoop.label(), cx);
+            }
+            Some(source) => self.connect_nodes(source, id, cx),
+            None => self.select_node(id, cx),
         }
     }
 
@@ -6250,5 +6309,23 @@ mod dev_contract_tests {
         assert_eq!(status_meta("", "1.75.0"), "rclone 1.75.0");
         assert_eq!(status_meta("0.4.0", ""), "v0.4.0");
         assert_eq!(status_meta("dev", ""), "dev build");
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::{HistoryRefresh, history_refresh};
+
+    #[test]
+    fn history_reloads_when_a_run_ends_while_it_is_shown() {
+        for end in ["sync:completed", "sync:failed"] {
+            assert_eq!(history_refresh(end, true, false), HistoryRefresh::Now);
+            assert_eq!(history_refresh(end, true, true), HistoryRefresh::AfterReply);
+            // Opening the tab loads it anyway.
+            assert_eq!(history_refresh(end, false, false), HistoryRefresh::No);
+        }
+        for going in ["sync:started", "sync:progress"] {
+            assert_eq!(history_refresh(going, true, false), HistoryRefresh::No);
+        }
     }
 }
