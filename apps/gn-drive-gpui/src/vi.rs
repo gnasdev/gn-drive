@@ -1451,6 +1451,27 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("latest {1}", "mới nhất {1}"),
     ("one path per line", "mỗi dòng một path"),
     ("per second", "mỗi giây"),
+    ("Kept: {1}", "Đã giữ: {1}"),
+    (
+        "Complete files were kept because the other copy is cut short. Run the push again to finish them.",
+        "Đã giữ nguyên các file đầy đủ vì bản ở phía kia bị cụt. Chạy lại lần đẩy lên (push) để gửi nốt.",
+    ),
+    (
+        "Complete files were kept because the other copy is cut short. Run the pull again to finish them.",
+        "Đã giữ nguyên các file đầy đủ vì bản ở phía kia bị cụt. Chạy lại lần kéo về (pull) để tải nốt.",
+    ),
+    (
+        "Complete files were kept because the other copy is cut short. Run the interrupted copy again to finish them.",
+        "Đã giữ nguyên các file đầy đủ vì bản ở phía kia bị cụt. Chạy lại lần chép bị gián đoạn để hoàn tất.",
+    ),
+    (
+        "Complete files were kept because the other copy is cut short. Run the two-way sync again to finish them.",
+        "Đã giữ nguyên các file đầy đủ vì bản ở phía kia bị cụt. Chạy lại đồng bộ 2 chiều để hoàn tất.",
+    ),
+    (
+        "Nothing was changed: an interrupted run may have left incomplete files on the side being copied from, and they could not be compared. Check the connection, then try again.",
+        "Chưa thay đổi gì: lần chạy bị gián đoạn có thể đã để lại file dang dở ở phía đang chép từ đó, và không so sánh được. Kiểm tra mạng rồi thử lại.",
+    ),
     ("levels", "cấp"),
     ("files", "file"),
     ("transfers", "file cùng lúc"),

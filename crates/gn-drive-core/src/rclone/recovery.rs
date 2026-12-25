@@ -122,6 +122,91 @@ pub(super) fn guarded_direction<'a>(
     to.contains(':').then_some((from, to))
 }
 
+/// `(data flows from, data flows to)` for a run that writes files.
+pub(super) fn data_direction<'a>(
+    cfg: &SyncConfig,
+    src: &'a str,
+    dst: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    if cfg.profile.as_ref().is_some_and(|p| p.dry_run) {
+        return None;
+    }
+    match cfg.action {
+        RcloneAction::Push | RcloneAction::Copy | RcloneAction::Move => Some((src, dst)),
+        RcloneAction::Pull => Some((dst, src)),
+        _ => None,
+    }
+}
+
+/// The profile for finding cut files: the rules that choose by name stay,
+/// rules that see only one side of a cut file (its size or age) do not.
+pub(super) fn names_only(p: &ProfileFlags) -> ProfileFlags {
+    let mut p = p.clone();
+    p.exclude_if_present.clear();
+    p.min_age.clear();
+    p.max_age.clear();
+    p.min_size.clear();
+    p.max_size.clear();
+    p
+}
+
+/// Filter rules that leave `held` alone on both sides, followed by the
+/// profile's own. rclone applies every `--include` before any `--exclude`,
+/// so all of them have to be `--filter` rules for ours to come first.
+pub(super) fn holding_filters(p: &ProfileFlags, held: &[ShortFile]) -> Vec<String> {
+    let literal = |name: &str| {
+        let mut out = String::from("- /");
+        for c in name.chars() {
+            if "\\*?[]{}".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
+    };
+    let mut rules: Vec<String> = Vec::new();
+    for f in held {
+        rules.push(literal(&f.target));
+        if f.source != f.target {
+            rules.push(literal(&f.source));
+        }
+    }
+    let trimmed = |list: &[String]| -> Vec<String> {
+        let all = list.iter().map(|s| s.trim().to_string());
+        all.filter(|s| !s.is_empty()).collect()
+    };
+    let includes = trimmed(&p.includes);
+    rules.extend(includes.iter().map(|v| format!("+ {v}")));
+    rules.extend(trimmed(&p.excludes).iter().map(|v| format!("- {v}")));
+    if !includes.is_empty() {
+        rules.push("- **".to_string());
+    }
+    rules
+        .into_iter()
+        .flat_map(|r| ["--filter".to_string(), r])
+        .collect()
+}
+
+/// What to run again, one whole sentence each: the window translates them.
+pub(super) const KEPT_AFTER_PUSH: &str = "Complete files were kept because the other copy is cut short. Run the push again to finish them.";
+pub(super) const KEPT_AFTER_PULL: &str = "Complete files were kept because the other copy is cut short. Run the pull again to finish them.";
+pub(super) const KEPT_AFTER_COPY: &str = "Complete files were kept because the other copy is cut short. Run the interrupted copy again to finish them.";
+pub(super) const KEPT_AFTER_TWO_WAY: &str = "Complete files were kept because the other copy is cut short. Run the two-way sync again to finish them.";
+
+/// What the run result says about the files it left alone.
+pub(super) fn kept_notice(held: &[ShortFile], head: &str) -> String {
+    const SHOWN: usize = 10;
+    let mut names: Vec<&str> = held.iter().map(|f| f.source.as_str()).collect();
+    names.sort_unstable();
+    let more = names.len().saturating_sub(SHOWN);
+    names.truncate(SHOWN);
+    let mut list = names.join(", ");
+    if more > 0 {
+        list.push_str(&format!(", +{more}"));
+    }
+    format!("{head} Kept: {list}")
+}
+
 /// A run after an unclean one may meet a file cut short on one side as a
 /// "conflict". Until a run is clean, keep the losing copy instead of deleting
 /// it: the loser can be the only complete one.
@@ -344,6 +429,19 @@ mod tests {
         assert_eq!(found[0].source, src[0].path);
         assert_eq!(found[0].target, dst[0].path);
         assert!(short_files(&src, &dst, None, false).is_empty());
+    }
+
+    #[test]
+    fn a_held_name_is_taken_literally() {
+        let held = [ShortFile {
+            source: "a [1] {x}*?.txt".into(),
+            target: "a [1] {x}*?.txt".into(),
+            size: 1,
+        }];
+        assert_eq!(
+            holding_filters(&ProfileFlags::default(), &held),
+            ["--filter", r"- /a \[1\] \{x\}\*\?.txt"]
+        );
     }
 
     #[test]

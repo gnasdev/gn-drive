@@ -1778,6 +1778,12 @@ impl GnDriveWindow {
                 self.toast_error(&RpcError::new("sync_failed", message), t("Sync failed"), cx);
             }
         }
+        // Told once: the `sync:completed` event carries no message.
+        if state == "completed"
+            && let Some(text) = format::kept_notice(&progress.error_message)
+        {
+            self.notice(Severity::Warning, &text, cx);
+        }
         self.refresh_runtime_cache();
         if matches!(self.selection, Selection::Flow) {
             self.follow_edge();
