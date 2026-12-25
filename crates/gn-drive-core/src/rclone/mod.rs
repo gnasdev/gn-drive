@@ -4,6 +4,8 @@
 
 pub mod client;
 mod recovery;
+#[cfg(test)]
+mod safety_props;
 pub mod stats;
 pub use client::RcloneClient;
 #[cfg(any(test, feature = "test-util"))]
