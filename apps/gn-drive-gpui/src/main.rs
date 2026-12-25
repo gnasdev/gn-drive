@@ -286,6 +286,8 @@ pub(crate) enum Overlay {
     Browse(BrowseTarget),
     ChangePassword,
     RemovePassword,
+    /// The first password, chosen from Settings.
+    SetPassword,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -496,6 +498,10 @@ pub(crate) struct GnDriveWindow {
     pub(crate) provider_rclone: String,
     pub(crate) add_name_input: Entity<TextInput>,
     pub(crate) add_provider: Option<String>,
+    /// Search over the service list, and the row the arrow keys are on.
+    pub(crate) add_search_input: Entity<TextInput>,
+    pub(crate) add_highlight: Option<usize>,
+    pub(crate) add_scroll: ScrollHandle,
     pub(crate) add_options: Vec<engine::ProviderOption>,
     pub(crate) add_fields: HashMap<String, Entity<TextInput>>,
     pub(crate) oauth_url: String,
@@ -720,6 +726,20 @@ impl GnDriveWindow {
         let new_flow_input = cx.new(|cx| TextInput::line(t("Flow name"), window, cx));
         let add_name_input =
             cx.new(|cx| TextInput::line(t("Remote name, e.g. gdrive"), window, cx));
+        let add_search_input = cx.new(|cx| TextInput::line(t("Search services"), window, cx));
+        let add_search_sub = cx.subscribe_in(
+            &add_search_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Changed => {
+                    let typed = !input.read(cx).text().trim().is_empty();
+                    this.add_highlight = typed.then_some(0);
+                    this.add_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+                InputEvent::Submit => this.pick_highlighted(window, cx),
+            },
+        );
         let browse_input =
             cx.new(|cx| TextInput::line(t("remote:path or /absolute/path"), window, cx));
         let flow_name_input = cx.new(|cx| TextInput::line(t("Flow name"), window, cx));
@@ -948,6 +968,9 @@ impl GnDriveWindow {
             provider_rclone: String::new(),
             add_name_input,
             add_provider: None,
+            add_search_input,
+            add_highlight: None,
+            add_scroll: ScrollHandle::new(),
             add_options: Vec::new(),
             add_fields: HashMap::new(),
             oauth_url: String::new(),
@@ -1005,6 +1028,7 @@ impl GnDriveWindow {
             unlock_focused: false,
             subs: [
                 flow_sub,
+                add_search_sub,
                 cron_sub,
                 label_sub,
                 search_sub,
@@ -2031,10 +2055,14 @@ impl GnDriveWindow {
                 self.auth_busy = false;
                 self.clear_auth_error();
                 self.password_error = None;
-                self.password_input
-                    .update(cx, |input, cx| input.set_text("", cx));
-                self.confirm_input
-                    .update(cx, |input, cx| input.set_text("", cx));
+                self.clear_password_fields(cx);
+                if self.overlay == Overlay::SetPassword {
+                    self.overlay = Overlay::None;
+                    // Both may still describe a service that needs no password.
+                    self.service = None;
+                    self.health = None;
+                    self.notice(Severity::Success, t("Password set"), cx);
+                }
                 if result.get("serviceWillStop") == Some(&Value::Bool(true)) {
                     self.service = None;
                     self.notice(
@@ -3442,8 +3470,49 @@ impl GnDriveWindow {
         self.revealed_secrets.clear();
         self.add_name_input
             .update(cx, |input, cx| input.set_text("", cx));
+        self.add_search_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.add_highlight = None;
+        self.add_scroll.scroll_to_item(0);
         self.load_providers(cx);
         cx.notify();
+    }
+
+    /// The services the Add dialog shows for what is typed in its search.
+    fn listed_services(&self, cx: &Context<Self>) -> Vec<String> {
+        remotes::listed_providers(&self.providers, self.add_search_input.read(cx).text())
+            .into_iter()
+            .map(|provider| provider.name.clone())
+            .collect()
+    }
+
+    /// Arrow up or down in the search field.
+    pub(crate) fn move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
+        let listed = self.listed_services(cx);
+        if listed.is_empty() {
+            return;
+        }
+        // Start from the service already picked.
+        let from = self.add_highlight.or_else(|| {
+            listed
+                .iter()
+                .position(|name| Some(name) == self.add_provider.as_ref())
+        });
+        let next = match from {
+            None => 0,
+            Some(row) if down => (row + 1).min(listed.len() - 1),
+            Some(row) => row.saturating_sub(1),
+        };
+        self.add_highlight = Some(next);
+        self.add_scroll.scroll_to_item(next);
+        cx.notify();
+    }
+
+    fn pick_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self.listed_services(cx);
+        if let Some(kind) = self.add_highlight.and_then(|row| listed.get(row)) {
+            self.pick_provider(&kind.clone(), window, cx);
+        }
     }
 
     pub(crate) fn pick_provider(
@@ -3454,26 +3523,30 @@ impl GnDriveWindow {
     ) {
         self.add_provider = Some(kind.to_string());
         self.add_fields.clear();
+        if let Some(row) = self
+            .listed_services(cx)
+            .iter()
+            .position(|name| name == kind)
+        {
+            self.add_scroll.scroll_to_item(row);
+        }
         self.add_options = self
             .providers
             .iter()
             .find(|provider| provider.name == kind)
-            .map(|provider| {
-                provider
-                    .options
-                    .iter()
-                    .filter(|option| option.required && !option.advanced && option.hide <= 0)
-                    .cloned()
-                    .collect()
-            })
+            .map(Provider::asked_options)
             .unwrap_or_default();
         for option in self.add_options.clone() {
-            let placeholder = if option.help.is_empty() {
-                option.name.clone()
-            } else {
-                option.help.clone()
+            // A field with a plain label shows an example. The others keep
+            // rclone's help, one line of it: a field is one line.
+            let placeholder = match option.help.lines().next() {
+                _ if remotes::field_label(kind, &option.name).is_some() => {
+                    remotes::field_example(kind, &option.name).to_string()
+                }
+                Some(line) if !line.is_empty() => line.to_string(),
+                _ => option.name.clone(),
             };
-            let secret = option.is_password || option.sensitive;
+            let secret = option.secret();
             let input = cx.new(|cx| {
                 if secret {
                     TextInput::secret(placeholder, window, cx)
@@ -3523,7 +3596,8 @@ impl GnDriveWindow {
                 .map(|input| input.read(cx).text().trim().is_empty())
                 .unwrap_or(true);
             if missing {
-                self.add_error = Some(tf("Enter {1}.", &[("1", &option.name)]));
+                let label = remotes::field_label(&kind, &option.name).unwrap_or(&option.name);
+                self.add_error = Some(tf("Enter {1}.", &[("1", &label)]));
                 cx.notify();
                 return;
             }
@@ -3542,13 +3616,11 @@ impl GnDriveWindow {
             return;
         }
         self.add_busy = true;
-        let mut config = serde_json::Map::new();
-        for (key, input) in &self.add_fields {
-            let value = input.read(cx).text().trim().to_string();
-            if !value.is_empty() {
-                config.insert(key.clone(), json!(value));
-            }
-        }
+        let config = remote_config(
+            self.add_fields
+                .iter()
+                .map(|(key, input)| (key.as_str(), input.read(cx).text())),
+        );
         self.send(
             "remotes.add",
             json!({ "name": name, "type": kind, "config": config }),
@@ -3625,6 +3697,9 @@ impl GnDriveWindow {
     // MARK: - Security
 
     pub(crate) fn submit_auth(&mut self, cx: &mut Context<Self>) {
+        if self.overlay == Overlay::SetPassword {
+            return self.submit_new_password(cx);
+        }
         if self.auth_busy || !self.locked() {
             cx.propagate();
             return;
@@ -3644,34 +3719,60 @@ impl GnDriveWindow {
             return;
         }
         if !self.auth().setup {
-            let confirm = self.confirm_input.read(cx).text().to_string();
-            if password.chars().count() < 4 {
-                self.auth_error = Some(t("Use at least 4 characters.").into());
-                self.auth_error_code = None;
-                self.auth_error_simulated = false;
-                cx.notify();
-                return;
-            }
-            if password != confirm {
-                self.auth_error = Some(t("The passwords do not match.").into());
-                self.auth_error_code = None;
-                self.auth_error_simulated = false;
-                cx.notify();
-                return;
-            }
-            self.auth_busy = true;
-            self.clear_auth_error();
-            self.send(
-                "auth.setup",
-                json!({ "password": password }),
-                Pending::Auth,
-                cx,
-            );
+            return self.submit_new_password(cx);
         } else {
             self.auth_busy = true;
             self.clear_auth_error();
             self.send(
                 "auth.unlock",
+                json!({ "password": password }),
+                Pending::Auth,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Open the first-password dialog with empty fields.
+    pub(crate) fn open_set_password(&mut self, cx: &mut Context<Self>) {
+        self.clear_password_fields(cx);
+        self.clear_auth_error();
+        self.overlay = Overlay::SetPassword;
+        cx.notify();
+    }
+
+    fn clear_password_fields(&mut self, cx: &mut Context<Self>) {
+        for input in [&self.password_input, &self.confirm_input] {
+            input.update(cx, |input, cx| {
+                input.set_text("", cx);
+                input.set_masked(true, cx);
+            });
+        }
+    }
+
+    /// `auth.setup`, once the password is long enough and typed twice.
+    fn submit_new_password(&mut self, cx: &mut Context<Self>) {
+        if self.auth_busy || self.auth().setup {
+            return;
+        }
+        let password = self.password_input.read(cx).text().to_string();
+        let confirm = self.confirm_input.read(cx).text().to_string();
+        let problem = if password.chars().count() < 4 {
+            Some(t("Use at least 4 characters."))
+        } else if password != confirm {
+            Some(t("The passwords do not match."))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            self.auth_error = Some(problem.into());
+            self.auth_error_code = None;
+            self.auth_error_simulated = false;
+        } else {
+            self.auth_busy = true;
+            self.clear_auth_error();
+            self.send(
+                "auth.setup",
                 json!({ "password": password }),
                 Pending::Auth,
                 cx,
@@ -4087,6 +4188,7 @@ impl GnDriveWindow {
             (&self.remove_password_input, t("Current password")),
             (&self.new_flow_input, t("Flow name")),
             (&self.add_name_input, t("Remote name, e.g. gdrive")),
+            (&self.add_search_input, t("Search services")),
             (&self.browse_input, t("remote:path or /absolute/path")),
             (&self.flow_name_input, t("Flow name")),
             (&self.node_label_input, t("Label")),
@@ -4221,6 +4323,11 @@ impl GnDriveWindow {
         self.oauth_busy = false;
         self.add_busy = false;
         self.password_error = None;
+        if self.overlay == Overlay::SetPassword {
+            // Do not keep a typed password around.
+            self.clear_password_fields(cx);
+            self.clear_auth_error();
+        }
         self.overlay = Overlay::None;
         cx.notify();
     }
@@ -4820,6 +4927,18 @@ fn expand_home(path: &str) -> String {
     } else {
         path.to_string()
     }
+}
+
+/// What `remotes.add` writes to the rclone config: rclone's own keys, each
+/// value trimmed, empty ones left out.
+fn remote_config<'a>(
+    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> serde_json::Map<String, Value> {
+    fields
+        .into_iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .map(|(key, value)| (key.to_string(), json!(value.trim())))
+        .collect()
 }
 
 fn pending_label(pending: &Pending) -> String {
@@ -5794,7 +5913,20 @@ impl ns_ui::DevControl for GnDriveWindow {
                         self.close_overlay(cx);
                     }
                     "new-flow" => self.new_flow(cx),
-                    "add-remote" => self.open_add_remote(cx),
+                    "add-remote" => {
+                        self.open_add_remote(cx);
+                        // `path` picks a service, to look at its fields.
+                        if let Some(kind) = text("path") {
+                            let (window, entity) = (self.window, cx.entity());
+                            cx.defer(move |cx| {
+                                let _ = window.update(cx, |_, window, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.pick_provider(&kind, window, cx)
+                                    });
+                                });
+                            });
+                        }
+                    }
                     "oauth" => {
                         if !self.is_mock() {
                             return Err("the oauth dialog is mock-only from dev commands".into());
@@ -5821,6 +5953,7 @@ impl ns_ui::DevControl for GnDriveWindow {
                         self.overlay = Overlay::ChangePassword;
                         cx.notify();
                     }
+                    "set-password" => self.open_set_password(cx),
                     "remove-password" => {
                         self.password_error = None;
                         self.overlay = Overlay::RemovePassword;
@@ -6356,5 +6489,39 @@ mod history_tests {
         for going in ["sync:started", "sync:progress"] {
             assert_eq!(history_refresh(going, true, false), HistoryRefresh::No);
         }
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    /// Plain labels are for the screen. What goes to the rclone config stays
+    /// exactly what the form sent before it had them.
+    #[test]
+    fn the_config_sent_is_the_same_with_plain_labels() {
+        let typed = [
+            ("host", " files.example.com "),
+            ("user", "ann"),
+            ("pass", "p@ss word"),
+            ("url", "https://example.com/dav"),
+            ("provider", "Minio"),
+            ("access_key_id", "AKID"),
+            ("secret_access_key", "s/e+cret"),
+            ("region", ""),
+            ("endpoint", "https://s3.example.com"),
+        ];
+        // Before: every non-empty field, trimmed, under rclone's own name.
+        let before = json!({
+            "host": "files.example.com",
+            "user": "ann",
+            "pass": "p@ss word",
+            "url": "https://example.com/dav",
+            "provider": "Minio",
+            "access_key_id": "AKID",
+            "secret_access_key": "s/e+cret",
+            "endpoint": "https://s3.example.com",
+        });
+        assert_eq!(Value::Object(remote_config(typed)), before);
     }
 }

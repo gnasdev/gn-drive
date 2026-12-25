@@ -10,7 +10,10 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, SharedString, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    Icon, Sizable as _, WindowExt as _, h_flex, list::ListItem, spinner::Spinner,
+    Icon, Sizable as _, WindowExt as _, h_flex,
+    input::{MoveDown, MoveUp},
+    list::ListItem,
+    spinner::Spinner,
 };
 use ns_ui::Tone;
 
@@ -29,6 +32,7 @@ pub(crate) enum Modal {
     Browse,
     ChangePassword,
     RemovePassword,
+    SetPassword,
     Confirm,
 }
 
@@ -49,6 +53,7 @@ fn wanted(this: &GnDriveWindow) -> Vec<Modal> {
         Overlay::Browse(_) => want.push(Modal::Browse),
         Overlay::ChangePassword => want.push(Modal::ChangePassword),
         Overlay::RemovePassword => want.push(Modal::RemovePassword),
+        Overlay::SetPassword => want.push(Modal::SetPassword),
     }
     if this.ask.is_some() {
         want.push(Modal::Confirm);
@@ -77,6 +82,13 @@ pub(crate) fn sync_dialogs(
         }
         for &modal in &want[from..] {
             open(modal, entity.clone(), window, cx);
+        }
+        // Ready to type: after the dialog has taken the focus for itself.
+        if want[from..].contains(&Modal::SetPassword) {
+            let input = entity.read(cx).password_input.clone();
+            window.defer(cx, move |window, cx| {
+                gpui::Focusable::focus_handle(input.read(cx), cx).focus(window, cx);
+            });
         }
     });
 }
@@ -140,6 +152,7 @@ fn submit(this: &mut GnDriveWindow, modal: Modal, cx: &mut Context<GnDriveWindow
             let path = this.browse_input.read(cx).text().to_string();
             this.load_folder(path, cx);
         }
+        Modal::SetPassword => this.submit_auth(cx),
         _ => {}
     }
 }
@@ -156,6 +169,7 @@ fn content(
         Modal::Browse => browse(this, cx),
         Modal::ChangePassword => change_password(this, cx),
         Modal::RemovePassword => remove_password(this, cx),
+        Modal::SetPassword => set_password(this, cx),
         Modal::Confirm => return confirm(this, cx),
     })
 }
@@ -299,8 +313,24 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
             .child(working(t("Loading the list of cloud services…")))
             .child(states::loading_block("add-remote-skeleton", 5));
     } else {
+        body = body.child(
+            div()
+                .w_full()
+                // The field would swallow the arrows: they move in the list.
+                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                    this.move_highlight(false, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                    this.move_highlight(true, cx);
+                    cx.stop_propagation();
+                }))
+                .child(this.add_search_input.clone()),
+        );
+        let query = this.add_search_input.read(cx).text().to_string();
         let mut list = div()
             .id("add-remote-providers")
+            .track_scroll(&this.add_scroll)
             .w_full()
             .max_h(px(220.))
             .overflow_y_scroll()
@@ -310,7 +340,8 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
             .border_1()
             .border_color(theme.border);
         let mut shown = 0;
-        for provider in this.providers.iter().filter(|provider| !provider.hidden) {
+        for provider in crate::remotes::listed_providers(&this.providers, &query) {
+            let highlighted = this.add_highlight == Some(shown);
             shown += 1;
             let selected = this.add_provider.as_deref() == Some(provider.name.as_str());
             let kind = provider.name.clone();
@@ -368,10 +399,21 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
                     tip,
                     None,
                 )
+                // The row the arrow keys are on; Enter picks it.
+                .flex_shrink_0()
+                .border_l_2()
+                .border_color(if highlighted {
+                    theme.accent
+                } else {
+                    gpui::Rgba::default()
+                })
+                .when(highlighted, |row| row.bg(theme.hover))
                 .child(item),
             );
         }
-        if shown == 0 {
+        if shown == 0 && !query.trim().is_empty() {
+            body = body.child(note(t("No service matches that. Try another word.")));
+        } else if shown == 0 {
             body = body.child(note(t(
                 "No cloud services are available right now. Close this window and try again.",
             )));
@@ -406,17 +448,28 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
                 let Some(input) = this.add_fields.get(&option.name).cloned() else {
                     continue;
                 };
-                let secret = option.is_password || option.sensitive;
+                let secret = option.secret();
                 let name = option.name.clone();
                 let revealed = this.revealed_secrets.contains(&name);
+                let kind = this.add_provider.as_deref().unwrap_or_default();
+                let plain = crate::remotes::field_label(kind, &name);
+                let title = plain.map_or_else(|| name.clone(), str::to_string);
                 let caption = if secret {
-                    tf("{name} (kept private)", &[("name", &name)])
+                    tf("{name} (kept private)", &[("name", &title)])
                 } else {
-                    name.clone()
+                    title
                 };
                 let mut row = column()
                     .child(crate::text::wrap_muted(caption))
                     .child(input.clone());
+                if plain.is_some() {
+                    row = row.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(tf("rclone name: {name}", &[("name", &name)])),
+                    );
+                }
                 if secret {
                     let field = input.clone();
                     let key = name.clone();
@@ -705,6 +758,68 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
 }
 
 // MARK: - Passwords
+
+fn set_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
+    // One show button under both fields, so Tab goes from one to the other.
+    let masked = this.password_input.read(cx).is_masked();
+    let show = tip_button(
+        "set-password-reveal",
+        if masked { "eye" } else { "eye-off" },
+        if masked {
+            t("Show password")
+        } else {
+            t("Hide password")
+        },
+        if masked {
+            t("Show password")
+        } else {
+            t("Hide password")
+        },
+        None,
+        Look::Quiet,
+        cx.listener(move |this, _, _, cx| {
+            for input in [&this.password_input, &this.confirm_input] {
+                input.update(cx, |input, cx| input.set_masked(!masked, cx));
+            }
+            cx.notify();
+        }),
+    );
+    let mut body = lead(t(
+        "GN Drive encrypts your cloud accounts and run history with it when it locks or quits.",
+    ))
+    .child(note(t(
+        "A forgotten password cannot be recovered. Without it you cannot open your cloud accounts, flows or history again.",
+    )))
+    .child(label(t("Password")))
+    .child(this.password_input.clone())
+    .child(label(t("Repeat password")))
+    .child(this.confirm_input.clone())
+    .child(div().flex().child(show))
+    .child(crate::text::wrap_muted(t(
+        "GN Drive asks for it after you lock it. Until then your Mac's keychain keeps it open across restarts.",
+    )));
+    if this.auth_busy {
+        body = body.child(working(t("Saving…")));
+    }
+    if let Some(error) = this.auth_error.clone() {
+        body = body.child(error_line(error));
+    }
+    let cancel = cancel_button("pw-set-cancel", cx);
+    let submit = tip_button(
+        "pw-set-submit",
+        "check",
+        t("Set password"),
+        t("Protect GN Drive with this password"),
+        Some("↵"),
+        Look::Primary,
+        cx.listener(|this, _, _, cx| this.submit_auth(cx)),
+    );
+    Content {
+        title: t("Set password").into(),
+        body: body.into_any_element(),
+        actions: vec![cancel, submit],
+    }
+}
 
 fn change_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
     let mut body = lead(t("Enter the current password, then a new one."))

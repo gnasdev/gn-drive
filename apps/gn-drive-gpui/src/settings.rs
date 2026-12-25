@@ -476,7 +476,17 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                     )),
             );
     } else {
-        body = body.child(hint(t("No password is set. GN Drive opens without one.")));
+        body = body
+            .child(hint(t("No password is set. GN Drive opens without one.")))
+            .child(div().flex().px_2().child(tip_button(
+                "set-new-password",
+                "user",
+                t("Set password"),
+                t("Protect your cloud accounts and history with a master password"),
+                None,
+                Look::Quiet,
+                cx.listener(|this, _, _, cx| this.open_set_password(cx)),
+            )));
     }
 
     let mono = cx.theme().mono_font_family.clone();
