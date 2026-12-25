@@ -74,8 +74,12 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Install rclone (bundled into the app, used by the tests)
-        run: brew install rclone
+      - name: Get rclone (x86_64 for the tests, arm64 for the bundle)
+        run: |
+          BIN=$(scripts/ci-rclone.sh amd64 "$RUNNER_TEMP/rclone")
+          dirname "$BIN" >> "$GITHUB_PATH"
+          BIN=$(scripts/ci-rclone.sh arm64 "$RUNNER_TEMP/rclone")
+          echo "ARM64_RCLONE=$BIN" >> "$GITHUB_ENV"
 
       - name: Test
         run: swift test
@@ -85,9 +89,7 @@ jobs:
           VERSION=$(sed -n 's/^## \[v\([0-9.]*\)\].*/\1/p' CHANGELOG.md | head -1)
           test -n "$VERSION"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          RCLONE_SRC=$(scripts/ci-arm64-rclone.sh "$RUNNER_TEMP/rclone-arm64")
-          export RCLONE_SRC
-          ARCH=arm64 scripts/bundle-app.sh release "$VERSION"
+          RCLONE_SRC="$ARM64_RCLONE" ARCH=arm64 scripts/bundle-app.sh release "$VERSION"
           for bin in dist/GNDrive.app/Contents/MacOS/*; do
             test "$(lipo -archs "$bin")" = arm64 || { echo "$bin is not arm64"; exit 1; }
           done
@@ -127,11 +129,12 @@ jobs:
           rustup default 1.100.1
           rustup target add aarch64-apple-darwin
 
-      - name: Install rclone (used by the tests; the bundle gets the arm64 one)
+      - name: Get rclone (x86_64 for the tests, arm64 for the bundle)
         run: |
-          brew install rclone
-          RCLONE_SRC=$(scripts/ci-arm64-rclone.sh "$RUNNER_TEMP/rclone-arm64")
-          echo "ARM64_RCLONE=$RCLONE_SRC" >> "$GITHUB_ENV"
+          BIN=$(scripts/ci-rclone.sh amd64 "$RUNNER_TEMP/rclone")
+          dirname "$BIN" >> "$GITHUB_PATH"
+          BIN=$(scripts/ci-rclone.sh arm64 "$RUNNER_TEMP/rclone")
+          echo "ARM64_RCLONE=$BIN" >> "$GITHUB_ENV"
 
       - name: Engine and command line
         run: |
