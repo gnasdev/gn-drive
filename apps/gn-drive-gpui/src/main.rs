@@ -2248,7 +2248,7 @@ impl GnDriveWindow {
                         &serde_json::to_string(&update).unwrap_or_default(),
                     );
                     self.update_text = report.text;
-                    self.update_url = report.url;
+                    self.update_url = release_url(&update.latest);
                     self.update = Some(update);
                 }
             }
@@ -4999,6 +4999,14 @@ fn look_for_update(version: &str, looked: bool) -> bool {
     !looked && version != "dev"
 }
 
+/// The page of a release. `ns_ui::parse_update` names another GitHub owner.
+fn release_url(version: &str) -> String {
+    if version.is_empty() {
+        return String::new();
+    }
+    format!("https://github.com/gnasdev/gn-drive/releases/tag/v{version}")
+}
+
 #[cfg(test)]
 mod update_tests {
     #[test]
@@ -5006,6 +5014,16 @@ mod update_tests {
         assert!(super::look_for_update("0.7.0", false));
         assert!(!super::look_for_update("0.7.0", true));
         assert!(!super::look_for_update("dev", false));
+    }
+
+    /// The notice opens the repository the check asked.
+    #[test]
+    fn the_notice_opens_a_page_that_exists() {
+        assert_eq!(
+            super::release_url("0.7.1"),
+            "https://github.com/gnasdev/gn-drive/releases/tag/v0.7.1"
+        );
+        assert!(super::release_url("").is_empty());
     }
 }
 
