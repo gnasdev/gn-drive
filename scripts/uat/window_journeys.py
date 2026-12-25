@@ -7,14 +7,16 @@ window reports and what is on disk, not how it looks.
 """
 
 import argparse
+import json
 import os
+import shutil
 import sys
 import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from client import World  # noqa: E402
-from journeys import check, put, tree  # noqa: E402
+from journeys import check, put, tree  # noqa: E402,F401
 from window import Window  # noqa: E402
 
 SIZES = {"1280": (1280, 800), "768": (768, 900), "360": (360, 740)}
@@ -24,6 +26,7 @@ PASSWORD = "drive pass 123"
 class Run:
     def __init__(self, args, world):
         self.args, self.world, self.windows = args, world, []
+        self.expected = None  # an error a journey brings about on purpose
 
     def open(self, language="en", light=True):
         window = Window(self.world, self.args.window, language=language, light=light)
@@ -39,7 +42,8 @@ class Run:
     def close(self):
         for window in self.windows:
             problems = [line for line in window.output().splitlines()
-                        if "panicked" in line or " ERROR " in line]
+                        if "panicked" in line
+                        or (" ERROR " in line and not (self.expected and self.expected in line))]
             window.close()
             check(not problems, f"the window logged: {problems[:5]}")
 
@@ -94,6 +98,75 @@ def run_a_mirror_and_see_what_it_removed(run):
     run.shots(window, "after-run-vi-dark", ("1280", "768"))
 
 
+def an_empty_source_asks_first(run):
+    """Cmd-R with nothing in the source asks; Escape keeps the copy, confirming empties it."""
+    source, target = seed(run.world)
+    run.expected = "The source folder is empty"
+    for name in tree(source):
+        os.remove(f"{source}/{name}")
+    kept = tree(target)
+    for language, light, tag in (("en", True, "en-light"), ("vi", False, "vi-dark")):
+        window = run.open(language, light)
+        window.cmd("flow", index=0)
+        window.until(lambda s: s["nodes"] and not s["busy"])
+        window.key("cmd-r")
+        window.until(lambda s: s["ask"])
+        check(tree(target) == kept, f"deleted before asking: {tree(target)}")
+        run.shots(window, f"empty-source-{tag}", ("1280", "360"))
+        window.key("escape")
+        window.until(lambda s: not s["ask"])
+        time.sleep(1)
+        check(tree(target) == kept, f"Escape deleted: {tree(target)}")
+        if language == "vi":
+            window.key("cmd-r")
+            window.until(lambda s: s["ask"])
+            # Cancel has the focus, so Return alone deletes nothing.
+            window.key("tab", "enter")
+            window.until(lambda s: s["runtime"] and s["runtime"][0]["status"] == "completed")
+            check(tree(target) == [], f"confirmed, but {tree(target)} is left")
+        window.close()
+
+
+def data_of_the_swift_app_stays_whole(run):
+    """Open a copy of (made-up) Swift data, move a card, save: every flow keeps its settings."""
+    fixtures = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "../../crates/gn-drive-core/tests/fixtures")
+    shutil.copytree(os.path.join(fixtures, "plain"), run.world.config, dirs_exist_ok=True)
+    with open(os.path.join(fixtures, "expected.json"), encoding="utf-8") as file:
+        expected = json.load(file)
+
+    def flows():
+        app = run.world.start()
+        try:
+            return app.call("flows.list")["flows"]
+        finally:
+            app.quit()
+
+    def kept(flow):
+        """All a run and a person go by; not the save time and the layout."""
+        skip = ("updatedAt", "canvasJSON", "canvas")
+        flow = {k: v for k, v in flow.items() if k not in skip}
+        flow["operations"] = [{k: v for k, v in op.items() if k != "sortOrder"}
+                              for op in flow["operations"]]
+        return flow
+
+    before = flows()
+    check([f["name"] for f in before] == [f["name"] for f in expected["flows"]], "flows are missing")
+    window = run.open()
+    for index in range(len(before)):
+        window.cmd("flow", index=index)
+        window.until(lambda s: not s["busy"])
+        run.shots(window, f"swift-flow-{index}-en-light", ("1280",))
+        # Save, as any edit in the window does.
+        window.key("cmd-s")
+        time.sleep(1)
+        window.until(lambda s: not s["busy"])
+    window.close()
+    after = flows()
+    check([kept(f) for f in after] == [kept(f) for f in before],
+          f"the window changed a flow:\n{before}\n{after}")
+
+
 def every_page_in_both_languages(run):
     """Cloud accounts, every Settings tab and the dialogs, by shortcut, then Escape back."""
     seed(run.world)
@@ -142,6 +215,7 @@ def the_password_screen(run):
 
 
 JOURNEYS = [first_flow_by_keyboard, run_a_mirror_and_see_what_it_removed,
+            an_empty_source_asks_first, data_of_the_swift_app_stays_whole,
             every_page_in_both_languages, the_password_screen]
 
 

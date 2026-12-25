@@ -136,10 +136,10 @@ class App:
         created["operations"] = [operation]
         return self.call("flows.save", {"flow": created})
 
-    def run(self, flow_id, timeout=60):
+    def run(self, flow_id, timeout=60, confirmed=()):
         """Press Run and wait for the flow to end. Returns (status, last error)."""
         self.events.clear()
-        self.call("flows.execute", {"id": flow_id})
+        self.call("flows.execute", {"id": flow_id, "allowEmptySource": list(confirmed)})
         return self.wait(flow_id, timeout)
 
     def wait(self, flow_id, timeout=60):

@@ -155,8 +155,8 @@ def wrong_input_is_refused_and_says_why(world):
 
     failed(app, app.make_flow("missing", world.path("nowhere"), keep), "not found")
     failed(app, app.make_flow("unknown", "x", keep, source_remote="nope"), "nope")
-    failed(app, app.make_flow("same", source, source), "overlapping")
-    failed(app, app.make_flow("parent", f"{source}", world.root), "overlapping")
+    failed(app, app.make_flow("same", source, source), "inside the other")
+    failed(app, app.make_flow("parent", f"{source}", world.root), "inside the other")
     # A folder that was never chosen is stored as "/". It must not run.
     failed(app, app.make_flow("unset source", "", keep), "whole disk")
     failed(app, app.make_flow("root source", "/", keep), "whole disk")
@@ -221,6 +221,45 @@ def two_way_sync_keeps_both_sides(world):
     status, _ = app.run(both["flow"]["id"])
     check(status == "failed", "an emptied side was accepted")
     check(tree(left) == kept, f"the full side lost files: {tree(left)}")
+
+
+@journey
+def a_source_without_files_never_empties_the_target(world):
+    """An emptied folder, a disk that is not there, a schedule: the copy stays until a person confirms that one run."""
+    app = world.start()
+    source, target = world.path("src"), world.path("dst")
+    put(f"{source}/a.txt")
+    os.makedirs(f"{source}/empty folder")
+    flow = app.make_flow("backup", source, target)
+    done(app, flow)
+    os.remove(f"{source}/a.txt")
+    failed(app, flow, "source folder is empty")
+    os.rename(source, f"{source} renamed")
+    failed(app, flow, "not found")
+    os.rename(f"{source} renamed", source)
+    check(tree(target) == ["a.txt"], f"a refused run deleted: {tree(target)}")
+
+    timed = app.make_flow("backup every minute", source, target,
+                          scheduleEnabled=True, scheduleCron="* * * * *")
+    app.events.clear()
+    status, error = app.wait(timed["flow"]["id"], 90)
+    check(status == "failed" and "source folder is empty" in error, f"schedule: {status} {error}")
+    check(tree(target) == ["a.txt"], f"a schedule deleted: {tree(target)}")
+    timed["flow"]["scheduleEnabled"] = False
+    app.call("flows.save", {"flow": timed["flow"]})
+
+    # Confirmed, but the delete limit still counts; then confirmed without one.
+    put(f"{target}/b.txt")
+    put(f"{target}/c.txt")
+    limited = app.make_flow("limited", source, target, config={"max_delete": 1})["flow"]
+    status, _ = app.run(limited["id"], confirmed=[limited["operations"][0]["id"]])
+    check(status == "failed" and len(tree(target)) >= 2, f"limit ignored: {tree(target)}")
+    operation = flow["flow"]["operations"][0]["id"]
+    status, error = app.run(flow["flow"]["id"], confirmed=[operation])
+    check(status == "completed" and tree(target) == [], f"confirmed: {status} {error} {tree(target)}")
+    put(f"{target}/later.txt")
+    failed(app, flow, "source folder is empty")
+    check(tree(target) == ["later.txt"], "the confirmation outlived its run")
 
 
 class Server:
