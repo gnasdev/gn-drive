@@ -1361,6 +1361,15 @@ mod tests {
         assert_eq!(e.code, "service_password_set");
         assert_eq!(e.message, crate::launchd::INSTALL_REFUSED);
         assert_eq!(ctl.calls.lock().len(), before, "nothing was changed");
+
+        // What the locked service wrote is over once the password is gone.
+        crate::health::write_locked(&f.dir, crate::launchd::START_LOCKED).unwrap();
+        let h = f.d.handle("service.health", json!({})).unwrap();
+        assert_eq!(h["locked"], true);
+        f.d.handle("auth.removePassword", json!({"password":"test-pass-1"}))
+            .unwrap();
+        let h = f.d.handle("service.health", json!({})).unwrap();
+        assert_eq!(h, json!({"present": false}));
     }
 
     #[test]

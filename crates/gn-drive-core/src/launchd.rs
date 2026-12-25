@@ -4,7 +4,7 @@
 //! System: `/Library/LaunchDaemons/com.gndrive.app.plist`.
 
 use crate::health::ServiceHealth;
-use crate::instance_lock::InstanceLocker;
+use crate::instance_lock::{InstanceError, InstanceLocker};
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -99,8 +99,7 @@ pub enum ServiceError {
 pub const INSTALL_REFUSED: &str = "The background service was not installed. GN Drive has a master password, and the service cannot ask for it. Keep the GN Drive window open to run schedules, or remove the master password.";
 pub const START_LOCKED: &str = "The background service did not start: GN Drive is locked, and the service cannot ask for the master password.";
 pub const START_WAITING: &str = "The background service is not running yet: GN Drive is open. It starts after the window is closed.";
-pub const START_NOT_READY: &str =
-    "The background service did not start. Its log is gn-drive.err.log in the settings folder.";
+pub const START_NOT_READY: &str = "The background service is not ready yet. It may still be starting, so check its status in a moment. Its log is gn-drive.err.log in the settings folder.";
 
 /// How long `start` waits for the service to report ready.
 pub const READY_WAIT: Duration = Duration::from_secs(5);
@@ -292,12 +291,20 @@ impl LaunchdService {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        let status = self.status(spec).unwrap_or_default();
+        // An older GN Drive in the LaunchAgent fails without saying why.
+        if !status.running && self.needs_password(spec) {
+            return Err(ServiceError::Locked);
+        }
         match InstanceLocker::acquire(&dir) {
-            Ok(locker) => {
-                locker.release();
-                Err(ServiceError::NotReady)
+            // A slow service holds the lock itself: that is not the window.
+            Err(InstanceError::AnotherInstance { pid })
+                if !status.running || pid.map(i64::from) != Some(status.pid) =>
+            {
+                Err(ServiceError::Waiting)
             }
-            Err(_) => Err(ServiceError::Waiting),
+            // Slow, or launchd holds it back: it starts a job at most every 10 s.
+            _ => Err(ServiceError::NotReady),
         }
     }
 
@@ -558,7 +565,7 @@ mod tests {
         }
     }
 
-    fn started(health: Option<bool>, holder: bool) -> Result<(), ServiceError> {
+    fn started(health: Option<bool>, holder: Option<&str>) -> Result<(), ServiceError> {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().to_string_lossy().into_owned();
         let runner = Arc::new(Starts {
@@ -573,10 +580,10 @@ mod tests {
         service.install(&spec).unwrap();
         // Left by an earlier run: it must not count.
         crate::health::write_locked(&dir, "old").unwrap();
-        let lock = holder.then(|| {
+        let lock = holder.map(|pid| {
             let lock = InstanceLocker::acquire(&dir).unwrap();
             // Someone else's, as far as the pid file says.
-            std::fs::write(home.path().join("gn-drive.pid"), "1").unwrap();
+            std::fs::write(home.path().join("gn-drive.pid"), pid).unwrap();
             lock
         });
         let out = service.start_and_confirm(&spec, Duration::from_millis(30));
@@ -586,10 +593,32 @@ mod tests {
 
     #[test]
     fn start_reports_what_the_service_did() {
-        assert_eq!(started(Some(false), false), Ok(()));
-        assert_eq!(started(Some(true), false), Err(ServiceError::Locked));
-        assert_eq!(started(None, false), Err(ServiceError::NotReady));
-        assert_eq!(started(None, true), Err(ServiceError::Waiting));
+        assert_eq!(started(Some(false), None), Ok(()));
+        assert_eq!(started(Some(true), None), Err(ServiceError::Locked));
+        assert_eq!(started(None, None), Err(ServiceError::NotReady));
+        assert_eq!(started(None, Some("1")), Err(ServiceError::Waiting));
+        // The service itself (pid 77) has the lock and is slow to get ready.
+        assert_eq!(started(None, Some("77")), Err(ServiceError::NotReady));
+    }
+
+    /// The LaunchAgent still names an older GN Drive, which ends with an error
+    /// and writes nothing, and the password was set after the install.
+    #[test]
+    fn an_older_service_with_a_password_is_reported_as_locked() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().to_string_lossy().into_owned();
+        let service = LaunchdService::with_parts(&dir, 501, Arc::new(Fake::default()));
+        let spec = ServiceSpec {
+            config_dir: dir.clone(),
+            ..ServiceSpec::default()
+        };
+        service.install(&spec).unwrap();
+        crate::auth::AuthService::new(&dir, &crate::logger::Logger::quiet(), None)
+            .unwrap()
+            .setup_password("test-pass-1")
+            .unwrap();
+        let out = service.start_and_confirm(&spec, Duration::from_millis(30));
+        assert_eq!(out, Err(ServiceError::Locked));
     }
 
     #[test]

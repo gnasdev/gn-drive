@@ -250,7 +250,7 @@ fn print_status(mgr: &LaunchdService, spec: &ServiceSpec) {
         Err(e) => println!("Service: installed (status check failed: {e})"),
     }
 
-    if let Some(h) = ServiceHealth::read(&spec.config_dir) {
+    if let Some(h) = ServiceHealth::current(&spec.config_dir) {
         println!();
         println!("Health:");
         println!("  Started:        {}", h.started_at.to_rfc3339());

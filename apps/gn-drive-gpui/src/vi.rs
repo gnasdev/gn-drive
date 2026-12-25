@@ -523,8 +523,8 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Service chạy nền chưa chạy vì GN Drive đang mở. Service sẽ chạy sau khi đóng cửa sổ.",
     ),
     (
-        "The background service did not start. Its log is gn-drive.err.log in the settings folder.",
-        "Service chạy nền không khởi động được. Xem log gn-drive.err.log trong thư mục cài đặt.",
+        "The background service is not ready yet. It may still be starting, so check its status in a moment. Its log is gn-drive.err.log in the settings folder.",
+        "Service chạy nền chưa sẵn sàng. Có thể service vẫn đang khởi động, hãy xem lại trạng thái sau ít giây. Log là gn-drive.err.log trong thư mục cài đặt.",
     ),
     (
         "Installed, not running: GN Drive is locked",

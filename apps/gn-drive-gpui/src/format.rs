@@ -467,7 +467,7 @@ pub fn explain(code: &str, message: &str) -> Explained {
         "service_password_set" => t("The background service was not installed. GN Drive has a master password, and the service cannot ask for it. Keep the GN Drive window open to run schedules, or remove the master password.").into(),
         "service_locked" => t("The background service did not start: GN Drive is locked, and the service cannot ask for the master password.").into(),
         "service_waiting" => t("The background service is not running yet: GN Drive is open. It starts after the window is closed.").into(),
-        "service_not_ready" => t("The background service did not start. Its log is gn-drive.err.log in the settings folder.").into(),
+        "service_not_ready" => t("The background service is not ready yet. It may still be starting, so check its status in a moment. Its log is gn-drive.err.log in the settings folder.").into(),
         "binary_missing" | "spawn_failed" => t("GN Drive could not start its engine.").into(),
         "oauth_session_not_found" => t("That sign-in session is no longer there.").into(),
         "sync_failed" => engine_sentence(sentence(&humanize_error(message), t("The sync failed."))),

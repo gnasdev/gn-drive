@@ -125,6 +125,12 @@ impl ServiceHealth {
         serde_json::from_slice(&data).ok()
     }
 
+    /// `read`, without a "locked" record from before the password was removed.
+    pub fn current(config_dir: &str) -> Option<ServiceHealth> {
+        Self::read(config_dir)
+            .filter(|h| !h.locked || crate::auth::password_set(config_dir).unwrap_or(true))
+    }
+
     pub fn is_stale_at(&self, at: DateTime<Utc>) -> bool {
         (at - self.last_heartbeat).num_milliseconds() > STALE_AFTER_SECS * 1000
     }
@@ -180,7 +186,7 @@ pub fn write_locked(config_dir: &str, reason: &str) -> std::io::Result<()> {
 
 /// RPC `service.health` result for a config dir (`{"present":false}` when absent).
 pub fn rpc_health_json(config_dir: &str) -> serde_json::Value {
-    match ServiceHealth::read(config_dir) {
+    match ServiceHealth::current(config_dir) {
         Some(h) => h.to_rpc_json(),
         None => serde_json::json!({ "present": false }),
     }

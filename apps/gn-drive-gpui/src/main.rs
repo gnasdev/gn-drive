@@ -2059,6 +2059,9 @@ impl GnDriveWindow {
             Pending::RemovePassword => {
                 self.password_error = None;
                 self.overlay = Overlay::None;
+                // Both may still say that the service is locked.
+                self.service = None;
+                self.health = None;
                 self.notice(Severity::Success, t("Password removed"), cx);
                 self.reload(cx);
             }
