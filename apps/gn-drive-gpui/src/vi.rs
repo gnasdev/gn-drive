@@ -1453,20 +1453,16 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("per second", "mỗi giây"),
     ("Kept: {1}", "Đã giữ: {1}"),
     (
-        "Complete files were kept because the other copy is cut short. Run the push again to finish them.",
-        "Đã giữ nguyên các file đầy đủ vì bản ở phía kia bị cụt. Chạy lại lần đẩy lên (push) để gửi nốt.",
+        "Some files were kept as they are because a push did not finish. Run the push again to finish them.",
+        "Đã giữ nguyên một số file vì một lần đẩy lên (push) chưa xong. Chạy lại lần đẩy lên để hoàn tất.",
     ),
     (
-        "Complete files were kept because the other copy is cut short. Run the pull again to finish them.",
-        "Đã giữ nguyên các file đầy đủ vì bản ở phía kia bị cụt. Chạy lại lần kéo về (pull) để tải nốt.",
+        "Some files were kept as they are because a sync the other way did not finish. Run that sync again to finish them.",
+        "Đã giữ nguyên một số file vì một lần đồng bộ theo chiều ngược lại chưa xong. Chạy lại lần đồng bộ đó để hoàn tất.",
     ),
     (
-        "Complete files were kept because the other copy is cut short. Run the interrupted copy again to finish them.",
-        "Đã giữ nguyên các file đầy đủ vì bản ở phía kia bị cụt. Chạy lại lần chép bị gián đoạn để hoàn tất.",
-    ),
-    (
-        "Complete files were kept because the other copy is cut short. Run the two-way sync again to finish them.",
-        "Đã giữ nguyên các file đầy đủ vì bản ở phía kia bị cụt. Chạy lại đồng bộ 2 chiều để hoàn tất.",
+        "Some files were kept as they are because a two-way sync did not finish. Run the two-way sync again to finish them.",
+        "Đã giữ nguyên một số file vì một lần đồng bộ 2 chiều chưa xong. Chạy lại đồng bộ 2 chiều để hoàn tất.",
     ),
     (
         "Nothing was changed: an interrupted run may have left incomplete files on the side being copied from, and they could not be compared. Check the connection, then try again.",

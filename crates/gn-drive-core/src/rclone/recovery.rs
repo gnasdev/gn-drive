@@ -4,7 +4,7 @@
 use super::types::{FileEntry, ProfileFlags, RcloneAction, SyncConfig};
 use chrono::DateTime;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
@@ -188,15 +188,14 @@ pub(super) fn holding_filters(p: &ProfileFlags, held: &[ShortFile]) -> Vec<Strin
 }
 
 /// What to run again, one whole sentence each: the window translates them.
-pub(super) const KEPT_AFTER_PUSH: &str = "Complete files were kept because the other copy is cut short. Run the push again to finish them.";
-pub(super) const KEPT_AFTER_PULL: &str = "Complete files were kept because the other copy is cut short. Run the pull again to finish them.";
-pub(super) const KEPT_AFTER_COPY: &str = "Complete files were kept because the other copy is cut short. Run the interrupted copy again to finish them.";
-pub(super) const KEPT_AFTER_TWO_WAY: &str = "Complete files were kept because the other copy is cut short. Run the two-way sync again to finish them.";
+pub(super) const KEPT_AFTER_PUSH: &str = "Some files were kept as they are because a push did not finish. Run the push again to finish them.";
+/// A flow has no pull: the opposite direction is a connection the other way.
+pub(super) const KEPT_AFTER_OPPOSITE: &str = "Some files were kept as they are because a sync the other way did not finish. Run that sync again to finish them.";
+pub(super) const KEPT_AFTER_TWO_WAY: &str = "Some files were kept as they are because a two-way sync did not finish. Run the two-way sync again to finish them.";
 
 /// What the run result says about the files it left alone.
-pub(super) fn kept_notice(held: &[ShortFile], head: &str) -> String {
+pub(super) fn kept_notice(mut names: Vec<&str>, head: &str) -> String {
     const SHOWN: usize = 10;
-    let mut names: Vec<&str> = held.iter().map(|f| f.source.as_str()).collect();
     names.sort_unstable();
     let more = names.len().saturating_sub(SHOWN);
     names.truncate(SHOWN);
@@ -324,6 +323,23 @@ pub(super) fn short_files(
                 size: t.size,
             })
         })
+        .collect()
+}
+
+/// Files of `complete` that have no counterpart in `other`.
+pub(super) fn missing_from(complete: &[FileEntry], other: &[FileEntry], nfc: bool) -> Vec<String> {
+    let plain = |s: &str| -> String {
+        if nfc {
+            s.nfc().collect()
+        } else {
+            s.to_string()
+        }
+    };
+    let there: HashSet<String> = other.iter().map(|e| plain(&e.path)).collect();
+    complete
+        .iter()
+        .filter(|e| !there.contains(&plain(&e.path)))
+        .map(|e| e.path.clone())
         .collect()
 }
 

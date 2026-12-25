@@ -426,10 +426,9 @@ pub struct Explained {
 // i18n:table
 /// What the engine says after a run that left complete files alone.
 const KEPT_HEADS: &[&str] = &[
-    "Complete files were kept because the other copy is cut short. Run the push again to finish them.",
-    "Complete files were kept because the other copy is cut short. Run the pull again to finish them.",
-    "Complete files were kept because the other copy is cut short. Run the interrupted copy again to finish them.",
-    "Complete files were kept because the other copy is cut short. Run the two-way sync again to finish them.",
+    "Some files were kept as they are because a push did not finish. Run the push again to finish them.",
+    "Some files were kept as they are because a sync the other way did not finish. Run that sync again to finish them.",
+    "Some files were kept as they are because a two-way sync did not finish. Run the two-way sync again to finish them.",
 ];
 // i18n:end
 
