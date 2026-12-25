@@ -69,11 +69,9 @@ gn-drive remote list
 gn-drive self-update --check
 ```
 
-Run `gn-drive <subcommand> --help` for flags. The service has no UI, so give it the master password at start:
+Run `gn-drive <subcommand> --help` for flags.
 
-```bash
-GN_DRIVE_PASSWORD='…' gn-drive run --service
-```
+The background service cannot ask for a master password. While one is set, `service install` refuses, and an installed service exits at start and says GN Drive is locked. Keep the GN Drive window open to run schedules, or remove the master password. Do not put the password in an environment variable or a LaunchAgent: it would sit there in plain text.
 
 ## Configuration
 

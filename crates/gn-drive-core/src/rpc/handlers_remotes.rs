@@ -484,6 +484,10 @@ impl Dispatcher {
         {
             out["pid"] = Value::from(s.pid);
         }
+        // Installed, but it cannot run while a master password is set.
+        if mgr.is_installed(spec) && !st.is_some_and(|s| s.running) && mgr.needs_password(spec) {
+            out["locked"] = Value::Bool(true);
+        }
         out
     }
 
@@ -526,9 +530,11 @@ impl Dispatcher {
         let spec = self.service_spec(p)?;
         let mgr = self.launchd();
         match action {
-            ServiceAction::Start => mgr.start(&spec),
+            ServiceAction::Start => mgr.start_and_confirm(&spec, crate::launchd::READY_WAIT),
             ServiceAction::Stop => mgr.stop(&spec),
-            ServiceAction::Restart => mgr.restart(&spec),
+            ServiceAction::Restart => mgr
+                .stop(&spec)
+                .and_then(|()| mgr.start_and_confirm(&spec, crate::launchd::READY_WAIT)),
         }
         .map_err(|e| map_error(&e))?;
         let st = mgr.status(&spec).ok();
@@ -1251,10 +1257,22 @@ mod tests {
     struct FakeCtl {
         calls: Mutex<Vec<Vec<String>>>,
         print: Mutex<String>,
+        config_dir: Mutex<Option<String>>,
     }
     impl crate::launchd::LaunchctlRunner for FakeCtl {
         fn run(&self, args: &[String]) -> Result<String, String> {
             self.calls.lock().push(args.to_vec());
+            // A service that starts writes its health file at once.
+            if args[0] == "kickstart"
+                && let Some(dir) = self.config_dir.lock().as_deref()
+            {
+                let health = crate::health::ServiceHealth::new(4242);
+                std::fs::write(
+                    crate::health::ServiceHealth::health_path(dir),
+                    serde_json::to_vec(&health).unwrap(),
+                )
+                .unwrap();
+            }
             if args[0] == "print" {
                 Ok(self.print.lock().clone())
             } else {
@@ -1315,6 +1333,8 @@ mod tests {
         let s = f.d.handle("service.stop", json!({})).unwrap();
         assert_eq!(s["running"], false);
         assert!(s.get("pid").is_none());
+        *ctl.print.lock() = "state = running\n\tpid = 4242\n".into();
+        *ctl.config_dir.lock() = Some(f.dir.clone());
         f.d.handle("service.start", json!({})).unwrap();
         f.d.handle("service.restart", json!({})).unwrap();
         let names: Vec<String> = ctl.calls.lock().iter().map(|c| c[0].clone()).collect();
@@ -1323,6 +1343,24 @@ mod tests {
         let u = f.d.handle("service.uninstall", json!({})).unwrap();
         assert_eq!(u, json!({"installed":false,"running":false,"scope":"user"}));
         assert!(!std::path::Path::new(&plist).exists());
+    }
+
+    #[test]
+    fn a_master_password_refuses_install_and_is_reported() {
+        let (f, ctl, _home) = svc_fx();
+        f.d.handle("service.install", json!({})).unwrap();
+        let out =
+            f.d.handle("auth.setup", json!({"password":"test-pass-1"}))
+                .unwrap();
+        assert_eq!(out["serviceWillStop"], true);
+
+        let s = f.d.handle("service.status", json!({})).unwrap();
+        assert_eq!(s["locked"], true);
+        let before = ctl.calls.lock().len();
+        let e = err(f.d.handle("service.install", json!({})));
+        assert_eq!(e.code, "service_password_set");
+        assert_eq!(e.message, crate::launchd::INSTALL_REFUSED);
+        assert_eq!(ctl.calls.lock().len(), before, "nothing was changed");
     }
 
     #[test]

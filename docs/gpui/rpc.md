@@ -1668,7 +1668,7 @@ Mapping: `LaunchdService.status` (`Launchd.swift:115-132`).
 
 Params: `{"scope":"user","execPath":"optional override"}`.
 Result: same as `service.status`.
-Errors: `permission_denied` (system scope without root), `service_error`.
+Errors: `permission_denied` (system scope without root), `service_password_set` (a master password is set; nothing is written), `service_error`.
 Mapping: `LaunchdService.install` (`Launchd.swift:66-86`). Removes a stale
 registration and the legacy `gn-drive.plist` first.
 
@@ -1683,7 +1683,7 @@ Mapping: `LaunchdService.uninstall` (`Launchd.swift:88-94`).
 
 Params: `{"scope":"user"}`.
 Result: status.
-Errors: `service_not_installed`, `service_error`.
+Errors: `service_not_installed`, `service_locked`, `service_waiting`, `service_not_ready`, `service_error`.
 Mapping: `LaunchdService.start` (`Launchd.swift:96-99`), i.e.
 `launchctl kickstart -k gui/<uid>/com.gndrive.app`.
 
@@ -1698,7 +1698,7 @@ Mapping: `LaunchdService.stop` (`Launchd.swift:101-104`).
 
 Params: `{"scope":"user"}`.
 Result: status.
-Errors: `service_not_installed`, `service_error`.
+Errors: `service_not_installed`, `service_locked`, `service_waiting`, `service_not_ready`, `service_error`.
 Mapping: `LaunchdService.restart` (`Launchd.swift:106-109`).
 
 #### `service.health`
@@ -2078,6 +2078,7 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2026-12-25 — Background service with a master password. No method changes. `service.status` gains `locked` (installed, cannot run) and `service.health` gains `locked`. `auth.setup` gains `serviceWillStop` when the service is installed. `service.install` fails with `service_password_set` and writes nothing. `service.start` and `service.restart` wait up to 5 s for the service to report ready and fail with `service_locked`, `service_waiting` (the window holds the engine; it starts after the window closes) or `service_not_ready`.
 - 2026-12-25 — No method or shape changes. A completed run can now carry an `errorMessage` (history and the `sync:progress` event): the files it kept because a run the other way had not finished (see [sync-safety.md](../sync-safety.md)).
 - 2026-12-25 — Auth safety. `auth.status` gains `plaintextLeft`. New error code `sync_running`: `auth.lock` is refused while a sync, flow or board runs or a sign-in waits. A failed `auth.unlock` leaves the app locked. A damaged or unreadable `auth.json` (or encrypted files with no password in it) stops startup and changes nothing. The remembered key is a new keychain item per build that can write it; the item Swift saved is never read.
 - 2026-12-25 — No method or shape changes. Syncs gain safety defaults and can fail with "No progress for 5 min"; history `errorMessage` carries rclone's reason instead of the command line (see [sync-safety.md](../sync-safety.md)). The window can pause the background service that holds the engine.

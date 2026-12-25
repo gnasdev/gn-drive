@@ -447,6 +447,8 @@ pub(crate) struct GnDriveWindow {
     pub(crate) layout_saving: bool,
 
     pub(crate) password_input: Entity<TextInput>,
+    /// The password field was given the focus for this lock screen.
+    unlock_focused: bool,
     pub(crate) confirm_input: Entity<TextInput>,
     pub(crate) old_password_input: Entity<TextInput>,
     pub(crate) new_password_input: Entity<TextInput>,
@@ -1000,6 +1002,7 @@ impl GnDriveWindow {
             updating_fields: false,
             inputs_locked: false,
             canvas_focus: cx.focus_handle(),
+            unlock_focused: false,
             subs: [
                 flow_sub,
                 cron_sub,
@@ -1855,7 +1858,15 @@ impl GnDriveWindow {
                 self.toast_error(&error, t("Update failed"), cx);
             }
             Pending::ServiceAction { label } => {
-                self.toast_error(&error, label, cx);
+                if error.code == "service_waiting" {
+                    let explained = format::explain(&error.code, &error.message);
+                    self.notice(Severity::Warning, &explained.text, cx);
+                } else {
+                    self.toast_error(&error, label, cx);
+                }
+                // The action may have got part of the way.
+                self.send("service.status", json!({}), Pending::ServiceStatus, cx);
+                self.send("service.health", json!({}), Pending::Health, cx);
             }
             Pending::History => {
                 let explained = format::explain(&error.code, &error.message);
@@ -2024,6 +2035,14 @@ impl GnDriveWindow {
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.confirm_input
                     .update(cx, |input, cx| input.set_text("", cx));
+                if result.get("serviceWillStop") == Some(&Value::Bool(true)) {
+                    self.service = None;
+                    self.notice(
+                        Severity::Warning,
+                        t("The background service will stop running: it cannot ask for the master password. Keep the GN Drive window open to run schedules."),
+                        cx,
+                    );
+                }
                 self.reload(cx);
             }
             Pending::ChangePassword => {
@@ -4692,8 +4711,15 @@ impl Render for GnDriveWindow {
                 self.starting_screen()
             }
         } else if self.locked() {
+            // Ready to type as soon as the screen appears.
+            if !self.unlock_focused {
+                self.unlock_focused = true;
+                let handle = gpui::Focusable::focus_handle(self.password_input.read(cx), cx);
+                window.defer(cx, move |window, cx| handle.focus(window, cx));
+            }
             unlock::screen(self, window, cx)
         } else {
+            self.unlock_focused = false;
             self.workspace(window, cx)
         };
 

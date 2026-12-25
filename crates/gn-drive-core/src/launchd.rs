@@ -3,10 +3,13 @@
 //! User: `~/Library/LaunchAgents/com.gndrive.app.plist` (`gui/<uid>` domain).
 //! System: `/Library/LaunchDaemons/com.gndrive.app.plist`.
 
+use crate::health::ServiceHealth;
+use crate::instance_lock::InstanceLocker;
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceScope {
@@ -82,7 +85,25 @@ pub enum ServiceError {
     NotInstalled,
     #[error("service: {0}")]
     Launchctl(String),
+    #[error("{}", INSTALL_REFUSED)]
+    PasswordSet,
+    #[error("{}", START_LOCKED)]
+    Locked,
+    #[error("{}", START_WAITING)]
+    Waiting,
+    #[error("{}", START_NOT_READY)]
+    NotReady,
 }
+
+// The window translates these sentences (apps/gn-drive-gpui/src/format.rs).
+pub const INSTALL_REFUSED: &str = "The background service was not installed. GN Drive has a master password, and the service cannot ask for it. Keep the GN Drive window open to run schedules, or remove the master password.";
+pub const START_LOCKED: &str = "The background service did not start: GN Drive is locked, and the service cannot ask for the master password.";
+pub const START_WAITING: &str = "The background service is not running yet: GN Drive is open. It starts after the window is closed.";
+pub const START_NOT_READY: &str =
+    "The background service did not start. Its log is gn-drive.err.log in the settings folder.";
+
+/// How long `start` waits for the service to report ready.
+pub const READY_WAIT: Duration = Duration::from_secs(5);
 
 /// Runs `launchctl <args>`; `Ok(stdout)` on exit 0, otherwise `Err(stderr or stdout)`.
 pub trait LaunchctlRunner: Send + Sync {
@@ -217,7 +238,74 @@ impl LaunchdService {
         Path::new(&self.plist_path(spec)).exists()
     }
 
+    fn config_dir(&self, spec: &ServiceSpec) -> String {
+        if spec.config_dir.is_empty() {
+            format!("{}/.config/gn-drive", self.home)
+        } else {
+            spec.config_dir.clone()
+        }
+    }
+
+    /// The service cannot run: it has no way to ask for the master password.
+    /// An unreadable `auth.json` counts, as the service could not open it.
+    pub fn needs_password(&self, spec: &ServiceSpec) -> bool {
+        crate::auth::password_set(&self.config_dir(spec)).unwrap_or(true)
+    }
+
+    /// `start`, then wait for the service itself to say it is ready.
+    pub fn start_and_confirm(
+        &self,
+        spec: &ServiceSpec,
+        wait: Duration,
+    ) -> Result<(), ServiceError> {
+        if !self.is_installed(spec) {
+            return Err(ServiceError::NotInstalled);
+        }
+        let dir = self.config_dir(spec);
+        // Only what the new process writes counts.
+        let _ = fs::remove_file(ServiceHealth::health_path(&dir));
+        self.start(spec)?;
+        // This process holds the engine (the window): there is nothing to wait for.
+        let holder = fs::read_to_string(Path::new(&dir).join("gn-drive.pid"));
+        if holder.is_ok_and(|pid| pid.trim() == std::process::id().to_string()) {
+            return Err(if self.needs_password(spec) {
+                ServiceError::Locked
+            } else {
+                ServiceError::Waiting
+            });
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Some(health) = ServiceHealth::read(&dir) {
+                if health.locked {
+                    return Err(ServiceError::Locked);
+                }
+                if self
+                    .status(spec)
+                    .is_ok_and(|s| s.running && s.pid == health.pid)
+                {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        match InstanceLocker::acquire(&dir) {
+            Ok(locker) => {
+                locker.release();
+                Err(ServiceError::NotReady)
+            }
+            Err(_) => Err(ServiceError::Waiting),
+        }
+    }
+
     pub fn install(&self, spec: &ServiceSpec) -> Result<(), ServiceError> {
+        // Before anything is changed.
+        if self.needs_password(spec) {
+            return Err(ServiceError::PasswordSet);
+        }
         self.cleanup_legacy_agent(spec);
         // Remove stale registration before writing a fresh plist.
         if self.is_installed(spec) {
@@ -442,6 +530,89 @@ fn service_exec(exe: &Path) -> std::path::PathBuf {
 mod tests {
     use super::*;
     use parking_lot::Mutex;
+
+    /// Behaves like a service that writes its health file when started.
+    struct Starts {
+        dir: String,
+        health: Option<bool>,
+    }
+
+    impl LaunchctlRunner for Starts {
+        fn run(&self, args: &[String]) -> Result<String, String> {
+            if args[0] == "kickstart"
+                && let Some(locked) = self.health
+            {
+                let mut health = ServiceHealth::new(77);
+                health.locked = locked;
+                std::fs::write(
+                    ServiceHealth::health_path(&self.dir),
+                    serde_json::to_vec(&health).unwrap(),
+                )
+                .unwrap();
+            }
+            Ok(if args[0] == "print" {
+                "pid = 77".into()
+            } else {
+                String::new()
+            })
+        }
+    }
+
+    fn started(health: Option<bool>, holder: bool) -> Result<(), ServiceError> {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().to_string_lossy().into_owned();
+        let runner = Arc::new(Starts {
+            dir: dir.clone(),
+            health,
+        });
+        let service = LaunchdService::with_parts(&dir, 501, runner);
+        let spec = ServiceSpec {
+            config_dir: dir.clone(),
+            ..ServiceSpec::default()
+        };
+        service.install(&spec).unwrap();
+        // Left by an earlier run: it must not count.
+        crate::health::write_locked(&dir, "old").unwrap();
+        let lock = holder.then(|| {
+            let lock = InstanceLocker::acquire(&dir).unwrap();
+            // Someone else's, as far as the pid file says.
+            std::fs::write(home.path().join("gn-drive.pid"), "1").unwrap();
+            lock
+        });
+        let out = service.start_and_confirm(&spec, Duration::from_millis(30));
+        drop(lock);
+        out
+    }
+
+    #[test]
+    fn start_reports_what_the_service_did() {
+        assert_eq!(started(Some(false), false), Ok(()));
+        assert_eq!(started(Some(true), false), Err(ServiceError::Locked));
+        assert_eq!(started(None, false), Err(ServiceError::NotReady));
+        assert_eq!(started(None, true), Err(ServiceError::Waiting));
+    }
+
+    #[test]
+    fn a_master_password_refuses_install_and_changes_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().to_string_lossy().into_owned();
+        let runner = Arc::new(Starts {
+            dir: dir.clone(),
+            health: None,
+        });
+        let service = LaunchdService::with_parts(&dir, 501, runner);
+        let spec = ServiceSpec {
+            config_dir: dir.clone(),
+            ..ServiceSpec::default()
+        };
+        std::fs::write(
+            home.path().join("auth.json"),
+            r#"{"enabled":true,"password_hash":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(service.install(&spec), Err(ServiceError::PasswordSet));
+        assert!(!service.is_installed(&spec));
+    }
 
     #[derive(Default)]
     struct Fake {
