@@ -156,11 +156,45 @@ pub(crate) fn show_canvas_hint(node_count: usize, dismissed: bool) -> bool {
 
 pub(crate) fn load() {
     SYSTEM_VI.store(system_prefers_vi(), Ordering::Relaxed);
-    let Some(text) = std::fs::read_to_string(path()).ok() else {
-        return;
-    };
-    apply(&parse_prefs(&text));
+    match std::fs::read_to_string(path()) {
+        Ok(text) => apply(&parse_prefs(&text)),
+        // First start of this window: take over what the Swift app saved, and
+        // write the file so that it is never read again.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            apply(&from_swift(swift_default));
+            store();
+        }
+        Err(_) => {}
+    }
 }
+
+// i18n:off The SwiftUI app's UserDefaults keys.
+/// The theme and language the Swift app saved. A key it never wrote, or a value
+/// this window has no setting for, leaves the default.
+fn from_swift(saved: impl Fn(&str) -> Option<String>) -> WindowPrefs {
+    let mut prefs = WindowPrefs::default();
+    match saved("gn-drive:theme").as_deref() {
+        Some("light") => prefs.light = true,
+        Some("dark") => prefs.light = false,
+        _ => {}
+    }
+    if let Some(locale) = saved("gn-drive:locale") {
+        prefs.language = Language::from_key(&locale);
+    }
+    prefs
+}
+
+fn swift_default(key: &str) -> Option<String> {
+    let output = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "com.gndrive.app", key])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+// i18n:on
 
 pub(crate) fn set_language(language: Language) {
     LANGUAGE.store(language as u8, Ordering::Relaxed);
@@ -340,6 +374,28 @@ mod tests {
         assert!(Language::Vietnamese.vi(false));
         assert!(is_vietnamese_tag("vi-VN"));
         assert!(!is_vietnamese_tag("en-VN"));
+    }
+
+    #[test]
+    fn the_first_start_takes_over_what_swift_saved() {
+        let saved = |theme: Option<&'static str>, locale: Option<&'static str>| {
+            from_swift(move |key| {
+                match key {
+                    "gn-drive:theme" => theme,
+                    "gn-drive:locale" => locale,
+                    _ => None,
+                }
+                .map(str::to_string)
+            })
+        };
+        assert_eq!(saved(None, None), WindowPrefs::default());
+        let light_vi = saved(Some("light"), Some("vi"));
+        assert!(light_vi.light);
+        assert_eq!(light_vi.language, Language::Vietnamese);
+        let dark_en = saved(Some("dark"), Some("en"));
+        assert!(!dark_en.light);
+        assert_eq!(dark_en.language, Language::English);
+        assert_eq!(saved(Some("system"), Some("fr")), WindowPrefs::default());
     }
 
     #[test]

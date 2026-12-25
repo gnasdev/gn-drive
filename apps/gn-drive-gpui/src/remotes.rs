@@ -11,7 +11,7 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use ns_ui::Tone;
 
 use crate::GnDriveWindow;
-use crate::engine::Remote;
+use crate::engine::{Provider, Remote};
 use crate::palette::theme;
 use crate::states::{self, Region, RemoteStatus, chip};
 use crate::tip::{Look, tip_button, tip_button_off};
@@ -158,6 +158,74 @@ pub(crate) fn body(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
     };
     div().w_full().min_w(px(0.)).child(body).into_any_element()
 }
+
+/// The services most people come for, in this order, ahead of the rest.
+const COMMON: [&str; 6] = ["drive", "onedrive", "dropbox", "s3", "sftp", "webdav"]; // i18n:off
+
+/// The service list: hidden ones left out, the common ones first, then by
+/// name. A search keeps the services whose name or description holds it, and
+/// puts the names that start with it on top.
+pub(crate) fn listed_providers<'a>(providers: &'a [Provider], query: &str) -> Vec<&'a Provider> {
+    let query = query.trim().to_lowercase();
+    let mut listed: Vec<(usize, usize, String, &Provider)> = providers
+        .iter()
+        .filter(|provider| !provider.hidden)
+        .filter_map(|provider| {
+            let label = provider_label(&provider.name).to_lowercase();
+            let starts = label.starts_with(&query) || provider.name.starts_with(&query);
+            let holds = starts
+                || label.contains(&query)
+                || provider.description.to_lowercase().contains(&query);
+            let common = COMMON
+                .iter()
+                .position(|name| *name == provider.name)
+                .unwrap_or(COMMON.len());
+            holds.then_some((usize::from(!starts), common, label, provider))
+        })
+        .collect();
+    listed.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+    listed.into_iter().map(|(.., provider)| provider).collect()
+}
+
+/// Plain words for the sign-in fields of the common services. `None` keeps
+/// rclone's own name. Only the text on screen: the config keeps rclone's key.
+pub(crate) fn field_label(kind: &str, name: &str) -> Option<&'static str> {
+    Some(match (kind, name) {
+        ("sftp" | "ftp", "host") => t("Server address"),
+        ("webdav", "url") => t("Server URL"),
+        ("sftp" | "ftp" | "webdav" | "mega", "user") => t("Username"),
+        ("sftp" | "ftp" | "webdav" | "mega", "pass") => t("Password"),
+        ("s3", "provider") => t("S3 service"),
+        ("s3", "access_key_id") => t("Access key ID"),
+        ("s3", "secret_access_key") => t("Secret access key"),
+        ("s3", "region") => t("Region"),
+        ("s3", "endpoint") => t("Endpoint address"),
+        ("b2", "account") => t("Account ID"),
+        ("b2", "key") => t("Application key"),
+        ("crypt", "remote") => t("Folder to encrypt"),
+        ("crypt", "password") => t("Encryption password"),
+        ("alias", "remote") => t("Folder to point to"),
+        ("iclouddrive", "apple_id") => t("Apple ID"),
+        ("iclouddrive", "password") => t("Password"),
+        ("iclouddrive", "service") => t("iCloud service"),
+        _ => return None,
+    })
+}
+
+// i18n:off Example values, the same in every language.
+/// An example of what goes in a field that has a plain label.
+pub(crate) fn field_example(kind: &str, name: &str) -> &'static str {
+    match (kind, name) {
+        ("sftp" | "ftp", "host") => "example.com",
+        ("webdav", "url") => "https://example.com/dav",
+        ("s3", "provider") => "AWS, Cloudflare, Minio, Other",
+        ("s3", "region") => "us-east-1",
+        ("s3", "endpoint") => "https://s3.example.com",
+        ("crypt" | "alias", "remote") => "remote:folder",
+        _ => "",
+    }
+}
+// i18n:on
 
 /// A provider id as a short name. Unknown ids keep a capital and the rest.
 pub(crate) fn provider_label(kind: &str) -> String {
@@ -353,4 +421,47 @@ fn remote_row(
         )));
     }
     row.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog(names: &[&str]) -> Vec<Provider> {
+        names
+            .iter()
+            .map(|name| serde_json::from_value(serde_json::json!({ "name": name })).unwrap())
+            .collect()
+    }
+
+    fn names(listed: Vec<&Provider>) -> Vec<&str> {
+        listed.into_iter().map(|p| p.name.as_str()).collect()
+    }
+
+    #[test]
+    fn common_services_come_first_then_the_rest_by_name() {
+        let all = catalog(&[
+            "alias", "webdav", "hdfs", "sftp", "b2", "s3", "dropbox", "onedrive", "drive",
+        ]);
+        assert_eq!(
+            names(listed_providers(&all, "")),
+            [
+                "drive", "onedrive", "dropbox", "s3", "sftp", "webdav", "alias", "b2", "hdfs"
+            ]
+        );
+        assert_eq!(names(listed_providers(&all, "SF")), ["sftp"]);
+        // Names that start with the search come before names that hold it.
+        assert_eq!(
+            names(listed_providers(&all, "d")),
+            ["drive", "dropbox", "onedrive", "webdav", "hdfs"]
+        );
+        assert!(listed_providers(&all, "nothing").is_empty());
+    }
+
+    #[test]
+    fn only_common_fields_are_renamed() {
+        assert!(field_label("sftp", "host").is_some());
+        assert!(field_label("sftp", "port").is_none());
+        assert!(field_label("azureblob", "account").is_none());
+    }
 }

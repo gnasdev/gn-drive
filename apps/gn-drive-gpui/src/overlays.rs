@@ -10,7 +10,10 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, SharedString, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    Icon, Sizable as _, WindowExt as _, h_flex, list::ListItem, spinner::Spinner,
+    Icon, Sizable as _, WindowExt as _, h_flex,
+    input::{MoveDown, MoveUp},
+    list::ListItem,
+    spinner::Spinner,
 };
 use ns_ui::Tone;
 
@@ -310,8 +313,24 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
             .child(working(t("Loading the list of cloud services…")))
             .child(states::loading_block("add-remote-skeleton", 5));
     } else {
+        body = body.child(
+            div()
+                .w_full()
+                // The field would swallow the arrows: they move in the list.
+                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                    this.move_highlight(false, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                    this.move_highlight(true, cx);
+                    cx.stop_propagation();
+                }))
+                .child(this.add_search_input.clone()),
+        );
+        let query = this.add_search_input.read(cx).text().to_string();
         let mut list = div()
             .id("add-remote-providers")
+            .track_scroll(&this.add_scroll)
             .w_full()
             .max_h(px(220.))
             .overflow_y_scroll()
@@ -321,7 +340,8 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
             .border_1()
             .border_color(theme.border);
         let mut shown = 0;
-        for provider in this.providers.iter().filter(|provider| !provider.hidden) {
+        for provider in crate::remotes::listed_providers(&this.providers, &query) {
+            let highlighted = this.add_highlight == Some(shown);
             shown += 1;
             let selected = this.add_provider.as_deref() == Some(provider.name.as_str());
             let kind = provider.name.clone();
@@ -379,10 +399,21 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
                     tip,
                     None,
                 )
+                // The row the arrow keys are on; Enter picks it.
+                .flex_shrink_0()
+                .border_l_2()
+                .border_color(if highlighted {
+                    theme.accent
+                } else {
+                    gpui::Rgba::default()
+                })
+                .when(highlighted, |row| row.bg(theme.hover))
                 .child(item),
             );
         }
-        if shown == 0 {
+        if shown == 0 && !query.trim().is_empty() {
+            body = body.child(note(t("No service matches that. Try another word.")));
+        } else if shown == 0 {
             body = body.child(note(t(
                 "No cloud services are available right now. Close this window and try again.",
             )));
@@ -420,14 +451,25 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
                 let secret = option.secret();
                 let name = option.name.clone();
                 let revealed = this.revealed_secrets.contains(&name);
+                let kind = this.add_provider.as_deref().unwrap_or_default();
+                let plain = crate::remotes::field_label(kind, &name);
+                let title = plain.map_or_else(|| name.clone(), str::to_string);
                 let caption = if secret {
-                    tf("{name} (kept private)", &[("name", &name)])
+                    tf("{name} (kept private)", &[("name", &title)])
                 } else {
-                    name.clone()
+                    title
                 };
                 let mut row = column()
                     .child(crate::text::wrap_muted(caption))
                     .child(input.clone());
+                if plain.is_some() {
+                    row = row.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(tf("rclone name: {name}", &[("name", &name)])),
+                    );
+                }
                 if secret {
                     let field = input.clone();
                     let key = name.clone();
