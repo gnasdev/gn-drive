@@ -969,7 +969,7 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ),
     (
         "A forgotten password cannot be recovered. Without it you cannot open your cloud accounts, flows or history again.",
-        "Quên mật khẩu thì không khôi phục được. Không có nó, bạn không thể mở lại tài khoản đám mây, luồng và lịch sử.",
+        "Quên mật khẩu thì không khôi phục được. Không có nó, bạn không thể mở lại tài khoản đám mây, flow và lịch sử.",
     ),
     (
         "Replace the current password with the new one",
