@@ -1272,6 +1272,10 @@ Implementation contract:
    **Do not** use the Swift `createRemote` as-is: it omits `--non-interactive`
    (`RcloneClient.swift:222-227`), which can block on a browser prompt. The
    serve bridge must implement the non-interactive form.
+   Options rclone marks as a password or sensitive, and options it does not
+   know, are never arguments (other users of the Mac can read those). They are
+   written into the config file first, passwords obscured, and the command is
+   then `rclone config update <name> <other k=v>… --non-interactive --obscure`.
 3. Parse stdout:
    - empty / `State == ""` → remote created.
    - `State` contains `oauth` → delete the partial remote and return
@@ -2078,6 +2082,7 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2026-12-25 — No method or shape changes. `remotes.add` no longer passes credentials to rclone as command arguments.
 - 2026-12-25 — No method or shape changes. A completed run's `errorMessage` can name `.conflict-` copies kept for files edited while an unfinished run was sending them, and can now hold two lines (see [sync-safety.md](../sync-safety.md)).
 - 2026-12-25 — Background service with a master password. No method changes. `service.status` gains `locked` (installed, cannot run) and `service.health` gains `locked`. `auth.setup` gains `serviceWillStop` when the service is installed. `service.install` fails with `service_password_set` and writes nothing. `service.start` and `service.restart` wait up to 5 s for the service to report ready and fail with `service_locked`, `service_waiting` (the window holds the engine; it starts after the window closes) or `service_not_ready` (it may still be starting). `service.health` leaves out a `locked` record once the password is removed.
 - 2026-12-25 — No method or shape changes. A completed run can now carry an `errorMessage` (history and the `sync:progress` event): the files it kept because a run the other way had not finished (see [sync-safety.md](../sync-safety.md)).
