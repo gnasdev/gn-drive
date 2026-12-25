@@ -157,6 +157,12 @@ pub(super) fn holding_filters(p: &ProfileFlags, held: &[ShortFile]) -> Vec<Strin
     let literal = |name: &str| {
         let mut out = String::from("- /");
         for c in name.chars() {
+            // rclone trims a rule, so a name that ends in a space needs it
+            // spelled as a set.
+            if c.is_whitespace() {
+                out.extend(['[', c, ']']);
+                continue;
+            }
             if "\\*?[]{}".contains(c) {
                 out.push('\\');
             }
@@ -275,6 +281,29 @@ pub(super) fn filter_flags(p: &ProfileFlags, source: bool) -> Vec<String> {
     f
 }
 
+/// Which differences in spelling still mean the same file.
+#[derive(Clone, Copy)]
+pub(super) struct Names {
+    /// Accents in another Unicode form, as rclone pairs names by default.
+    pub(super) nfc: bool,
+    pub(super) any_case: bool,
+}
+
+impl Names {
+    fn key(self, name: &str) -> String {
+        let name: String = if self.nfc {
+            name.nfc().collect()
+        } else {
+            name.to_string()
+        };
+        if self.any_case {
+            name.to_lowercase()
+        } else {
+            name
+        }
+    }
+}
+
 /// A file whose copy on the target is shorter. The two names differ when one
 /// side spells accents in another Unicode form.
 #[derive(Debug, PartialEq)]
@@ -288,19 +317,16 @@ pub(super) struct ShortFile {
 /// Target files that are shorter than their source and, given a `window`, were
 /// written during the unclean run: what a cut connection or a killed process
 /// leaves behind. Also what an edit there can look like, so the content is
-/// compared before use. `nfc` pairs names the way rclone does by default.
+/// compared before use.
 pub(super) fn short_files(
     source: &[FileEntry],
     target: &[FileEntry],
     window: Option<Window>,
-    nfc: bool,
+    names: Names,
 ) -> Vec<ShortFile> {
     let exact: HashMap<&str, &FileEntry> = source.iter().map(|e| (e.path.as_str(), e)).collect();
-    let plain = |s: &str| -> String { s.nfc().collect() };
-    let mut folded: HashMap<String, &FileEntry> = HashMap::new();
-    if nfc {
-        folded.extend(source.iter().map(|e| (plain(&e.path), e)));
-    }
+    let folded: HashMap<String, &FileEntry> =
+        source.iter().map(|e| (names.key(&e.path), e)).collect();
     let in_window = |t: i64| {
         window.is_none_or(|w| {
             t >= w.since - CLOCK_SLACK_SECS && w.until.is_none_or(|end| t <= end + CLOCK_SLACK_SECS)
@@ -316,7 +342,7 @@ pub(super) fn short_files(
         })
         .filter_map(|t| {
             let same = exact.get(t.path.as_str()).copied();
-            let s = same.or_else(|| folded.get(&plain(&t.path)).copied())?;
+            let s = same.or_else(|| folded.get(&names.key(&t.path)).copied())?;
             (t.size < s.size).then(|| ShortFile {
                 source: s.path.clone(),
                 target: t.path.clone(),
@@ -327,18 +353,15 @@ pub(super) fn short_files(
 }
 
 /// Files of `complete` that have no counterpart in `other`.
-pub(super) fn missing_from(complete: &[FileEntry], other: &[FileEntry], nfc: bool) -> Vec<String> {
-    let plain = |s: &str| -> String {
-        if nfc {
-            s.nfc().collect()
-        } else {
-            s.to_string()
-        }
-    };
-    let there: HashSet<String> = other.iter().map(|e| plain(&e.path)).collect();
+pub(super) fn missing_from(
+    complete: &[FileEntry],
+    other: &[FileEntry],
+    names: Names,
+) -> Vec<String> {
+    let there: HashSet<String> = other.iter().map(|e| names.key(&e.path)).collect();
     complete
         .iter()
-        .filter(|e| !there.contains(&plain(&e.path)))
+        .filter(|e| !there.contains(&names.key(&e.path)))
         .map(|e| e.path.clone())
         .collect()
 }
@@ -393,6 +416,15 @@ fn lock_path(line: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    const SAME: Names = Names {
+        nfc: true,
+        any_case: false,
+    };
+    const EXACT: Names = Names {
+        nfc: false,
+        any_case: false,
+    };
+
     fn entry(path: &str, size: i64, mod_time: &str) -> FileEntry {
         FileEntry {
             path: path.into(),
@@ -421,15 +453,15 @@ mod tests {
             entry("only-on-target", 1, "2026-05-01T12:00:05Z"),
         ];
         let open = Window { since, until: None };
-        assert_eq!(names(short_files(&src, &dst, Some(open), true)), ["cut"]);
+        assert_eq!(names(short_files(&src, &dst, Some(open), SAME)), ["cut"]);
         // Written long after the run was seen to end: someone else's edit.
         let ended = Window {
             since: since - 7200,
             until: Some(since - 3600),
         };
-        assert!(short_files(&src, &dst, Some(ended), true).is_empty());
+        assert!(short_files(&src, &dst, Some(ended), SAME).is_empty());
         // A re-sync looks at every shorter file.
-        let all = names(short_files(&src, &dst, None, true));
+        let all = names(short_files(&src, &dst, None, SAME));
         assert_eq!(all, ["cut", "edited-before"]);
     }
 
@@ -441,22 +473,22 @@ mod tests {
     fn a_name_spelled_in_another_unicode_form_is_the_same_file() {
         let src = [entry("tie\u{302}\u{301}ng", 100, "2026-01-01T00:00:00Z")];
         let dst = [entry("ti\u{1ebf}ng", 40, "2026-01-01T00:00:00Z")];
-        let found = short_files(&src, &dst, None, true);
+        let found = short_files(&src, &dst, None, SAME);
         assert_eq!(found[0].source, src[0].path);
         assert_eq!(found[0].target, dst[0].path);
-        assert!(short_files(&src, &dst, None, false).is_empty());
+        assert!(short_files(&src, &dst, None, EXACT).is_empty());
     }
 
     #[test]
     fn a_held_name_is_taken_literally() {
         let held = [ShortFile {
-            source: "a [1] {x}*?.txt".into(),
-            target: "a [1] {x}*?.txt".into(),
+            source: "a[1]{x}*? ".into(),
+            target: "a[1]{x}*? ".into(),
             size: 1,
         }];
         assert_eq!(
             holding_filters(&ProfileFlags::default(), &held),
-            ["--filter", r"- /a \[1\] \{x\}\*\?.txt"]
+            ["--filter", r"- /a\[1\]\{x\}\*\?[ ]"]
         );
     }
 

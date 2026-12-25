@@ -802,18 +802,14 @@ impl RcloneClient {
         token: Option<&CancellationToken>,
     ) -> Result<SyncResult, SyncFailedError> {
         let marker = Marker::new(&self.config_path, "one-way", from, to);
-        // A record from an earlier run is only cleared by a repair pass.
-        let earlier = marker.window();
-        let since = earlier.map_or_else(recovery::unix_now, |w| w.since);
-        if earlier.is_none() {
-            self.record(&marker, since);
-        }
+        let since = marker.window().map_or_else(recovery::unix_now, |w| w.since);
+        self.record(&marker, since);
         let outcome = self.execute(args, on_progress, &pending_seed_path(cfg), token);
         match &outcome {
-            Ok(r) if !logged_errors(&r.stderr) => {
-                if earlier.is_none() {
-                    marker.clear();
-                }
+            // The advice given while a record exists is to run this again, so
+            // a run that finished the job has to end it.
+            Ok(r) if !logged_errors(&r.stderr) && self.left_nothing_cut(cfg, from, to, token) => {
+                marker.clear();
             }
             _ => {
                 let until = Some(recovery::unix_now());
@@ -821,6 +817,28 @@ impl RcloneClient {
             }
         }
         outcome
+    }
+
+    /// Whether a run that ended without an error also completed the files an
+    /// earlier one cut short. It did if a cut file cannot exist (a local target
+    /// is written under a temporary name) or is not skipped for being newer.
+    fn left_nothing_cut(
+        &self,
+        cfg: &SyncConfig,
+        from: &str,
+        to: &str,
+        token: Option<&CancellationToken>,
+    ) -> bool {
+        let profile = cfg.profile.clone().unwrap_or_default();
+        let skips = matches!(cfg.action, RcloneAction::Push | RcloneAction::Pull)
+            || profile.update_mode
+            || profile.ignore_existing;
+        if !to.contains(':') || !skips {
+            return true;
+        }
+        let mut compare = cfg.clone();
+        compare.profile = Some(recovery::names_only(&profile));
+        matches!(self.find_cut(&compare, from, to, None, token), Ok(Some(c)) if c.cut.is_empty())
     }
 
     #[allow(clippy::result_large_err)]
@@ -848,6 +866,13 @@ impl RcloneClient {
             && self.path1_may_be_cut(&marker, src, dst)
         {
             self.repair_path1(cfg, &marker, src, dst, on_progress, token)?;
+        }
+        // A push or pull between the two that did not finish leaves the same cut
+        // files, and the complete copy would be the one deleted.
+        let one_way = |a, b| Marker::new(&self.config_path, "one-way", a, b).is_set();
+        let after_one_way = one_way(src, dst) || one_way(dst, src);
+        if after_one_way {
+            args = careful()?;
         }
         if marker.is_set() {
             args = careful()?;
@@ -1048,9 +1073,13 @@ impl RcloneClient {
         };
         let mut cut = Vec::new();
         let mut edited = 0;
-        let nfc = !profile.no_unicode_normalize;
-        let only_from = recovery::missing_from(&source, &target, nfc);
-        for file in recovery::short_files(&source, &target, window, nfc) {
+        let names = recovery::Names {
+            nfc: !profile.no_unicode_normalize,
+            // What rclone does for a local folder on macOS.
+            any_case: window.is_none() && !from.contains(':'),
+        };
+        let only_from = recovery::missing_from(&source, &target, names);
+        for file in recovery::short_files(&source, &target, window, names) {
             let is_cut = self.is_cut_copy(from, to, &file, window.is_none(), token);
             if is_stopped() {
                 return Err(stopped());
@@ -2478,12 +2507,72 @@ mod tests {
         fake.on_once(&["sync"], Response::new().exit(1));
         c.sync(&cfg(RcloneAction::Pull), None, None).unwrap_err();
         assert!(marker.window().is_some());
-        // A local target gets no repair, so its record waits for one.
-        c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
-        assert!(marker.window().is_some());
-        marker.clear();
+        // Until then a push deletes nothing. Running the pull again, as it
+        // advises, ends that.
         c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
         assert_eq!(marker.window(), None);
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap();
+        assert_eq!(fake.calls_for("sync").len(), 3);
+    }
+
+    #[test]
+    fn a_push_that_may_not_replace_files_keeps_its_record_while_one_is_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let marker = unclean(&c, "/src", "r:dst");
+        script_short_target(&fake);
+        let push = push_profile(ProfileFlags {
+            immutable: true,
+            ..Default::default()
+        });
+        c.sync(&push, None, None).unwrap();
+        assert!(marker.window().is_some());
+        fake.on_contains(
+            &["lsjson", "r:dst", "-R"],
+            listing(100, "2020-01-01T00:00:00Z"),
+        );
+        c.sync(&push, None, None).unwrap();
+        assert_eq!(marker.window(), None);
+    }
+
+    #[test]
+    fn a_pull_holds_a_cut_file_whose_local_copy_changed_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        unclean(&c, "/src", "r:dst");
+        script_short_target(&fake);
+        fake.on_contains(
+            &["lsjson", "/src", "-R"],
+            Response::new().stdout(r#"[{"Path":"BIG.bin","Name":"BIG.bin","Size":100}]"#),
+        );
+        c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+        let call = fake.calls_for("copy").remove(0);
+        assert_eq!(filters(&call), ["- /big.bin", "- /BIG.bin"]);
+    }
+
+    #[test]
+    fn a_two_way_run_after_an_unfinished_push_keeps_the_losing_copy() {
+        for (from, to) in [("/src", "r:dst"), ("r:dst", "/src")] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new());
+            let c = guarded_client(&fake, dir.path());
+            unclean(&c, from, to);
+            let bi = SyncConfig {
+                profile: Some(ProfileFlags {
+                    conflict_loser: "delete".into(),
+                    ..Default::default()
+                }),
+                ..cfg(RcloneAction::Bi)
+            };
+            c.sync(&bi, None, None).unwrap();
+            let call = fake.calls_for("bisync").remove(0);
+            assert!(
+                call.windows(2).any(|w| w == ["--conflict-loser", "num"]),
+                "{from}"
+            );
+        }
     }
 
     #[test]
