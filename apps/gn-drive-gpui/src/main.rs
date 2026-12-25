@@ -5758,7 +5758,20 @@ impl ns_ui::DevControl for GnDriveWindow {
                         self.close_overlay(cx);
                     }
                     "new-flow" => self.new_flow(cx),
-                    "add-remote" => self.open_add_remote(cx),
+                    "add-remote" => {
+                        self.open_add_remote(cx);
+                        // `path` picks a service, to look at its fields.
+                        if let Some(kind) = text("path") {
+                            let (window, entity) = (self.window, cx.entity());
+                            cx.defer(move |cx| {
+                                let _ = window.update(cx, |_, window, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.pick_provider(&kind, window, cx)
+                                    });
+                                });
+                            });
+                        }
+                    }
                     "oauth" => {
                         if !self.is_mock() {
                             return Err("the oauth dialog is mock-only from dev commands".into());
