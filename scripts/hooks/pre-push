@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Tests the window before a push. CI cannot build it: it needs the private
+# ns-gpui crate, and a public repo gets no key for that. Engine and command
+# line tests run in CI. Turn on once per clone: task hooks:install
+set -euo pipefail
+
+needed=false
+while read -r _ local_sha _ remote_sha; do
+    # A deleted branch has no commit to test.
+    case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+    # A new branch is compared with main; an unknown base tests everything.
+    case "$remote_sha" in *[!0]*) base=$remote_sha ;; *) base=origin/main ;; esac
+    changed=$(git diff --name-only "$base...$local_sha") || changed=apps/
+    if grep -qE '^(apps|crates)/|^Cargo\.(toml|lock)$' <<<"$changed"; then
+        needed=true
+    fi
+done
+[ "$needed" = true ] || exit 0
+
+# Git sets these for hooks; cargo's git dependencies must not see them.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+root=$(cd "$(dirname "$0")/../.." && pwd)
+echo "pre-push: window tests (apps/gn-drive-gpui)"
+cargo test --locked --manifest-path "$root/apps/gn-drive-gpui/Cargo.toml"

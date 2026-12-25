@@ -40,6 +40,23 @@ tasks:
       - cargo clippy --workspace --all-targets -- -D warnings
       - cargo test --workspace
 
+  test:window:
+    summary: Window tests (needs access to the private ns-gpui repository)
+    cmds:
+      - cargo test --locked --manifest-path apps/gn-drive-gpui/Cargo.toml
+
+  test:all:
+    summary: Engine, command line, RPC smoke and window tests
+    cmds:
+      - task: check
+      - scripts/rpc-smoke.sh
+      - task: test:window
+
+  hooks:install:
+    summary: Run the window tests before every push from this clone
+    cmds:
+      - git config core.hooksPath scripts/hooks
+
   cli:install:dev:
     summary: Release gn-drive CLI into the dev bin dir (not ~/.local/bin)
     cmds:

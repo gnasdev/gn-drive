@@ -375,3 +375,83 @@ fn a_locked_service_exits_cleanly_and_says_why() {
         health.last_error
     );
 }
+
+/// The installed rclone's folder; `None` skips the tests that move real files.
+fn real_rclone_dir() -> Option<std::path::PathBuf> {
+    let found =
+        std::env::split_paths(&std::env::var_os("PATH")?).find(|d| d.join("rclone").is_file());
+    if found.is_none() {
+        eprintln!("skipping: rclone not on PATH");
+    }
+    found
+}
+
+fn real_cmd(e: &Env, rclone: &std::path::Path) -> Command {
+    let mut c = e.cmd();
+    c.env("PATH", format!("{}:/usr/bin:/bin", rclone.display()));
+    c
+}
+
+/// Two local folders and a `push` profile named `p` over them.
+fn push_profile(e: &Env, rclone: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (a, b) = (e._tmp.path().join("a"), e._tmp.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(a.join("new.txt"), "new").unwrap();
+    std::fs::write(b.join("only-target.txt"), "keep me").unwrap();
+    real_cmd(e, rclone)
+        .args(["profile", "add", "--name", "p", "--from"])
+        .arg(&a)
+        .arg("--to")
+        .arg(&b)
+        .assert()
+        .success();
+    (a, b)
+}
+
+#[test]
+fn sync_preview_changes_nothing_and_a_real_run_mirrors_the_source() {
+    let Some(rclone) = real_rclone_dir() else {
+        return;
+    };
+    let e = env();
+    let (a, b) = push_profile(&e, &rclone);
+    for action in ["push", "pull", "bi"] {
+        real_cmd(&e, &rclone)
+            .args(["sync", action, "--profile", "p", "--dry-run"])
+            .assert()
+            .success();
+        assert!(a.join("new.txt").exists() && !a.join("only-target.txt").exists());
+        assert!(b.join("only-target.txt").exists() && !b.join("new.txt").exists());
+    }
+    real_cmd(&e, &rclone)
+        .args(["sync", "push", "--profile", "p"])
+        .assert()
+        .success();
+    assert!(a.join("new.txt").exists() && b.join("new.txt").exists());
+    assert!(!b.join("only-target.txt").exists());
+}
+
+#[test]
+fn a_locked_app_syncs_nothing_from_the_command_line() {
+    let Some(rclone) = real_rclone_dir() else {
+        return;
+    };
+    let e = env();
+    let (a, b) = push_profile(&e, &rclone);
+    gn_drive_core::auth::AuthService::new(&e.cfg, &gn_drive_core::logger::Logger::quiet(), None)
+        .unwrap()
+        .setup_password("test-pass-1")
+        .unwrap();
+    for password in [None, Some("not-the-password")] {
+        let mut c = real_cmd(&e, &rclone);
+        if let Some(p) = password {
+            c.env("GN_DRIVE_PASSWORD", p);
+        }
+        c.args(["sync", "push", "--profile", "p"])
+            .assert()
+            .failure();
+        assert!(a.join("new.txt").exists());
+        assert!(b.join("only-target.txt").exists() && !b.join("new.txt").exists());
+    }
+}
