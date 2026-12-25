@@ -485,7 +485,8 @@ mod tests {
         let (db_enc, conf_enc) = ("gn-drive.db.enc", "rclone.conf.enc");
         let (db_aside, conf_aside) = (".gn-drive.db.lock.tmp", ".rclone.conf.lock.tmp");
         // Which files are encrypted, and what became of the readable ones.
-        let states: [(&[&str], &[(&str, &str)]); 6] = [
+        type State<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+        let states: [State; 6] = [
             (&[], &[(db, db), (conf, conf)]),
             (&[db_enc], &[(db, db), (conf, conf)]),
             (&[conf_enc], &[(db, db), (conf, conf)]),
