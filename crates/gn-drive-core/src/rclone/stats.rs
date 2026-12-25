@@ -113,6 +113,10 @@ impl FileTransferTracker {
             {
                 return;
             }
+            // A move deletes the source once it has arrived.
+            if prev.status == "completed" && ft.status == "deleted" {
+                return;
+            }
             self.by_name.insert(ft.name.clone(), ft);
             return;
         }
@@ -136,7 +140,7 @@ impl FileTransferTracker {
         let pos = self
             .order
             .iter()
-            .position(|n| matches!(status(n), Some("completed" | "checked")));
+            .position(|n| matches!(status(n), Some("completed" | "checked" | "deleted")));
         if let Some(i) = pos {
             let name = self.order.remove(i);
             self.by_name.remove(&name);
@@ -192,7 +196,7 @@ impl FileTransferTracker {
             out.push(ft.clone());
             match ft.status.as_str() {
                 "transferring" | "checking" => active += 1,
-                "completed" | "checked" => completed += 1,
+                "completed" | "checked" | "would-copy" => completed += 1,
                 "failed" => failed += 1,
                 "pending" => pending_named += 1,
                 _ => {}
@@ -271,9 +275,13 @@ pub fn ingest_json_log_line(line: &str, s: &mut SyncStats, track: &mut FileTrans
     if entry.object.is_empty() {
         return;
     }
-    s.current_file = entry.object.clone();
     let msg = entry.msg.to_lowercase();
     let level = entry.level.to_lowercase();
+    // Folders are not rows of the file list; only what went wrong with one is.
+    if level != "error" && msg.contains("director") {
+        return;
+    }
+    s.current_file = entry.object.clone();
 
     let mut ft = FileTransfer {
         name: entry.object.clone(),
@@ -285,6 +293,16 @@ pub fn ingest_json_log_line(line: &str, s: &mut SyncStats, track: &mut FileTrans
         ft.status = "failed".into();
         ft.error = entry.msg.clone();
         ft.progress = 0.0;
+    } else if msg.contains("--dry-run") {
+        // A preview: nothing was done, so nothing may read as done.
+        ft.status = if msg.starts_with("skipped delete") {
+            "would-delete".into()
+        } else {
+            "would-copy".into()
+        };
+    } else if msg.starts_with("deleted") {
+        ft.status = "deleted".into();
+        ft.progress = 100.0;
     } else if msg.contains("check") {
         if msg.contains("ok") || msg.contains("identical") {
             ft.status = "checked".into();
@@ -820,5 +838,42 @@ mod tests {
     #[test]
     fn unix_now_is_recent() {
         assert!(unix_now() > 1_700_000_000);
+    }
+
+    #[test]
+    fn a_deleted_file_is_not_reported_as_copied() {
+        let mut stats = SyncStats::default();
+        let mut track = FileTransferTracker::default();
+        // As rclone 1.76 logs a mirror, a move and a preview.
+        for line in [
+            r#"{"level":"info","msg":"Copied (server-side copy)","size":2,"object":"a","objectType":"*local.Object"}"#,
+            r#"{"level":"info","msg":"Deleted","object":"old.txt","objectType":"*local.Object"}"#,
+            r#"{"level":"info","msg":"Removing directory","object":"sub","objectType":"string"}"#,
+            r#"{"level":"info","msg":"Set directory modification time (using DirSetModTime)","object":"Đà Lạt","objectType":"*local.Directory"}"#,
+            r#"{"level":"info","msg":"Copied (new)","size":1,"object":"moved.txt","objectType":"*local.Object"}"#,
+            r#"{"level":"info","msg":"Deleted","object":"moved.txt","objectType":"*local.Object"}"#,
+            r#"{"level":"notice","msg":"Skipped copy as --dry-run is set (size 2)","size":2,"object":"new.txt","objectType":"*local.Object"}"#,
+            r#"{"level":"notice","msg":"Skipped delete as --dry-run is set (size 2)","size":2,"object":"extra.txt","objectType":"*local.Object"}"#,
+            r#"{"level":"notice","msg":"Skipped set directory modtime as --dry-run is set","object":"d","objectType":"*local.Directory"}"#,
+        ] {
+            ingest_json_log_line(line, &mut stats, &mut track);
+        }
+        let got: Vec<(String, String)> = track
+            .snapshot(0)
+            .into_iter()
+            .map(|f| (f.name, f.status))
+            .collect();
+        let want = [
+            ("a", "completed"),
+            ("old.txt", "deleted"),
+            // A move removes the source after copying: the file arrived.
+            ("moved.txt", "completed"),
+            ("new.txt", "would-copy"),
+            ("extra.txt", "would-delete"),
+        ];
+        assert_eq!(
+            got,
+            want.map(|(n, s)| (n.to_string(), s.to_string())).to_vec()
+        );
     }
 }

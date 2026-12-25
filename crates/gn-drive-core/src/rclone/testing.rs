@@ -32,6 +32,8 @@ pub struct Response {
     /// After emitting all lines, block until the token is cancelled
     /// (safety timeout 5s), then exit with `-15` like a SIGTERM'd child.
     pub hang_until_cancelled: bool,
+    /// How long a cancelled child takes to exit, as a real rclone does.
+    pub linger: Duration,
 }
 
 impl Response {
@@ -58,6 +60,10 @@ impl Response {
     }
     pub fn hang_until_cancelled(mut self) -> Self {
         self.hang_until_cancelled = true;
+        self
+    }
+    pub fn linger(mut self, time: Duration) -> Self {
+        self.linger = time;
         self
     }
     fn joined(&self, kind: StreamKind) -> String {
@@ -270,6 +276,7 @@ impl RcloneRunner for FakeRunner {
             while !cancelled() && start.elapsed() < Duration::from_secs(5) {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            std::thread::sleep(r.linger);
             return Ok(-15);
         }
         if cancelled() {

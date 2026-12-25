@@ -481,6 +481,10 @@ impl Inner {
         busy_key: &str,
         profile: Profile,
     ) -> Result<String, SyncEngineError> {
+        // Flows, boards and profiles all start here.
+        if is_whole_disk(&profile.from) || is_whole_disk(&profile.to) {
+            return Err(SyncEngineError::TaskFailed(WHOLE_DISK.into()));
+        }
         {
             let mut g = self.active.lock();
             if g.busy.contains(busy_key) {
@@ -666,6 +670,8 @@ impl Inner {
             let state = "completed";
             task.set_status(state);
             task.set_ended_at(ended_at);
+            // Files listed before the run and never sent were already in step.
+            last_stats.file_transfers.retain(|f| f.status != "pending");
             let notice = result.as_ref().map_or("", |r| r.notice.as_str());
             self.save_history(&history_done(
                 &task,
@@ -1004,6 +1010,31 @@ pub fn profile_flags(p: &Profile) -> ProfileFlags {
     f
 }
 
+const WHOLE_DISK: &str = "A folder of this sync is not chosen, or is the whole disk (/). \
+    Choose a folder, then run it again.";
+
+/// Whether a local path is the root of this computer. An unset folder is stored
+/// as "/", and a mirror onto it would delete across the whole disk.
+fn is_whole_disk(path: &str) -> bool {
+    // `name:` is a remote; a colon after the first "/" belongs to a file name.
+    let remote = path
+        .split('/')
+        .next()
+        .is_some_and(|first| first.contains(':'));
+    if remote || !path.starts_with('/') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => depth = depth.saturating_sub(1),
+            _ => depth += 1,
+        }
+    }
+    depth == 0
+}
+
 /// Why rclone failed, from its `--use-json-log` stderr: the first error line,
 /// else the closing `Failed to …` notice. `None` when it logged neither.
 fn rclone_reason(stderr: &str) -> Option<String> {
@@ -1015,7 +1046,8 @@ fn rclone_reason(stderr: &str) -> Option<String> {
         let msg = strip_ansi(v["msg"].as_str().unwrap_or(""));
         resync |= msg.contains("Must run --resync");
         let text = trim_ws(msg.lines().next().unwrap_or("")).to_string();
-        if text.is_empty() {
+        // rclone's wrapper around the real reason, which a later line carries.
+        if text.is_empty() || text == "Fatal error received - not attempting retries" {
             continue;
         }
         if first_error.is_none() && matches!(v["level"].as_str(), Some("error" | "critical")) {
@@ -1381,6 +1413,45 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_disk_is_never_a_side_of_a_sync() {
+        let (_d, store, fake, sync, _bus) = engine();
+        sync.start();
+        // An unset local folder is stored and run as "/". A mirror from a cloud
+        // folder onto it would delete across the whole computer.
+        for (from, to) in [
+            ("cloud:photos", "/"),
+            ("/", "cloud:"),
+            ("/tmp/a", "//./"),
+            ("/tmp/..", "cloud:x"),
+        ] {
+            for action in ["push", "pull", "bi", "bi-resync", "copy", "move"] {
+                let got = sync.start_path_sync(action, "k", from, to, None);
+                assert!(
+                    matches!(&got, Err(SyncEngineError::TaskFailed(m)) if m.contains("whole disk")),
+                    "{action} {from} -> {to}: {got:?}"
+                );
+            }
+        }
+        // A saved profile goes the same way.
+        let mut p = Profile {
+            name: "root".into(),
+            from: "cloud:photos".into(),
+            to: "/".into(),
+            direction: "push".into(),
+            ..Profile::default()
+        };
+        store.save_profile(&mut p).unwrap();
+        assert!(sync.start_sync("push", "root").is_err());
+        assert!(fake.calls_for("sync").is_empty());
+        // The root of a remote is a folder of that account, not of this disk.
+        let id = sync
+            .start_path_sync("push", "ok", "cloud:", "/tmp/gnd-ok", None)
+            .unwrap();
+        sync.wait_task(&id, &|| false).unwrap();
+        sync.stop();
+    }
+
+    #[test]
     fn path_sync_uses_busy_key_as_profile_name() {
         let (_d, _store, fake, sync, _bus) = engine();
         sync.start();
@@ -1426,6 +1497,16 @@ mod tests {
         assert_eq!(
             rclone_reason(file).unwrap(),
             "d/two.txt: Failed to copy: permission denied"
+        );
+        // rclone's own wrapper says nothing; the notice after it has the reason.
+        let fatal = concat!(
+            r#"{"level":"error","msg":"Fatal error received - not attempting retries"}"#,
+            "\n",
+            r#"{"level":"notice","msg":"Failed to sync: can't sync or move files on overlapping remotes"}"#,
+        );
+        assert_eq!(
+            rclone_reason(fatal).unwrap(),
+            "Failed to sync: can't sync or move files on overlapping remotes"
         );
         assert_eq!(rclone_reason("boom\nplain text"), None);
     }

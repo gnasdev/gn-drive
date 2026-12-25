@@ -258,6 +258,18 @@ fn apply_sync(flows: &mut HashMap<String, FlowRuntime>, ev: &BusEvent) {
         return;
     };
     let fr = flows.entry(flow_id).or_default();
+    // `sync:completed` carries only totals: keep the run's counts and file list.
+    let prog = match (ev, &fr.sync) {
+        (BusEvent::SyncCompleted(_), Some(last)) if last.task_id == prog.task_id => {
+            SyncProgressEvent {
+                state: prog.state,
+                transferred: prog.transferred,
+                errors: prog.errors,
+                ..last.clone()
+            }
+        }
+        _ => prog,
+    };
     if !op_id.is_empty() {
         let op = fr.ops.entry(op_id).or_default();
         if !prog.state.is_empty() {
@@ -401,6 +413,35 @@ mod tests {
         let s = h.snapshot();
         assert_eq!(s.revision, 0);
         assert!(s.flows.is_empty());
+        h.close();
+    }
+
+    #[test]
+    fn a_finished_run_keeps_its_file_list() {
+        let (bus, h) = hub_with_bus();
+        h.on_event(&BusEvent::SyncProgress(SyncProgressEvent {
+            task_id: "t1".into(),
+            profile_id: "f:o".into(),
+            state: "completed".into(),
+            files_transferred: 2,
+            total_files: 2,
+            deletes: 1,
+            transfers: vec![FileTransfer {
+                name: "old.txt".into(),
+                status: "deleted".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        // The event that follows carries only totals.
+        h.on_event(&BusEvent::sync_completed("t1", "f:o", "push", 1, 99, 0));
+        let snap = h.snapshot();
+        let sync = snap.flows[0].sync.as_ref().unwrap();
+        assert_eq!((sync.files_transferred, sync.total_files), (2, 2));
+        assert_eq!(sync.deletes, 1);
+        assert_eq!(sync.transfers.len(), 1);
+        assert_eq!(sync.transferred, 99);
+        drop(bus);
         h.close();
     }
 

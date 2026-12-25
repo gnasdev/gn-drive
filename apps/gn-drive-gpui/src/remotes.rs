@@ -376,7 +376,8 @@ fn remote_row(
                 .items_center()
                 .gap_2()
                 .child(
-                    div().flex_1().min_w(px(0.)).text_sm().child(
+                    // Wide enough to read: the buttons wrap below a narrow card.
+                    div().flex_1().min_w(px(128.)).text_sm().child(
                         crate::text::clip(
                             SharedString::from(format!("remote-name-{name}")),
                             name.clone(),

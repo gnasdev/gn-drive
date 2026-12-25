@@ -352,6 +352,17 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Do not replace a destination file that is newer.",
         "Không thay file ở đích nếu nó mới hơn.",
     ),
+    ("Deleted", "Đã xoá"),
+    ("Would copy", "Sẽ chép"),
+    ("Would delete", "Sẽ xoá"),
+    ("Listing files", "Đang liệt kê file"),
+    ("Comparing files", "Đang so sánh file"),
+    ("Copying files", "Đang chép file"),
+    ("Trying again", "Đang thử lại"),
+    (
+        "Nothing to copy or delete.",
+        "Không có gì cần chép hay xoá.",
+    ),
     ("Done", "Xong"),
     ("Done · {1}", "Xong · {1}"),
     (
@@ -872,12 +883,12 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "1 chiều — chép thay đổi trái → phải",
     ),
     (
-        "Push: copy changes from the left folder to the right. Deletions on the left are mirrored on the right.",
-        "1 chiều: chép thay đổi từ thư mục trái sang phải. Xoá bên trái cũng xoá bên phải.",
+        "Push: make the right folder match the left one. Files that are only in the right folder are deleted.",
+        "1 chiều: làm thư mục phải giống thư mục trái. File chỉ có ở thư mục phải sẽ bị xoá.",
     ),
     (
-        "Push: copy changes from {from} to {to}. Deletions are mirrored.",
-        "1 chiều: chép thay đổi từ {from} sang {to}. Việc xoá cũng được áp dụng.",
+        "Push: make {to} match {from}. Files that are only in {to} are deleted.",
+        "1 chiều: làm {to} giống {from}. File chỉ có ở {to} sẽ bị xoá.",
     ),
     ("Re-sync", "Đồng bộ lại"),
     (
