@@ -1452,18 +1452,11 @@ impl Dispatcher {
 
     /// Overlay known keys of `d` onto a default profile (unknown keys ignored,
     /// exactly like the Swift merge).
+    /// Unknown keys are ignored and missing ones keep their default. The whole
+    /// object goes to serde: a list of known keys taken from a default profile
+    /// would lack every unset option, the delete limit among them.
     fn parse_profile(d: &Map<String, Value>) -> Result<Profile, RpcError> {
-        let Value::Object(mut merged) =
-            serde_json::to_value(Profile::default()).unwrap_or(Value::Null)
-        else {
-            return Err(RpcError::new("invalid_params", "invalid profile"));
-        };
-        for (k, v) in d {
-            if merged.contains_key(k) {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-        serde_json::from_value::<Profile>(Value::Object(merged))
+        serde_json::from_value::<Profile>(Value::Object(d.clone()))
             .map_err(|e| RpcError::new("invalid_params", format!("invalid profile: {e}")))
     }
 

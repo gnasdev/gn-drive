@@ -555,7 +555,120 @@ fn flows_execute_stop_errors() {
     assert_eq!(f.code("flows.execute", json!({})), "invalid_params");
 }
 
+#[test]
+fn a_running_flow_cannot_be_changed_or_deleted() {
+    let f = fixture();
+    f.runner
+        .on(&["sync"], Response::new().hang_until_cancelled());
+    let op = json!({"id": "O1", "sourcePath": "/tmp/a", "targetPath": "/tmp/b", "action": "push"});
+    f.ok(
+        "flows.save",
+        json!({"flow": {"id": "R", "name": "run", "operations": [op]}}),
+    );
+    let before = f.ok("flows.get", json!({"id": "R"}));
+    f.ok("flows.execute", json!({"id": "R"}));
+    for (method, params) in [
+        ("flows.save", json!({"flow": {"id": "R", "name": "other"}})),
+        ("flows.delete", json!({"id": "R"})),
+        ("operations.create", json!({"flowID": "R", "operation": {}})),
+        (
+            "operations.update",
+            json!({"flowID": "R", "operationID": "O1", "patch": {"targetPath": "/"}}),
+        ),
+        (
+            "operations.delete",
+            json!({"flowID": "R", "operationID": "O1"}),
+        ),
+        (
+            "operations.reorder",
+            json!({"flowID": "R", "operationIDs": ["O1"]}),
+        ),
+    ] {
+        assert_eq!(f.code(method, params), "flow_busy", "{method}");
+    }
+    assert_eq!(f.ok("flows.get", json!({"id": "R"})), before);
+    f.ok("flows.stop", json!({"id": "R"}));
+    poll(5000, || f.d.handle("flows.delete", json!({"id": "R"})).ok())
+        .expect("delete after the run stopped");
+}
+
 // MARK: - Profiles, schedules, sync
+
+/// Listed by hand on purpose: a method that slips out of the lock gate, or an
+/// auth change that leaves data open, has to fail here.
+#[test]
+fn while_locked_no_method_reads_or_changes_data() {
+    let f = fixture();
+    f.ok("auth.setup", json!({"password": "testpass"}));
+    f.ok("auth.lock", json!({}));
+    let before = f.runner.calls().len();
+    for method in [
+        "flows.list",
+        "flows.get",
+        "flows.create",
+        "flows.save",
+        "flows.delete",
+        "flows.execute",
+        "flows.stop",
+        "operations.create",
+        "operations.update",
+        "operations.delete",
+        "operations.reorder",
+        "runtime.snapshot",
+        "runtime.tasks",
+        "remotes.list",
+        "remotes.add",
+        "remotes.test",
+        "remotes.delete",
+        "remotes.oauth.start",
+        "remotes.oauth.complete",
+        "remotes.oauth.cancel",
+        "fs.list",
+        "profiles.list",
+        "profiles.get",
+        "profiles.save",
+        "profiles.delete",
+        "schedules.list",
+        "sync.profile",
+        "sync.stop",
+        "boards.list",
+        "boards.get",
+        "boards.save",
+        "boards.delete",
+        "boards.execute",
+        "boards.stop",
+        "boards.status",
+        "history.list",
+        "history.stats",
+        "history.clear",
+    ] {
+        let params = json!({"name": "x", "id": "x", "profile": "x", "path": "/", "taskID": "x"});
+        assert_eq!(f.code(method, params), "locked", "{method}");
+    }
+    assert_eq!(f.runner.calls().len(), before, "rclone ran while locked");
+
+    // A wrong password opens nothing.
+    f.err("auth.unlock", json!({"password": "not-it"}));
+    assert_eq!(f.code("history.list", json!({})), "locked");
+}
+
+#[test]
+fn a_saved_profile_keeps_every_optional_setting() {
+    let f = fixture();
+    let limits = json!({
+        "maxDelete": 5, "maxDepth": 3, "multiThreadStreams": 2,
+        "retries": 4, "lowLevelRetries": 6, "tpsLimit": 2.5,
+    });
+    let mut profile = json!({"name": "limits", "from": "/a", "to": "/b", "direction": "push"});
+    for (k, v) in limits.as_object().unwrap() {
+        profile[k] = v.clone();
+    }
+    f.ok("profiles.save", json!({"profile": profile}));
+    let got = f.ok("profiles.get", json!({"name": "limits"}));
+    for (k, v) in limits.as_object().unwrap() {
+        assert_eq!(got["profile"][k], *v, "{k}");
+    }
+}
 
 #[test]
 fn profile_and_sync_round_trip() {
