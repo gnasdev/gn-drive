@@ -12,7 +12,7 @@ use crate::store::{Store, StoreError};
 use crate::sync_engine::{FlowExecutor, SyncEngine, SyncEngineError};
 use parking_lot::Mutex;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -145,11 +145,21 @@ impl FlowEngine {
     /// Begin sequential execution in the background (Swift `execute`).
     /// The returned handle completes when the flow has finished.
     pub fn start(self: &Arc<Self>, flow_id: &str) -> Result<JoinHandle<()>, FlowEngineError> {
+        self.start_confirmed(flow_id, HashSet::new())
+    }
+
+    /// [`Self::start`] after the person confirmed that these operations may
+    /// empty their target. For this run only.
+    pub fn start_confirmed(
+        self: &Arc<Self>,
+        flow_id: &str,
+        empty_sources: HashSet<String>,
+    ) -> Result<JoinHandle<()>, FlowEngineError> {
         let (f, sync) = self.begin(flow_id)?;
         let me = self.clone();
         Ok(std::thread::Builder::new()
             .name(format!("flow-{flow_id}"))
-            .spawn(move || me.run(&f, &sync))
+            .spawn(move || me.run(&f, &sync, &empty_sources))
             .expect("spawn flow thread"))
     }
 
@@ -158,7 +168,7 @@ impl FlowEngine {
     /// for pre-run failures.
     pub fn execute(&self, flow_id: &str) -> Result<(), FlowEngineError> {
         let (f, sync) = self.begin(flow_id)?;
-        self.run(&f, &sync);
+        self.run(&f, &sync, &HashSet::new());
         Ok(())
     }
 
@@ -184,8 +194,8 @@ impl FlowEngine {
             .unwrap_or(false)
     }
 
-    fn run(&self, f: &crate::models::Flow, sync: &SyncEngine) {
-        let final_status = self.run_ops(f, sync);
+    fn run(&self, f: &crate::models::Flow, sync: &SyncEngine, empty_sources: &HashSet<String>) {
+        let final_status = self.run_ops(f, sync, empty_sources);
         {
             let mut st = self.state.lock();
             st.runs.remove(&f.id);
@@ -199,7 +209,12 @@ impl FlowEngine {
         );
     }
 
-    fn run_ops(&self, f: &crate::models::Flow, sync: &SyncEngine) -> &'static str {
+    fn run_ops(
+        &self,
+        f: &crate::models::Flow,
+        sync: &SyncEngine,
+        empty_sources: &HashSet<String>,
+    ) -> &'static str {
         for op in &f.operations {
             if self.is_cancelled(&f.id) {
                 return "cancelled";
@@ -213,7 +228,15 @@ impl FlowEngine {
             self.publish(&f.id, &op.id, "running", "");
 
             let busy_key = format!("{}:{}", f.id, op.id);
-            let task_id = match sync.start_path_sync(&action, &busy_key, &from, &to, Some(opts)) {
+            let started = sync.start_path_sync(
+                &action,
+                &busy_key,
+                &from,
+                &to,
+                Some(opts),
+                empty_sources.contains(&op.id),
+            );
+            let task_id = match started {
                 Ok(id) => id,
                 Err(e) => {
                     self.log.error(

@@ -189,6 +189,11 @@ impl Drop for RuntimeHub {
 fn apply_flow(flows: &mut HashMap<String, FlowRuntime>, fe: &FlowExecutionEvent) {
     let fr = flows.entry(fe.flow_id.clone()).or_default();
     let soft = fe.status == "cancelled" || fe.status == "cancelling";
+    if fe.op_id.is_empty() && fe.status == "running" {
+        // A new run: what stopped the last one is no longer true.
+        fr.last_error.clear();
+        fr.ops.values_mut().for_each(|op| op.last_error.clear());
+    }
     if !fe.op_id.is_empty() {
         let op = fr.ops.entry(fe.op_id.clone()).or_default();
         op.status = fe.status.clone();

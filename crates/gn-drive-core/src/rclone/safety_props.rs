@@ -156,6 +156,8 @@ impl Pair {
             source,
             dest,
             profile: Some(profile),
+            // Some trees have files on the target only.
+            allow_empty_source: true,
             ..SyncConfig::default()
         };
         if let Err(e) = self.client.sync(&cfg, None, None) {

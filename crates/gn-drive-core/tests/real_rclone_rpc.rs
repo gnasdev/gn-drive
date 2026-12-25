@@ -277,3 +277,253 @@ fn an_action_that_is_not_offered_is_refused_before_anything_runs() {
     }
     assert_eq!((tree(&a), tree(&b)), (files(SOURCE), files(TARGET)));
 }
+
+// ---- Nothing is deleted that nobody asked for ------------------------------
+
+impl App {
+    /// A flow with one connection; returns its last status and error.
+    fn run_flow(&self, id: &str, op: Value, confirm: Value) -> (String, String) {
+        let mut op = op;
+        op["id"] = json!("O");
+        self.ok(
+            "flows.save",
+            json!({"flow": {"id": id, "name": id, "operations": [op]}}),
+        );
+        self.ok(
+            "flows.execute",
+            json!({"id": id, "allowEmptySource": confirm}),
+        );
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let snap = self.ok("runtime.snapshot", json!({}));
+            let flows = snap["flows"].as_array().unwrap();
+            let flow = flows.iter().find(|f| f["id"] == id).cloned();
+            let flow = flow.unwrap_or_default();
+            let status = flow["status"].as_str().unwrap_or("").to_string();
+            if ["completed", "failed", "cancelled"].contains(&status.as_str())
+                && !self.container.flow_engine.is_running(id)
+            {
+                let error = flow["ops"][0]["lastError"].as_str().unwrap_or("");
+                return (status, error.to_string());
+            }
+            assert!(Instant::now() < end, "no end of run: {snap}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn remote(&self, name: &str, kind: &str, options: &str) {
+        let conf = self.tmp.path().join("config/rclone.conf");
+        let mut text = std::fs::read_to_string(&conf).unwrap_or_default();
+        text.push_str(&format!("\n[{name}]\ntype = {kind}\n{options}\n"));
+        std::fs::write(conf, text).unwrap();
+    }
+}
+
+#[test]
+fn an_empty_source_never_empties_the_target_unless_it_is_confirmed() {
+    let Some(app) = app() else { return };
+    for (i, action) in ["push", "pull"].into_iter().enumerate() {
+        let name = format!("e{i}");
+        let (a, b) = app.pair(&name);
+        let (from, to) = if action == "push" { (&a, &b) } else { (&b, &a) };
+        let kept = tree(to);
+        std::fs::remove_dir_all(from).unwrap();
+        // Folders without a file in them, as an unmounted volume or a lost
+        // download leaves them.
+        std::fs::create_dir_all(from.join("empty/inside")).unwrap();
+        app.profile(&name, &a, &b, json!({}));
+        assert_eq!(app.run(&name, json!({"action": action})), "failed");
+        assert_eq!(tree(to), kept, "{action}");
+        let allowed = json!({"action": action, "allowEmptySource": true});
+        assert_eq!(app.run(&name, allowed), "completed");
+        assert_eq!(tree(to), files(&[]), "{action}: confirmed");
+    }
+}
+
+#[test]
+fn a_confirmation_counts_for_one_connection_and_one_run() {
+    let Some(app) = app() else { return };
+    let (a, b) = app.pair("once");
+    std::fs::remove_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&a).unwrap();
+    let op = json!({"sourcePath": a, "targetPath": b, "action": "push"});
+    for confirm in [Value::Null, json!([]), json!(["another"])] {
+        let (status, error) = app.run_flow("F", op.clone(), confirm);
+        assert_eq!(status, "failed");
+        assert!(error.contains("source folder is empty"), "{error}");
+        assert_eq!(tree(&b), files(TARGET));
+    }
+    let (status, error) = app.run_flow("F", op.clone(), json!(["O"]));
+    assert_eq!((status.as_str(), error.as_str()), ("completed", ""));
+    assert_eq!(tree(&b), files(&[]));
+    // The next run asks again.
+    put(&b, TARGET);
+    assert_eq!(app.run_flow("F", op, Value::Null).0, "failed");
+    assert_eq!(tree(&b), files(TARGET));
+}
+
+#[test]
+fn a_confirmed_empty_source_still_obeys_the_delete_limit() {
+    let Some(app) = app() else { return };
+    let (a, b) = app.pair("limit");
+    std::fs::remove_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&a).unwrap();
+    app.profile("limit", &a, &b, json!({"maxDelete": 1}));
+    // Within the limit or not, an empty source is asked about first.
+    assert_eq!(app.run("limit", json!({})), "failed");
+    assert_eq!(tree(&b), files(TARGET));
+    assert_eq!(
+        app.run("limit", json!({"allowEmptySource": true})),
+        "failed"
+    );
+    assert_eq!(tree(&b).len(), 1);
+}
+
+#[test]
+fn a_source_whose_files_are_all_filtered_out_counts_as_empty() {
+    let Some(app) = app() else { return };
+    let (a, b) = app.pair("rules");
+    // Only the target has a file these rules let through.
+    app.profile("rules", &a, &b, json!({"includedPaths": ["*.key"]}));
+    assert_eq!(app.run("rules", json!({})), "failed");
+    assert_eq!(tree(&b), files(TARGET));
+    // And here neither side has one: there is nothing to delete.
+    app.profile("rules", &a, &b, json!({"includedPaths": ["*.none"]}));
+    assert_eq!(app.run("rules", json!({})), "completed");
+    assert_eq!(tree(&b), files(TARGET));
+    // Excluded files are the ones to be deleted here.
+    let all = json!({"includedPaths": ["*.none"], "deleteExcluded": true});
+    app.profile("rules", &a, &b, all);
+    assert_eq!(app.run("rules", json!({})), "failed");
+    assert_eq!(tree(&b), files(TARGET));
+}
+
+#[test]
+fn an_empty_source_and_an_empty_target_is_no_reason_to_stop() {
+    let Some(app) = app() else { return };
+    let (a, b) = (app.tmp.path().join("n/a"), app.tmp.path().join("n/b"));
+    std::fs::create_dir_all(&a).unwrap();
+    app.profile("new", &a, &b, json!({}));
+    assert_eq!(app.run("new", json!({})), "completed");
+}
+
+/// rclone compares names, so it does not see any of these.
+#[test]
+fn a_source_inside_its_target_is_never_deleted() {
+    let Some(app) = app() else { return };
+    app.remote("disk", "local", "");
+    let sub = &[("sub/two.txt", "2"), ("one.txt", "1")];
+    let root = app.tmp.path().join("nest");
+    let link = app.tmp.path().join("link");
+    std::os::unix::fs::symlink(root.join("sub"), &link).unwrap();
+    let up = app.tmp.path().join("up");
+    std::os::unix::fs::symlink(&root, &up).unwrap();
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    for (from, to) in [
+        (path(&link), path(&root)),
+        (path(&link) + "/", path(&root) + "/"),
+        (path(&root.join("sub")), path(&up)),
+        (path(&root), path(&link)),
+        (format!("disk:{}/sub", path(&root)), path(&root)),
+        (path(&root.join("sub")), path(&root)),
+        (path(&root.join("SUB")), path(&root)),
+    ] {
+        for action in ["push", "pull", "bi", "bi-resync"] {
+            put(&root, sub);
+            let (a, b) = (PathBuf::from(&from), PathBuf::from(&to));
+            app.profile("nest", &a, &b, json!({}));
+            let state = app.run("nest", json!({"action": action, "allowEmptySource": true}));
+            assert_eq!(state, "failed", "{action} {from} -> {to}");
+            assert_eq!(tree(&root), files(sub), "{action} {from} -> {to}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_depends_on_where_the_app_was_started_is_refused() {
+    let Some(app) = app() else { return };
+    app.remote("disk", "local", "");
+    app.remote("all", "alias", "remote = /");
+    let (a, _) = app.pair("rel");
+    // Each names the disk, or the working folder: "/" for an app opened from
+    // the Finder. All of them as the side that is only read here.
+    for odd in [
+        "~/x",
+        ".",
+        "..",
+        "docs",
+        "disk:",
+        "disk:x",
+        "disk:/",
+        "all:",
+        "/Volumes/..",
+        "/System/Volumes/Data",
+    ] {
+        app.profile("rel", Path::new(odd), &a, json!({"dryRun": true}));
+        let err = app
+            .d
+            .handle("sync.profile", json!({"profile": "rel", "wait": true}));
+        let err = err.unwrap_err();
+        assert_eq!(tree(&a), files(SOURCE), "{odd}");
+        let said = ["whole path", "whole disk"];
+        assert!(said.iter().any(|s| err.message.contains(s)), "{odd}: {err}");
+    }
+}
+
+#[test]
+fn a_schedule_with_an_unknown_action_runs_nothing() {
+    let Some(app) = app() else { return };
+    let (a, b) = app.pair("sched");
+    app.profile("sched", &a, &b, json!({}));
+    assert!(
+        app.container
+            .sync_engine
+            .start_sync("mirror", "sched")
+            .is_err()
+    );
+    assert_eq!((tree(&a), tree(&b)), (files(SOURCE), files(TARGET)));
+}
+
+/// The delete limit is a number of files, but rclone takes a percentage for a
+/// two-way run: 200 was an error, and 60 allowed more than no limit at all.
+#[test]
+fn a_delete_limit_never_loosens_a_two_way_run() {
+    let Some(app) = app() else { return };
+    for limit in [3, 60, 95, 200] {
+        let name = format!("two{limit}");
+        let root = app.tmp.path().join(&name);
+        let (a, b) = (root.join("a"), root.join("b"));
+        for i in 0..10 {
+            put(&a, &[(&format!("{i}.txt"), "x")]);
+        }
+        std::fs::create_dir_all(&b).unwrap();
+        app.profile(&name, &a, &b, json!({"maxDelete": limit}));
+        assert_eq!(app.run(&name, json!({"action": "bi-resync"})), "completed");
+        for i in 0..9 {
+            std::fs::remove_file(a.join(format!("{i}.txt"))).unwrap();
+        }
+        let _ = app.run(&name, json!({"action": "bi"}));
+        assert_eq!(tree(&b).len(), 10, "limit {limit}");
+    }
+}
+
+/// The window offers a filter file. It was saved and never used, so a file it
+/// protects was deleted from the target.
+#[test]
+fn the_rules_of_a_filter_file_hold() {
+    let Some(app) = app() else { return };
+    let (a, b) = app.pair("filter");
+    let rules = app.tmp.path().join("rules.txt");
+    std::fs::write(&rules, "- keep/**\n").unwrap();
+    app.profile("filter", &a, &b, json!({"filterFromFile": rules}));
+    assert_eq!(app.run("filter", json!({})), "completed");
+    let mut want = files(SOURCE);
+    want.insert("keep/secret.key".into(), "key".into());
+    assert_eq!(tree(&b), want);
+    // A rules file that is gone stops the run.
+    std::fs::remove_file(&rules).unwrap();
+    put(&b, TARGET);
+    let before = tree(&b);
+    assert_eq!(app.run("filter", json!({})), "failed");
+    assert_eq!(tree(&b), before);
+}

@@ -130,6 +130,9 @@ pub struct SyncConfig {
     pub resync: bool,
     pub profile: Option<ProfileFlags>,
     pub stats_interval: String,
+    /// The person confirmed, for this one run, that a source without files
+    /// may empty the target.
+    pub allow_empty_source: bool,
 }
 
 impl Default for SyncConfig {
@@ -145,6 +148,7 @@ impl Default for SyncConfig {
             resync: false,
             profile: None,
             stats_interval: "1s".into(),
+            allow_empty_source: false,
         }
     }
 }
@@ -167,6 +171,8 @@ pub struct ProfileFlags {
     pub no_unicode_normalize: bool,
     pub includes: Vec<String>,
     pub excludes: Vec<String>,
+    /// A file with more include and exclude rules.
+    pub filter_from: String,
     pub multi_thread_streams: i64,
     pub buffer_size: String,
     pub retries: i64,

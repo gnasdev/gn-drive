@@ -5,12 +5,15 @@
 //! `board:execution` events.
 
 use crate::event_bus::{BusEvent, EventBus};
+use crate::flow_engine::FlowEngine;
 use crate::logger::Logger;
-use crate::models::{Board, BoardEdge, BoardNode};
+use crate::models::{Board, BoardEdge, BoardNode, JsonDict};
 use crate::rclone::{
     CancellationToken, ProfileFlags, RcloneAction, SyncClient, SyncConfig, SyncFailedError,
+    SyncResult, nested_by_name,
 };
 use crate::store::{Store, StoreError};
+use crate::sync_engine::profile_flags;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -129,10 +132,14 @@ impl BoardEngine {
     }
 
     /// Execute in the background; returns the run id.
+    ///
+    /// `allow_empty_source`: a person confirmed, for this run, that an edge
+    /// whose source has no files may empty its target.
     pub fn execute(
         self: &Arc<Self>,
         board_id: &str,
         stop_on_error: bool,
+        allow_empty_source: bool,
     ) -> Result<String, BoardEngineError> {
         let (store, sync) = self.configured()?;
         let b = Self::load(&store, board_id)?;
@@ -162,7 +169,11 @@ impl BoardEngine {
         std::thread::Builder::new()
             .name(format!("board-{board_id}"))
             .spawn(move || {
-                let res = me.run_board(&b, sync.as_ref(), &token, stop_on_error, None);
+                let how = Options {
+                    stop_on_error,
+                    allow_empty_source,
+                };
+                let res = me.run_board(&b, sync.as_ref(), &token, how, None);
                 let err = res.err();
                 if let Some(r) = me.runs.lock().get_mut(&board_id) {
                     r.done = true;
@@ -199,6 +210,7 @@ impl BoardEngine {
         &self,
         board_id: &str,
         stop_on_error: bool,
+        allow_empty_source: bool,
         on_progress: EdgeProgress<'_>,
     ) -> Result<(), BoardEngineError> {
         let (store, sync) = self.configured()?;
@@ -207,7 +219,10 @@ impl BoardEngine {
             &b,
             sync.as_ref(),
             &CancellationToken::new(),
-            stop_on_error,
+            Options {
+                stop_on_error,
+                allow_empty_source,
+            },
             Some(on_progress),
         )
     }
@@ -229,12 +244,18 @@ impl BoardEngine {
         b: &Board,
         sync: &dyn SyncClient,
         token: &CancellationToken,
-        stop_on_error: bool,
+        how: Options,
         on_progress: Option<EdgeProgress<'_>>,
     ) -> Result<(), BoardEngineError> {
         let node_by_id: HashMap<&str, &BoardNode> =
             b.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        // All of them first: half a board is worse than none.
+        for edge in &b.edges {
+            edge_config(edge).map_err(BoardEngineError::Failed)?;
+        }
         let layers = Self::topo_layers(&b.nodes, &b.edges)?;
+        // Places an edge that failed, or was skipped, should have filled.
+        let mut unfinished: Vec<String> = Vec::new();
         let total = b.edges.len();
         let mut base = 0usize;
         let mut first_err: Option<String> = None;
@@ -261,12 +282,33 @@ impl BoardEngine {
                     .enumerate()
                     .map(|(i, (edge, src, dst))| {
                         let idx = base + i + 1;
+                        let (reads, _) = flow_of(edge, src, dst);
+                        // A mirror of a folder that is only half there would
+                        // delete the rest on its target.
+                        let skip = reads
+                            .iter()
+                            .any(|r| unfinished.iter().any(|u| nested_by_name(r, u)));
                         scope.spawn(move || {
                             if token.is_cancelled() {
                                 return None;
                             }
-                            self.publish(&b.id, &edge.source_id, &edge.id, "running", &edge.action);
-                            let r = Self::run_edge(sync, edge, src, dst, Some(token));
+                            let r = if skip {
+                                Err(SyncFailedError {
+                                    result: SyncResult::default(),
+                                    message: EDGE_SKIPPED.into(),
+                                    cancelled: false,
+                                })
+                            } else {
+                                self.publish(
+                                    &b.id,
+                                    &edge.source_id,
+                                    &edge.id,
+                                    "running",
+                                    &edge.action,
+                                );
+                                let allow = how.allow_empty_source;
+                                Self::run_edge(sync, edge, src, dst, allow, Some(token))
+                            };
                             // A sync that was cancelled (stop, or the token
                             // firing mid-transfer) aborts the board run. It is
                             // not an edge failure.
@@ -308,7 +350,9 @@ impl BoardEngine {
                     None => cancelled = true,
                     Some(Ok(())) => {}
                     Some(Err(e)) => {
-                        if stop_on_error {
+                        let (edge, src, dst) = resolved[i];
+                        unfinished.extend(flow_of(edge, src, dst).1);
+                        if how.stop_on_error {
                             return Err(BoardEngineError::Failed(format!(
                                 "board: stopped at edge {}: {}",
                                 resolved[i].0.id, e
@@ -346,16 +390,20 @@ impl BoardEngine {
         edge: &BoardEdge,
         src: &BoardNode,
         dst: &BoardNode,
+        allow_empty_source: bool,
         token: Option<&CancellationToken>,
     ) -> Result<(), SyncFailedError> {
+        let (action, flags) = edge_config(edge).map_err(|message| SyncFailedError {
+            result: SyncResult::default(),
+            message,
+            cancelled: false,
+        })?;
         let cfg = SyncConfig {
-            action: RcloneAction::parse(&edge.action).unwrap_or(RcloneAction::Push),
+            action,
             source: node_path(src),
             dest: node_path(dst),
-            profile: Some(ProfileFlags {
-                transfers: 4,
-                ..Default::default()
-            }),
+            profile: Some(flags),
+            allow_empty_source,
             ..Default::default()
         };
         sync.sync(&cfg, None, token).map(|_| ())
@@ -394,6 +442,48 @@ impl BoardEngine {
             layers.push(layer.into_iter().map(|i| edges[i].clone()).collect());
         }
         Ok(layers)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Options {
+    stop_on_error: bool,
+    allow_empty_source: bool,
+}
+
+/// The start of what is said about an edge that was left out.
+const EDGE_SKIPPED: &str =
+    "skipped: an edge that fills its source did not finish, so nothing was copied or deleted";
+
+/// What an edge does and with which settings. An edge that cannot be read as
+/// it was meant does not run: taken for a plain push it would delete.
+fn edge_config(edge: &BoardEdge) -> Result<(RcloneAction, ProfileFlags), String> {
+    let action = RcloneAction::parse(&edge.action).ok_or_else(|| {
+        format!(
+            "board: edge {} has the unknown action \"{}\"; nothing was run",
+            edge.id, edge.action
+        )
+    })?;
+    let text = edge.sync_config.trim();
+    let settings: JsonDict = serde_json::from_str(if text.is_empty() { "{}" } else { text })
+        .map_err(|_| {
+            format!(
+                "board: the settings of edge {} cannot be read; nothing was run",
+                edge.id
+            )
+        })?;
+    let profile = FlowEngine::profile_from_sync_config(&settings);
+    Ok((action, profile_flags(&profile)))
+}
+
+/// `(the places an edge copies from, the places it changes)`.
+fn flow_of(edge: &BoardEdge, src: &BoardNode, dst: &BoardNode) -> (Vec<String>, Vec<String>) {
+    let (a, b) = (node_path(src), node_path(dst));
+    match RcloneAction::parse(&edge.action) {
+        Some(RcloneAction::Pull) => (vec![b], vec![a]),
+        Some(RcloneAction::Bi | RcloneAction::BiResync) => (vec![a.clone(), b.clone()], vec![a, b]),
+        Some(RcloneAction::Move) => (vec![a.clone()], vec![a, b]),
+        _ => (vec![a], vec![b]),
     }
 }
 
@@ -553,9 +643,10 @@ mod tests {
     }
 
     #[test]
-    fn run_edge_paths_and_default_action() {
+    fn run_edge_paths_and_a_missing_action() {
         let s = StubSync::default();
         let mut e = edge("e1", "", "");
+        e.action.clear();
         let src = BoardNode {
             remote_name: "r1".into(),
             path: "src".into(),
@@ -565,14 +656,18 @@ mod tests {
             path: "/local/dst".into(),
             ..node("n2")
         };
-        BoardEngine::run_edge(&s, &e, &src, &dst, None).unwrap();
-        e.action = String::new();
+        // Taken for a push, an edge nobody finished would delete.
+        let err = BoardEngine::run_edge(&s, &e, &src, &dst, false, None).unwrap_err();
+        assert!(err.message.contains("unknown action"), "{err}");
+        assert!(s.calls.lock().is_empty());
+        e.action = "push".into();
+        BoardEngine::run_edge(&s, &e, &src, &dst, false, None).unwrap();
         let root = BoardNode {
             remote_name: "b".into(),
             path: "/".into(),
             ..node("n3")
         };
-        BoardEngine::run_edge(&s, &e, &src, &root, None).unwrap();
+        BoardEngine::run_edge(&s, &e, &src, &root, false, None).unwrap();
         let calls = s.calls.lock();
         assert_eq!(calls[0].source, "r1:src");
         assert_eq!(calls[0].dest, "/local/dst");
@@ -588,8 +683,15 @@ mod tests {
             fail_sources: vec!["/a".into()],
             ..Default::default()
         };
-        let e = BoardEngine::run_edge(&s, &edge("e", "a", "b"), &node("a"), &node("b"), None)
-            .unwrap_err();
+        let e = BoardEngine::run_edge(
+            &s,
+            &edge("e", "a", "b"),
+            &node("a"),
+            &node("b"),
+            false,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(e.to_string(), "boom /a");
     }
 
@@ -666,23 +768,26 @@ mod tests {
     #[test]
     fn not_configured_empty_missing_and_not_running() {
         let e = BoardEngine::new(Logger::quiet(), EventBus::new());
-        assert_eq!(e.execute("x", true), Err(BoardEngineError::NotConfigured));
+        assert_eq!(
+            e.execute("x", true, false),
+            Err(BoardEngineError::NotConfigured)
+        );
         assert_eq!(e.stop("x"), Err(BoardEngineError::NotRunning));
         assert!(e.status("x").is_none());
 
         let fx = fixture(StubSync::default());
         assert_eq!(
-            fx.eng.execute("empty", true),
+            fx.eng.execute("empty", true, false),
             Err(BoardEngineError::EmptyBoard)
         );
         assert_eq!(
-            fx.eng.execute("nope", true),
+            fx.eng.execute("nope", true, false),
             Err(BoardEngineError::Store(StoreError::NotFound))
         );
         assert_eq!(fx.eng.stop("b1"), Err(BoardEngineError::NotRunning));
         fx.eng.detach();
         assert_eq!(
-            fx.eng.execute("b1", true),
+            fx.eng.execute("b1", true, false),
             Err(BoardEngineError::NotConfigured)
         );
     }
@@ -692,7 +797,7 @@ mod tests {
         let fx = fixture(StubSync::default());
         let seen = Mutex::new(Vec::new());
         fx.eng
-            .execute_sync("b1", true, &|layer, idx, total, e, _s, _d, err| {
+            .execute_sync("b1", true, false, &|layer, idx, total, e, _s, _d, err| {
                 seen.lock()
                     .push((layer, idx, total, e.id.clone(), err.is_none()));
             })
@@ -725,7 +830,7 @@ mod tests {
         });
         let e = fx
             .eng
-            .execute_sync("b1", true, &|_, _, _, _, _, _, _| {})
+            .execute_sync("b1", true, false, &|_, _, _, _, _, _, _| {})
             .unwrap_err();
         assert_eq!(
             e,
@@ -744,7 +849,7 @@ mod tests {
         });
         let e = fx
             .eng
-            .execute_sync("b1", false, &|_, _, _, _, _, _, _| {})
+            .execute_sync("b1", false, false, &|_, _, _, _, _, _, _| {})
             .unwrap_err();
         assert_eq!(
             e,
@@ -763,7 +868,7 @@ mod tests {
     #[test]
     fn background_execute_completes_and_reports_status() {
         let fx = fixture(StubSync::default());
-        let run = fx.eng.execute("b1", true).unwrap();
+        let run = fx.eng.execute("b1", true, false).unwrap();
         let st = wait_status(&fx, "completed");
         assert_eq!(st.run_id, run);
         assert_eq!(st.board_id, "b1");
@@ -774,7 +879,7 @@ mod tests {
         assert_eq!(evs.last().unwrap().1, "completed");
         assert_eq!(evs.last().unwrap().0, "");
         // Finished runs can be started again.
-        fx.eng.execute("b1", true).unwrap();
+        fx.eng.execute("b1", true, false).unwrap();
     }
 
     #[test]
@@ -783,7 +888,7 @@ mod tests {
             fail_sources: vec!["/a".into()],
             ..Default::default()
         });
-        fx.eng.execute("b1", true).unwrap();
+        fx.eng.execute("b1", true, false).unwrap();
         let st = wait_status(&fx, "failed");
         assert_eq!(st.error, "board: stopped at edge e1: boom /a");
     }
@@ -794,9 +899,9 @@ mod tests {
             block_until_cancel: true,
             ..Default::default()
         });
-        fx.eng.execute("b1", true).unwrap();
+        fx.eng.execute("b1", true, false).unwrap();
         assert_eq!(
-            fx.eng.execute("b1", true),
+            fx.eng.execute("b1", true, false),
             Err(BoardEngineError::AlreadyRunning)
         );
         let t = Instant::now();

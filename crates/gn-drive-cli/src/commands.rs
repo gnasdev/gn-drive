@@ -13,7 +13,7 @@ use gn_drive_core::launchd::{LaunchdService, READY_WAIT, START_LOCKED, ServiceSc
 use gn_drive_core::logger::{LogMode, Logger};
 use gn_drive_core::models::{Profile, profile_direction};
 use gn_drive_core::paths::Paths;
-use gn_drive_core::rclone::{RcloneAction, RcloneClient, SyncConfig, SyncStats};
+use gn_drive_core::rclone::{EMPTY_SOURCE, RcloneAction, RcloneClient, SyncConfig, SyncStats};
 use gn_drive_core::self_update::{self, SelfUpdateError, UpdateOptions};
 use gn_drive_core::sync_engine::SyncEngine;
 use parking_lot::Mutex;
@@ -296,7 +296,9 @@ fn print_status(mgr: &LaunchdService, spec: &ServiceSpec) {
 // ---- sync ------------------------------------------------------------------
 
 pub fn sync(a: SyncArgs) -> CliResult {
-    let act = if a.dry_run {
+    // A preview of a pull is not one of a push. A two-way preview would need
+    // the state of an earlier run, so it shows what a push would do.
+    let act = if a.dry_run && a.action.starts_with("bi") {
         "dry-run".to_string()
     } else {
         a.action.clone()
@@ -308,7 +310,9 @@ pub fn sync(a: SyncArgs) -> CliResult {
     let store = app.store().ok_or_else(|| app_err("store not ready"))?;
     let p = store.get_profile(&a.profile)?;
     println!("→ {} sync: {} → {} (action={act})", p.name, p.from, p.to);
-    if p.dry_run {
+    if a.dry_run {
+        println!("  [preview, no actual changes will be made]");
+    } else if p.dry_run {
         println!("  [profile has dry_run=true, no actual changes will be made]");
     }
     let rclone = app
@@ -317,12 +321,13 @@ pub fn sync(a: SyncArgs) -> CliResult {
 
     let last = Mutex::new(SyncStats::default());
     let mut flags = SyncEngine::profile_flags(&p);
-    flags.dry_run = p.dry_run;
+    flags.dry_run = p.dry_run || a.dry_run;
     let cfg = SyncConfig {
         action,
         source: p.from.clone(),
         dest: p.to.clone(),
         profile: Some(flags),
+        allow_empty_source: a.allow_empty_source,
         ..SyncConfig::default()
     };
     let on_progress = |s: SyncStats| {
@@ -356,8 +361,17 @@ pub fn sync(a: SyncArgs) -> CliResult {
         Err(e) => {
             println!();
             println!("✗ sync failed: {e}");
-            Err(e.into())
+            Err(app_err(with_flag(&e.message)))
         }
+    }
+}
+
+/// The refusal of an empty source, with the way to run it all the same.
+fn with_flag(message: &str) -> String {
+    if message.contains(EMPTY_SOURCE) {
+        format!("{message} To run it anyway, add --allow-empty-source.")
+    } else {
+        message.to_string()
     }
 }
 
@@ -392,6 +406,7 @@ pub fn board(a: BoardArgs) -> CliResult {
     eng.execute_sync(
         &a.board_id,
         stop_on_error,
+        a.allow_empty_source,
         &|layer, idx, total, edge, src, dst, err| {
             let _g = out.lock();
             println!(
@@ -403,11 +418,13 @@ pub fn board(a: BoardArgs) -> CliResult {
                 dst.label
             );
             match err {
+                Some(e) if e.starts_with("skipped") => println!("  │   - edge {} {e}", edge.id),
                 Some(e) => println!("  │   ✗ edge {} failed: {e}", edge.id),
                 None => println!("  │   ✓ edge {} ok", edge.id),
             }
         },
-    )?;
+    )
+    .map_err(|e| app_err(with_flag(&e.to_string())))?;
     println!("✓ board {} executed successfully", b.id);
     Ok(())
 }

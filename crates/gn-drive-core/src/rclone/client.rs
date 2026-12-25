@@ -3,6 +3,7 @@
 //! Every process spawn goes through an [`RcloneRunner`]; [`ProcessRunner`] is
 //! the real one and tests inject [`super::testing::FakeRunner`].
 
+use super::places::{self, Use};
 use super::recovery::{self, Marker, ShortFile, Window, hex};
 use super::stats::{
     FileTransferTracker, MAX_TRACKED_FILES, ingest_json_log_line, parse_json_stats_line,
@@ -390,6 +391,43 @@ struct Compared {
     /// Edited while the unclean run was going: neither copy may be dropped.
     both: Vec<ShortFile>,
     only_from: Vec<String>,
+}
+
+/// rclone's own limit for a two-way run, in percent of the files.
+const TWO_WAY_MAX_DELETE: i64 = 50;
+
+/// The window offers to run it anyway when a run fails with exactly this.
+pub const EMPTY_SOURCE: &str = "The source folder is empty, so this run would delete everything in the destination. Nothing was changed.";
+const NO_SOURCE: &str = "The source folder was not found. Nothing was changed. If it is on another disk or a server, connect it, then run again.";
+const UNREADABLE: &str = "Nothing was changed: a folder could not be read.";
+const SAME_FOLDER: &str = "The two folders are the same, or one is inside the other. Nothing was changed. Choose two separate folders.";
+
+fn refused(message: String) -> SyncFailedError {
+    SyncFailedError {
+        result: SyncResult::default(),
+        message,
+        cancelled: false,
+    }
+}
+
+fn stopped_run() -> SyncFailedError {
+    SyncFailedError {
+        cancelled: true,
+        ..refused("cancelled".into())
+    }
+}
+
+/// The end of rclone's last line, which holds the cause: what comes before the
+/// last quoted name says which command and address it was.
+fn why(stderr: &str) -> &str {
+    let line = stderr.trim().lines().last().unwrap_or("");
+    let cause = line.rsplit("\": ").next().unwrap_or(line);
+    let cause = cause.split_once("CRITICAL: ").map_or(cause, |x| x.1);
+    cause.split_once("ERROR : ").map_or(cause, |x| x.1).trim()
+}
+
+fn is_no_folder(e: &RcloneError) -> bool {
+    e.to_string().contains("directory not found")
 }
 
 /// Shown when a run cannot tell which files an interrupted run cut short.
@@ -852,27 +890,25 @@ impl RcloneClient {
         self.log
             .debug("rclone sync", &[("action", cfg.action.as_str())]);
         let (src, dst) = resolve_endpoints(cfg).map_err(fail)?;
+        let used = self.folders(cfg, &src, &dst).map_err(refused)?;
         // Until the end of this function: the records below belong to the two
-        // places, not to the run.
-        let _pair = if cfg.profile.as_ref().is_some_and(|p| p.dry_run) {
-            None
-        } else {
-            let stopped = || token.is_some_and(|t| t.is_cancelled());
-            let waiting = || {
-                self.log
-                    .info("rclone: waiting for another run of the same two", &[]);
-            };
-            match recovery::lock_pair(&self.config_path, &src, &dst, stopped, waiting) {
-                Some(held) => held,
-                None => {
-                    return Err(SyncFailedError {
-                        result: SyncResult::default(),
-                        message: "cancelled".into(),
-                        cancelled: true,
-                    });
-                }
+        // places, not to the run, and no other run may write what this one
+        // reads or writes.
+        let stopped = || token.is_some_and(|t| t.is_cancelled());
+        let waiting = || {
+            self.log.info(
+                "rclone: waiting for another run that uses these folders",
+                &[],
+            );
+            if let Some(tell) = on_progress {
+                tell(SyncStats {
+                    stage: "waiting".into(),
+                    ..Default::default()
+                });
             }
         };
+        let _held =
+            places::hold(&self.config_path, &used, stopped, waiting).map_err(|()| stopped_run())?;
         if matches!(cfg.action, RcloneAction::Bi | RcloneAction::BiResync) {
             return self.bisync(cfg, args, &src, &dst, on_progress, token);
         }
@@ -880,6 +916,10 @@ impl RcloneClient {
             return self.execute(&args, on_progress, &pending_seed_path(cfg), token);
         };
         let (args, notice) = self.hold_back(cfg, args, from, to, token)?;
+        // Held back, it deletes nothing.
+        if args[0] == "sync" && !cfg.allow_empty_source {
+            self.refuse_empty_source(cfg, from, to, token)?;
+        }
         let mut result = if recovery::guarded_direction(cfg, &src, &dst).is_some() {
             self.guarded(cfg, &args, from, to, on_progress, token)
         } else {
@@ -887,6 +927,142 @@ impl RcloneClient {
         }?;
         result.notice = join_notices(notice, result.notice);
         Ok(result)
+    }
+
+    /// The folders a run reads and writes. Refuses the ones no run may use: a
+    /// path that depends on where the app was started, the whole disk, and two
+    /// sides where one is inside the other in a way rclone does not see.
+    fn folders(&self, cfg: &SyncConfig, src: &str, dst: &str) -> Result<Use, String> {
+        let at = |path: &str| {
+            places::resolve(&self.config_path, path).map_err(|places::Relative(p)| {
+                format!(
+                    "\"{p}\" is not a whole path. Write it from the first /, then run it again."
+                )
+            })
+        };
+        let (a, b) = (at(src)?, at(dst)?);
+        if places::whole_disk(&a) || places::whole_disk(&b) {
+            return Err(places::WHOLE_DISK.into());
+        }
+        let profile = cfg.profile.clone().unwrap_or_default();
+        let both_kept = matches!(cfg.action, RcloneAction::Copy | RcloneAction::Check);
+        // rclone sees nesting that the names show, and allows it when a filter
+        // keeps the two apart. It does not check a run that only copies, which
+        // is what a push or pull is after a broken run the other way.
+        let filtered =
+            !recovery::filter_flags(&profile, true).is_empty() && places::nested_by_name(src, dst);
+        if !both_kept && places::any_overlap(&a, &b) && !filtered {
+            return Err(SAME_FOLDER.into());
+        }
+        let mut used = Use::default();
+        let preview = profile.dry_run;
+        match cfg.action {
+            _ if preview => used.reads = [a, b].concat(),
+            RcloneAction::Check | RcloneAction::DryRun => used.reads = [a, b].concat(),
+            RcloneAction::Push | RcloneAction::Copy => (used.reads, used.writes) = (a, b),
+            RcloneAction::Pull => (used.reads, used.writes) = (b, a),
+            // A move deletes what it has copied.
+            RcloneAction::Move | RcloneAction::Bi | RcloneAction::BiResync => {
+                used.writes = [a, b].concat();
+            }
+        }
+        if !preview && !profile.backup_dir.is_empty() {
+            used.writes
+                .extend(at(&profile.backup_dir).unwrap_or_default());
+        }
+        Ok(used)
+    }
+
+    /// A mirror from a folder without files deletes everything on the other
+    /// side. That is what an unmounted volume, a lost download or a wrong
+    /// folder looks like, so it runs only if the person said so. The delete
+    /// limit is a separate rule and holds for a confirmed run too.
+    #[allow(clippy::result_large_err)]
+    fn refuse_empty_source(
+        &self,
+        cfg: &SyncConfig,
+        from: &str,
+        to: &str,
+        token: Option<&CancellationToken>,
+    ) -> Result<(), SyncFailedError> {
+        let profile = cfg.profile.clone().unwrap_or_default();
+        let unread = |e: RcloneError| match e {
+            RcloneError::Cancelled => stopped_run(),
+            RcloneError::RunFailed { stderr, .. } => {
+                let why = crate::rpc::error::sanitize(why(&stderr));
+                refused(format!("{UNREADABLE} {why}"))
+            }
+            e => refused(crate::rpc::error::sanitize(&format!("{UNREADABLE} {e}"))),
+        };
+        // The files the run itself would see.
+        let rules = recovery::filter_flags(&profile, true);
+        match self.has_files(from, rules.clone(), token) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) if is_no_folder(&e) => return Err(refused(NO_SOURCE.into())),
+            Err(e) => return Err(unread(e)),
+        }
+        let rules = if profile.delete_excluded {
+            let depth = ProfileFlags {
+                max_depth: profile.max_depth,
+                ..Default::default()
+            };
+            recovery::filter_flags(&depth, true)
+        } else {
+            rules
+        };
+        match self.has_files(to, rules, token) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(refused(EMPTY_SOURCE.into())),
+            Err(e) if is_no_folder(&e) => Ok(()),
+            Err(e) => Err(unread(e)),
+        }
+    }
+
+    /// Whether there is a file at any depth. Stops at the first one.
+    fn has_files(
+        &self,
+        path: &str,
+        rules: Vec<String>,
+        token: Option<&CancellationToken>,
+    ) -> Result<bool, RcloneError> {
+        let mut args = sv(&["lsf", path, "--recursive", "--files-only"]);
+        args.extend(rules);
+        args.extend(self.read_flags());
+        let enough = CancellationToken::new();
+        if let Some(token) = token {
+            let enough = enough.clone();
+            token.on_terminate(move || enough.cancel());
+        }
+        let (found, err) = (AtomicBool::new(false), Mutex::new(String::new()));
+        let code = self
+            .runner
+            .run_streaming(&args, Some(&enough), &|kind, line| match kind {
+                StreamKind::Stdout if !line.trim().is_empty() => {
+                    found.store(true, Ordering::SeqCst);
+                    enough.cancel();
+                }
+                StreamKind::Stdout => {}
+                StreamKind::Stderr => {
+                    let mut err = err.lock();
+                    err.push_str(line);
+                    err.push('\n');
+                }
+            });
+        if let Some(token) = token {
+            token.clear_terminate();
+            if token.is_cancelled() {
+                return Err(RcloneError::Cancelled);
+            }
+        }
+        if found.into_inner() {
+            return Ok(true);
+        }
+        match code {
+            Ok(0) => Ok(false),
+            Ok(_) => Err(run_failed("lsf", &truncate_string(&err.lock(), 500))),
+            Err(e) => Err(run_failed("lsf", &e.to_string())),
+        }
     }
 
     /// An interrupted run that wrote into `from` may have left files cut short
@@ -1639,11 +1815,14 @@ impl RcloneClient {
             RcloneAction::DryRun => sv(&["sync", &src, &dst, "--dry-run", "--update"]),
         };
         args.extend(base);
-        let profile = cfg.profile.clone().unwrap_or_default();
+        let mut profile = cfg.profile.clone().unwrap_or_default();
         args.extend(safety_flags(cfg.action, &profile));
-        if let Some(p) = &cfg.profile {
-            args.extend(Self::profile_to_flags(p));
+        if matches!(cfg.action, RcloneAction::Bi | RcloneAction::BiResync) {
+            // Two-way, rclone reads a percentage here and fails above 100. A
+            // limit someone set must not allow more than having set none.
+            profile.max_delete = profile.max_delete.min(TWO_WAY_MAX_DELETE);
         }
+        args.extend(Self::profile_to_flags(&profile));
         Ok(args)
     }
 
@@ -1701,6 +1880,9 @@ impl RcloneClient {
             .filter(|s| !s.is_empty())
         {
             kv(&mut f, "--exclude", exc);
+        }
+        if !p.filter_from.trim().is_empty() {
+            kv(&mut f, "--filter-from", p.filter_from.trim());
         }
         if p.multi_thread_streams > 0 {
             kv(
@@ -2733,6 +2915,84 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_folder_names_the_cause() {
+        let line = r#"2026/12/26 06:33:21 CRITICAL: Failed to create file system for "cloud:docs": read metadata failed: Propfind "http://127.0.0.1:1/docs": dial tcp 127.0.0.1:1: connect: connection refused"#;
+        assert_eq!(
+            why(line),
+            "dial tcp 127.0.0.1:1: connect: connection refused"
+        );
+        assert_eq!(
+            why("x\n2026/12/26 06:33:21 CRITICAL: no space\n"),
+            "no space"
+        );
+        assert_eq!(why(""), "");
+    }
+
+    /// One run writes `/x/b`; another that uses it, a folder in it or one
+    /// around it waits, and one that shares nothing does not.
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn a_run_waits_for_every_run_that_writes_a_folder_it_uses() {
+        let push = |from: &str, to: &str| SyncConfig {
+            action: RcloneAction::Push,
+            source: from.into(),
+            dest: to.into(),
+            ..Default::default()
+        };
+        let preview = |from: &str, to: &str| SyncConfig {
+            profile: Some(ProfileFlags {
+                dry_run: true,
+                ..Default::default()
+            }),
+            ..push(from, to)
+        };
+        for (second, waits) in [
+            (push("/x/b", "/x/c"), true),
+            (push("/x/b/in", "/x/c"), true),
+            (push("/y", "/x"), true),
+            (push("/x/c", "/x/a/in"), true),
+            (preview("/x/b", "/x/c"), true),
+            (push("/x/a", "/x/c"), false),
+            (push("/x/bb", "/x/c"), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new());
+            let c = Arc::new(guarded_client(&fake, dir.path()));
+            fake.on_once(&["sync"], Response::new().hang_until_cancelled());
+            let first = CancellationToken::new();
+            let a = {
+                let (c, token) = (c.clone(), first.clone());
+                std::thread::spawn(move || c.sync(&push("/x/a", "/x/b"), None, Some(&token)))
+            };
+            while fake.calls_for("sync").is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let said = Arc::new(AtomicBool::new(false));
+            let b = {
+                let (c, said, cfg) = (c.clone(), said.clone(), second.clone());
+                std::thread::spawn(move || {
+                    let tell = |s: SyncStats| {
+                        if s.stage == "waiting" {
+                            said.store(true, Ordering::SeqCst);
+                        }
+                    };
+                    c.sync(&cfg, Some(&tell), None)
+                })
+            };
+            let start = Instant::now();
+            while !b.is_finished() && start.elapsed() < Duration::from_millis(400) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let what = format!("{} -> {}", second.source, second.dest);
+            assert_eq!(b.is_finished(), !waits, "{what}");
+            assert_eq!(said.load(Ordering::SeqCst), waits, "{what}");
+            first.cancel();
+            assert!(a.join().unwrap().is_err());
+            b.join().unwrap().unwrap();
+        }
+    }
+
+    #[test]
     fn a_push_repairs_after_a_record_that_a_crash_left_empty() {
         let dir = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakeRunner::new());
@@ -3238,6 +3498,7 @@ mod tests {
             max_size: "1G".into(),
             exclude_if_present: ".nosync".into(),
             max_delete: 5,
+            filter_from: "rules.txt".into(),
             dry_run: true,
             no_unicode_normalize: true,
             includes: vec![" *.txt ".into(), "  ".into()],
@@ -3298,6 +3559,8 @@ mod tests {
             "*.txt",
             "--exclude",
             "tmp/**",
+            "--filter-from",
+            "rules.txt",
             "--multi-thread-streams",
             "2",
             "--buffer-size",

@@ -455,3 +455,207 @@ fn a_locked_app_syncs_nothing_from_the_command_line() {
         assert!(b.join("only-target.txt").exists() && !b.join("new.txt").exists());
     }
 }
+
+/// A board over folders `a`, `b`, `c`, … below the test's own folder. Each
+/// edge is `(from, to, action, settings)`.
+fn save_board(e: &Env, edges: &[(&str, &str, &str, &str)]) -> std::path::PathBuf {
+    use gn_drive_core::models::{Board, BoardEdge, BoardNode};
+    let root = e._tmp.path().join("board");
+    let mut names: Vec<&str> = edges.iter().flat_map(|x| [x.0, x.1]).collect();
+    names.sort_unstable();
+    names.dedup();
+    let board = Board {
+        id: "B".into(),
+        name: "B".into(),
+        nodes: names
+            .iter()
+            .map(|n| BoardNode {
+                id: n.to_string(),
+                path: root.join(n).to_string_lossy().into_owned(),
+                label: n.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        edges: edges
+            .iter()
+            .enumerate()
+            .map(|(i, (from, to, action, settings))| BoardEdge {
+                id: format!("e{i}"),
+                source_id: from.to_string(),
+                target_id: to.to_string(),
+                action: action.to_string(),
+                sync_config: settings.to_string(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let db = std::path::Path::new(&e.cfg).join("gn-drive.db");
+    let log = gn_drive_core::logger::Logger::quiet();
+    let store = gn_drive_core::store::Store::open(db.to_str().unwrap(), &log).unwrap();
+    store.save_board_graph(&board).unwrap();
+    root
+}
+
+#[test]
+fn a_preview_of_a_pull_is_not_a_preview_of_a_push() {
+    let e = env();
+    let log = e._tmp.path().join("args");
+    let script = format!("#!/bin/sh\necho \"$*\" >> {}\n", log.display());
+    std::fs::write(std::path::Path::new(&e.bin).join("rclone"), script).unwrap();
+    e.cmd()
+        .args(["profile", "add", "--name", "p", "--from", "/tmp/gnd-from"])
+        .args(["--to", "/tmp/gnd-to"])
+        .assert()
+        .success();
+    e.cmd()
+        .args(["sync", "pull", "--dry-run", "--profile", "p"])
+        .assert()
+        .success();
+    let args = std::fs::read_to_string(log).unwrap();
+    let run = args.lines().find(|l| l.starts_with("sync ")).unwrap();
+    assert!(run.starts_with("sync /tmp/gnd-to /tmp/gnd-from"), "{run}");
+    assert!(run.contains("--dry-run"), "{run}");
+}
+
+fn put(path: std::path::PathBuf) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "x").unwrap();
+}
+
+#[test]
+fn a_board_with_an_unknown_action_runs_nothing() {
+    let Some(rclone) = real_rclone_dir() else {
+        return;
+    };
+    for action in ["", "mirror", "Push"] {
+        let e = env();
+        // The good edge comes first and does not run either.
+        let root = save_board(&e, &[("a", "b", "push", "{}"), ("b", "c", action, "{}")]);
+        put(root.join("a/new"));
+        put(root.join("b/mine"));
+        put(root.join("c/mine"));
+        real_cmd(&e, &rclone)
+            .args(["board", "B"])
+            .assert()
+            .failure();
+        assert!(root.join("b/mine").exists(), "{action:?}");
+        assert!(root.join("c/mine").exists(), "{action:?}");
+    }
+}
+
+#[test]
+fn a_board_obeys_the_settings_of_an_edge() {
+    let Some(rclone) = real_rclone_dir() else {
+        return;
+    };
+    for (settings, ok) in [
+        (r#"{"dry_run": true}"#, true),
+        (r#"{"excludedPaths": ["mine*"]}"#, true),
+        ("{not json", false),
+    ] {
+        let e = env();
+        let root = save_board(&e, &[("a", "b", "push", settings)]);
+        put(root.join("a/new"));
+        put(root.join("b/mine1"));
+        put(root.join("b/mine2"));
+        let done = real_cmd(&e, &rclone).args(["board", "B"]).assert();
+        if ok {
+            done.success()
+        } else {
+            done.failure()
+        };
+        assert!(root.join("b/mine1").exists(), "{settings}");
+        assert!(root.join("b/mine2").exists(), "{settings}");
+    }
+    let e = env();
+    let root = save_board(&e, &[("a", "b", "push", r#"{"max_delete": 1}"#)]);
+    put(root.join("a/new"));
+    put(root.join("b/mine1"));
+    put(root.join("b/mine2"));
+    real_cmd(&e, &rclone)
+        .args(["board", "B"])
+        .assert()
+        .failure();
+    assert_eq!(std::fs::read_dir(root.join("b")).unwrap().count(), 2);
+}
+
+#[test]
+fn an_edge_after_a_failed_one_is_skipped() {
+    let Some(rclone) = real_rclone_dir() else {
+        return;
+    };
+    let e = env();
+    let edges = [
+        // Two files to delete, one allowed: `b` is left half done.
+        ("a", "b", "push", r#"{"max_delete": 1}"#),
+        ("b", "c", "push", "{}"),
+        ("c", "d", "push", "{}"),
+        ("x", "y", "push", "{}"),
+    ];
+    let root = save_board(&e, &edges);
+    for f in ["a/new", "b/1", "b/2", "c/mine", "d/mine", "x/new"] {
+        put(root.join(f));
+    }
+    real_cmd(&e, &rclone)
+        .args(["board", "B", "--no-stop-on-error"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("skipped"));
+    assert!(root.join("c/mine").exists());
+    assert!(root.join("d/mine").exists());
+    assert!(root.join("y/new").exists(), "an edge of its own still runs");
+}
+
+#[test]
+fn an_empty_source_needs_a_flag_on_the_command_line() {
+    let Some(rclone) = real_rclone_dir() else {
+        return;
+    };
+    let e = env();
+    let (a, b) = push_profile(&e, &rclone);
+    std::fs::remove_file(a.join("new.txt")).unwrap();
+    let root = save_board(&e, &[("a", "b", "push", "{}")]);
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    put(root.join("b/mine"));
+    for args in [&["sync", "push", "--profile", "p"][..], &["board", "B"]] {
+        real_cmd(&e, &rclone)
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("--allow-empty-source"));
+    }
+    assert!(b.join("only-target.txt").exists() && root.join("b/mine").exists());
+    for args in [&["sync", "push", "--profile", "p"][..], &["board", "B"]] {
+        real_cmd(&e, &rclone)
+            .args(args)
+            .arg("--allow-empty-source")
+            .assert()
+            .success();
+    }
+    assert!(!b.join("only-target.txt").exists() && !root.join("b/mine").exists());
+}
+
+#[test]
+fn the_command_line_refuses_a_folder_that_is_not_a_whole_path() {
+    let Some(rclone) = real_rclone_dir() else {
+        return;
+    };
+    let e = env();
+    let (a, _) = push_profile(&e, &rclone);
+    let disk = e._tmp.path().join("disk");
+    std::os::unix::fs::symlink("/", &disk).unwrap();
+    // Read only: nothing here could be written, should a check fail.
+    for (i, from) in ["/", ".", "~/x", disk.to_str().unwrap()].iter().enumerate() {
+        let name = format!("odd{i}");
+        real_cmd(&e, &rclone)
+            .args(["profile", "add", "--name", &name, "--from", from, "--to"])
+            .arg(&a)
+            .assert()
+            .success();
+        real_cmd(&e, &rclone)
+            .args(["sync", "push", "--dry-run", "--profile", &name])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("whole"));
+    }
+}

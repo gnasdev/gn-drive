@@ -828,7 +828,9 @@ impl Dispatcher {
     fn flows_execute(&self, p: &Params) -> Res {
         let id = p.require_string("id")?;
         // Background run; the handle is detached (status flows via events).
-        drop(self.container.flow_engine.start(&id)?);
+        let confirmed = p.string_array("allowEmptySource")?.unwrap_or_default();
+        let confirmed = confirmed.into_iter().collect();
+        drop(self.container.flow_engine.start_confirmed(&id, confirmed)?);
         Ok(json!({ "flowID": id, "status": "running" }))
     }
 
@@ -1056,14 +1058,15 @@ impl Dispatcher {
         let wait = p.bool("wait")?.unwrap_or(false);
 
         let engine = &self.container.sync_engine;
-        let started = if dry_run_override {
-            profile.dry_run = true;
+        let allow_empty = p.bool("allowEmptySource")?.unwrap_or(false);
+        let started = if dry_run_override || allow_empty {
+            profile.dry_run |= dry_run_override;
             let (from, to, key) = (
                 profile.from.clone(),
                 profile.to.clone(),
                 profile.name.clone(),
             );
-            engine.start_path_sync(&action, &key, &from, &to, Some(profile))
+            engine.start_path_sync(&action, &key, &from, &to, Some(profile), allow_empty)
         } else {
             engine.start_sync(&action, &profile.name)
         };
@@ -1182,7 +1185,9 @@ impl Dispatcher {
         let id = p.require_string("id")?;
         self.board_exists(&store, &id)?;
         let stop_on_error = p.bool("stopOnError")?.unwrap_or(true);
-        let run_id = self.container.board_engine.execute(&id, stop_on_error)?;
+        let allow_empty = p.bool("allowEmptySource")?.unwrap_or(false);
+        let engine = &self.container.board_engine;
+        let run_id = engine.execute(&id, stop_on_error, allow_empty)?;
         Ok(json!({ "runID": run_id, "boardID": id, "status": "running" }))
     }
 

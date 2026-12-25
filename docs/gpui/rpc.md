@@ -668,7 +668,8 @@ JSON and re-emitted camelCase.
 `transferring`, `checking`, `checked`, `completed`, `failed`, `deleted`,
 `would-copy`, `would-delete`. `stage` values
 seen from the parser: `starting`, `connecting`, `listing`, `checking`,
-`transferring`, `retrying`. At most 150 file rows are tracked
+`transferring`, `retrying`, `waiting` (another run is writing one of these
+folders). At most 150 file rows are tracked
 (`RcloneClient.maxTrackedFiles`).
 
 Active task (`SyncTask.Snapshot`, `SyncEngine.swift:53-61`):
@@ -1115,7 +1116,9 @@ publish `state:changed` (`AppState.swift:220-235`).
 
 #### `flows.execute`
 
-Params: `{"id":"F1"}`.
+Params: `{"id":"F1","allowEmptySource":["O1"]}`. `allowEmptySource` is optional: the
+operations a person confirmed, for this run only, may empty their target when
+their source holds no files. Send it only after asking. A schedule never has it.
 Result: `{"flowID":"F1","status":"running"}` (returns immediately).
 Errors: `flow_not_found`, `flow_empty`, `already_running`, `engine_not_ready`,
 `locked`.
@@ -1510,8 +1513,11 @@ or CLI that creates schedules (`SyncEngine.registerSchedule`,
 Params:
 
 ```json
-{"profile":"photos","action":"push","dryRun":false,"wait":false}
+{"profile":"photos","action":"push","dryRun":false,"wait":false,"allowEmptySource":false}
 ```
+
+- `allowEmptySource:true` lets this run empty its target when the source holds
+  no files. Send it only after a person confirmed it.
 
 - `action` defaults to the profile's normalized direction; accepted values are
   `pull | push | bi | bi-resync | dry-run`.
@@ -1581,7 +1587,11 @@ Errors: `board_not_found`, `locked`.
 
 #### `boards.execute`
 
-Params: `{"id":"B1","stopOnError":true}`.
+Params: `{"id":"B1","stopOnError":true,"allowEmptySource":false}`
+(`allowEmptySource` as in `sync.profile`, for every edge of this run).
+An edge with an unknown or empty action, or with settings that cannot be read,
+fails the whole board before anything runs. An edge's own settings are used. An
+edge whose source an earlier edge failed to fill does not run and fails with "skipped: …".
 Result: `{"runID":"R1","boardID":"B1","status":"running"}`.
 Errors: `board_not_found`, `board_empty`, `board_busy`, `locked`.
 Mapping: `BoardEngine.execute` (`BoardEngine.swift:77-116`). Progress via
@@ -2083,6 +2093,7 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2026-12-26 — `flows.execute` takes `allowEmptySource` (a list of operation ids); `sync.profile` and `boards.execute` take it as a boolean. Without it, a push or pull whose source holds no files, while its target does, fails with "The source folder is empty, …" and changes nothing. `stage` can be `waiting`. A board edge whose source was not filled fails with "skipped: …"; an unknown or empty edge action is refused instead of run as a push. A schedule with an unknown action is refused too (see [sync-safety.md](../sync-safety.md)).
 - 2026-12-26 — `profiles.save` no longer drops `maxDelete`, `maxDepth`, `multiThreadStreams`, `retries`, `lowLevelRetries` and `tpsLimit`. A profile saved with a delete limit ran without one. No shape changes.
 - 2026-12-26 — No method or shape changes. A file row's `status` can also be `deleted`, or in a dry run `would-copy` / `would-delete`; folders are no longer file rows. A run refuses a local path that is empty or `/`, and a flow reports `cancelled` only after rclone has exited.
 - 2026-12-25 — `service.install`, `service.start` and `service.restart` fail with `service_auth_damaged` when `auth.json` is damaged. A custom `clientSecret` in `remotes.oauth.start` reaches `rclone authorize` through the environment, and the token and secrets in `remotes.oauth.complete` are no longer command arguments. No shape changes.
