@@ -1,5 +1,10 @@
 # Tests the Swift app and builds the bundle the way release.yml does,
 # without publishing anything.
+#
+# macOS runners are scarce, so in a pull request a job runs only when its part
+# changed (scripts/ci-changes.sh). A skipped job still reports its check, as
+# skipped. A push to main always runs both.
+# Version tags run release.yml and release-rust.yml, which are not filtered.
 name: CI
 
 on:
@@ -10,12 +15,48 @@ on:
 permissions:
   contents: read
 
+# A newer commit replaces the older run of a branch. Every run on main has its
+# own group, so none is cancelled, also not while it waits for a runner.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   # Keep the runner and Xcode the same as release.yml.
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    name: Changed parts
+    timeout-minutes: 5
+    outputs:
+      swift: ${{ steps.parts.outputs.swift }}
+      rust: ${{ steps.parts.outputs.rust }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compare
+        id: parts
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # An empty list runs everything: always on main, and when the base is
+          # not known.
+          {
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              git diff --name-only --no-renames "$BASE...$HEAD" || true
+            fi
+          } | scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+
   swift:
+    needs: changes
+    # Run when the comparison itself failed: a skipped check would look green.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.swift == 'true') }}
     runs-on: macos-26
     name: Swift test and app bundle
     timeout-minutes: 30
@@ -57,6 +98,8 @@ jobs:
           if-no-files-found: error
 
   rust:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
     runs-on: macos-26
     name: Rust test and app bundle
     timeout-minutes: 45
