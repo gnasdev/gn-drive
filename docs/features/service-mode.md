@@ -20,7 +20,7 @@ gn-drive service install
 gn-drive service start
 ```
 
-The service process is `gn-drive run --service` (no browser). Master password must be provided at start (`--password` or `GN_DRIVE_PASSWORD`) because there is no unlock UI.
+The service process is `gn-drive run --service` (no browser). It cannot ask for a master password, so it does not run while one is set: `install` refuses, and an installed service exits cleanly and reports that GN Drive is locked. Do not put the password in an environment variable or a LaunchAgent.
 
 ## Platforms
 

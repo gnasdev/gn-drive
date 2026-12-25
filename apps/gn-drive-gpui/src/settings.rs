@@ -557,6 +557,9 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                 chips = chips.child(chip(sentence_label(&status.scope), Tone::Neutral));
             }
             body = body.child(chips);
+            if status.locked {
+                body = body.child(hint(t("Installed, not running: GN Drive is locked")));
+            }
             if status.pid > 0 {
                 body = body.child(value_row("PID", status.pid.to_string()));
             }
@@ -659,7 +662,9 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
             }
         }
         Some(health) => {
-            let (label, tone) = if !health.present {
+            let (label, tone) = if health.locked {
+                (t("Locked"), Tone::Warn)
+            } else if !health.present {
                 (t("No heartbeat"), Tone::Neutral)
             } else if health.stale {
                 (t("Stale"), Tone::Warn)

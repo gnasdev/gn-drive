@@ -4,12 +4,13 @@ use std::io::Write;
 use std::sync::Arc;
 
 use clap_complete::Shell;
-use gn_drive_core::container::{AppContainer, ContainerOptions};
-use gn_drive_core::health::{HealthWriter, ServiceHealth};
+use gn_drive_core::auth::{AuthError, password_set};
+use gn_drive_core::container::{AppContainer, AppError, ContainerOptions};
+use gn_drive_core::health::{self, HealthWriter, ServiceHealth};
 use gn_drive_core::instance_lock::InstanceLocker;
 use gn_drive_core::keychain::KeychainStore;
-use gn_drive_core::launchd::{LaunchdService, ServiceScope, ServiceSpec};
-use gn_drive_core::logger::LogMode;
+use gn_drive_core::launchd::{LaunchdService, READY_WAIT, START_LOCKED, ServiceScope, ServiceSpec};
+use gn_drive_core::logger::{LogMode, Logger};
 use gn_drive_core::models::{Profile, profile_direction};
 use gn_drive_core::paths::Paths;
 use gn_drive_core::rclone::{RcloneAction, RcloneClient, SyncConfig, SyncStats};
@@ -96,9 +97,19 @@ pub fn run(a: RunArgs) -> CliResult {
     } else {
         opts.config_dir.clone()
     };
+    // Ending with success is what keeps launchd from starting it again.
+    if a.service && a.password.is_empty() && password_set(&dir)? {
+        return service_is_locked(&dir, "no master password");
+    }
     let locker = InstanceLocker::acquire(&dir)?;
 
-    let app = App(AppContainer::new(opts)?);
+    let app = match AppContainer::new(opts) {
+        Err(AppError::Auth(AuthError::InvalidPassword | AuthError::Locked { .. })) if a.service => {
+            locker.release();
+            return service_is_locked(&dir, "the password given was not accepted");
+        }
+        app => App(app?),
+    };
     // `run` holds the instance lock. Before the engine starts: a schedule may fire.
     if let Some(store) = app.store() {
         app.close_interrupted_runs(&store);
@@ -130,6 +141,15 @@ pub fn run(a: RunArgs) -> CliResult {
     app.sync_engine.stop();
     drop(app);
     locker.release();
+    Ok(())
+}
+
+/// Say once why the service is not running, and end with success.
+fn service_is_locked(config_dir: &str, why: &str) -> CliResult {
+    health::write_locked(config_dir, START_LOCKED)?;
+    Logger::new(LogMode::Service)
+        .with("service", "gn-drive")
+        .info("gn-drive service not started: locked", &[("reason", why)]);
     Ok(())
 }
 
@@ -172,7 +192,7 @@ pub fn service(a: ServiceArgs) -> CliResult {
         }
         "start" => {
             println!("Starting gn-drive service...");
-            mgr.start(&spec)?;
+            mgr.start_and_confirm(&spec, READY_WAIT)?;
             println!("✓ started.");
         }
         "stop" => {
@@ -183,7 +203,8 @@ pub fn service(a: ServiceArgs) -> CliResult {
         "status" => print_status(&mgr, &spec),
         "restart" => {
             println!("Restarting gn-drive service...");
-            mgr.restart(&spec)?;
+            mgr.stop(&spec)?;
+            mgr.start_and_confirm(&spec, READY_WAIT)?;
             println!("✓ restarted.");
         }
         other => {
@@ -211,6 +232,10 @@ fn print_status(mgr: &LaunchdService, spec: &ServiceSpec) {
         return;
     }
     match mgr.status(spec) {
+        Ok(st) if !st.running && mgr.needs_password(spec) => {
+            println!("Service: Installed, not running: GN Drive is locked");
+            return;
+        }
         Ok(st) => {
             println!("Service:");
             println!("  Mode:     {}", st.mode);
@@ -225,7 +250,7 @@ fn print_status(mgr: &LaunchdService, spec: &ServiceSpec) {
         Err(e) => println!("Service: installed (status check failed: {e})"),
     }
 
-    if let Some(h) = ServiceHealth::read(&spec.config_dir) {
+    if let Some(h) = ServiceHealth::current(&spec.config_dir) {
         println!();
         println!("Health:");
         println!("  Started:        {}", h.started_at.to_rfc3339());

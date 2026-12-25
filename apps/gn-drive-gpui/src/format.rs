@@ -464,6 +464,10 @@ pub fn explain(code: &str, message: &str) -> Explained {
         "profile_not_found" | "remote_not_found" => t("That item is no longer there.").into(),
         "rclone_missing" => t("GN Drive could not find rclone.").into(),
         "instance_busy" => t("Another GN Drive is already using this setup.").into(),
+        "service_password_set" => t("The background service was not installed. GN Drive has a master password, and the service cannot ask for it. Keep the GN Drive window open to run schedules, or remove the master password.").into(),
+        "service_locked" => t("The background service did not start: GN Drive is locked, and the service cannot ask for the master password.").into(),
+        "service_waiting" => t("The background service is not running yet: GN Drive is open. It starts after the window is closed.").into(),
+        "service_not_ready" => t("The background service is not ready yet. It may still be starting, so check its status in a moment. Its log is gn-drive.err.log in the settings folder.").into(),
         "binary_missing" | "spawn_failed" => t("GN Drive could not start its engine.").into(),
         "oauth_session_not_found" => t("That sign-in session is no longer there.").into(),
         "sync_failed" => engine_sentence(sentence(&humanize_error(message), t("The sync failed."))),
@@ -501,6 +505,7 @@ const ENGINE_MESSAGES: &[&str] = &[
     "Record not found.",
     "A sync is running. Stop it or wait for it to finish, then lock.",
     "A sign-in is waiting. Finish or cancel it, then lock.",
+    "The background service did not start: GN Drive is locked, and the service cannot ask for the master password.",
 ];
 
 /// Engine sentences with a path or a number in them: a fragment to look for,
@@ -860,6 +865,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// The window's sentences for the service are the engine's own.
+    #[test]
+    fn service_sentences_are_the_engines() {
+        use gn_drive_core::launchd as engine;
+        for (code, sentence) in [
+            ("service_password_set", engine::INSTALL_REFUSED),
+            ("service_locked", engine::START_LOCKED),
+            ("service_waiting", engine::START_WAITING),
+            ("service_not_ready", engine::START_NOT_READY),
+        ] {
+            assert_eq!(explain(code, sentence).text, sentence);
+        }
+        // The health card gets it as text.
+        assert_eq!(explain("", engine::START_LOCKED).text, engine::START_LOCKED);
+        assert!(ENGINE_MESSAGES.contains(&engine::START_LOCKED));
+    }
 
     #[test]
     fn bytes_use_rclone_units() {

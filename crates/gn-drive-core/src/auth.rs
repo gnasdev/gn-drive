@@ -733,6 +733,11 @@ impl AuthService {
     }
 }
 
+/// Whether a master password is set, read without opening or changing anything.
+pub fn password_set(config_dir: &str) -> Result<bool, AuthError> {
+    Ok(read_auth_data(Path::new(config_dir))?.enabled)
+}
+
 fn read_auth_data(config_dir: &Path) -> Result<AuthData, AuthError> {
     let file = config_dir.join("auth.json");
     let damaged = |what: &str| {
