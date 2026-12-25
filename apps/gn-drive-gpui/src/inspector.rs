@@ -183,7 +183,7 @@ const PRESENTS: &[Present] = &[
         section: Section::Safety,
         scope: Scope::All,
         label: "Max delete",
-        help: "Stop if more files than this would be deleted. 0 means no limit.",
+        help: "Stop if more files than this would be deleted. 0 means no limit. Two-way: a percentage of the files, at most 50.",
         unit: "files",
     },
     Present {

@@ -513,8 +513,16 @@ impl Explained {
 }
 
 // i18n:table
+/// The engine's refusal of a mirror from a source without files. The window
+/// asks before it runs one anyway.
+pub(crate) const EMPTY_SOURCE: &str = "The source folder is empty, so this run would delete everything in the destination. Nothing was changed.";
+
 /// Fixed sentences the engine sends as text, as [`sentence`] leaves them.
 const ENGINE_MESSAGES: &[&str] = &[
+    EMPTY_SOURCE,
+    "The source folder was not found. Nothing was changed. If it is on another disk or a server, connect it, then run again.",
+    "The two folders are the same, or one is inside the other. Nothing was changed. Choose two separate folders.",
+    "A folder of this sync is not chosen, or is the whole disk (/). Choose a folder, then run it again.",
     "No master password is configured.",
     "A master password is already configured.",
     "Password must be at least 4 characters.",
@@ -546,6 +554,14 @@ const ENGINE_PATTERNS: &[(&str, &str)] = &[
     (
         "compared",
         "Nothing was changed: an interrupted run may have left incomplete files on the side being copied from, and they could not be compared. Check the connection, then try again.",
+    ),
+    (
+        "is not a whole path",
+        "A folder of this sync is not a whole path. Write it from the first /, then run it again.",
+    ),
+    (
+        "a folder could not be read",
+        "Nothing was changed: a folder could not be read. Check that it is connected and that GN Drive may open it, then run again.",
     ),
     (
         "unencrypted",
@@ -1070,6 +1086,17 @@ mod tests {
         assert_eq!(rows[0].status, "transferring");
         assert_eq!(rows[1].status, "pending");
         assert_eq!(rows[2].status, "completed");
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn the_empty_source_refusal_is_the_one_the_engine_sends() {
+        assert_eq!(super::EMPTY_SOURCE, gn_drive_core::rclone::EMPTY_SOURCE);
+        // It has to arrive whole to be recognised.
+        assert_eq!(
+            super::humanize_error(super::EMPTY_SOURCE),
+            super::EMPTY_SOURCE
+        );
     }
 
     #[test]

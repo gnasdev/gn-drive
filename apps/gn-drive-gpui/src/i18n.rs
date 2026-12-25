@@ -67,6 +67,9 @@ mod tests {
 
     /// The same in both languages: names, and layouts made of values.
     const SAME: &[&str] = &[
+        // Fragments of engine sentences to look for, never shown.
+        "is not a whole path",
+        "a folder could not be read",
         "GN Drive",
         "English",
         "Tiếng Việt",

@@ -317,7 +317,22 @@ pub fn to_graph(flow: &Flow) -> FlowGraph {
     let ops = &flow.operations;
     let stored = parse_canvas(&flow.canvas_json);
     let mut by_key: std::collections::HashMap<String, GraphNode> = Default::default();
-    let mut by_id: std::collections::HashMap<String, GraphNode> = Default::default();
+    let mut nodes: Vec<GraphNode> = Vec::new();
+    // An id is made from the first path of a node and stays when the path is
+    // changed, so a folder added later can come with the id of another one.
+    // Under one id, a connection of the first would be saved with the folder
+    // of the second.
+    let mut add = |by_key: &mut std::collections::HashMap<String, GraphNode>,
+                   mut node: GraphNode| {
+        let key = node.key();
+        let mut tries = 0;
+        while nodes.iter().any(|n| n.id == node.id) {
+            tries += 1;
+            node.id = stable_node_id(&format!("{key}\0{tries}"));
+        }
+        by_key.insert(key, node.clone());
+        nodes.push(node);
+    };
 
     for node in &stored.nodes {
         let graph_node = GraphNode {
@@ -332,8 +347,7 @@ pub fn to_graph(flow: &Flow) -> FlowGraph {
             x: node.x as f32,
             y: node.y as f32,
         };
-        by_key.insert(graph_node.key(), graph_node.clone());
-        by_id.insert(graph_node.id.clone(), graph_node);
+        add(&mut by_key, graph_node);
     }
 
     let mut needed: Vec<String> = Vec::new();
@@ -358,8 +372,7 @@ pub fn to_graph(flow: &Flow) -> FlowGraph {
                 x: node.x as f32,
                 y: node.y as f32,
             };
-            by_key.insert(graph_node.key(), graph_node.clone());
-            by_id.insert(graph_node.id.clone(), graph_node);
+            add(&mut by_key, graph_node);
         }
     } else {
         let mut extra = 0.0f32;
@@ -379,8 +392,7 @@ pub fn to_graph(flow: &Flow) -> FlowGraph {
                 y: extra * ROW_GAP,
             };
             extra += 1.0;
-            by_key.insert(graph_node.key(), graph_node.clone());
-            by_id.insert(graph_node.id.clone(), graph_node);
+            add(&mut by_key, graph_node);
         }
     }
 
@@ -396,28 +408,6 @@ pub fn to_graph(flow: &Flow) -> FlowGraph {
                 action: normalize_action(&op.action),
                 operation: op.clone(),
             });
-        }
-    }
-
-    // Keep the stored order where possible; dictionary iteration in Swift was
-    // unordered, so any stable order is compatible with the persisted canvas.
-    let mut nodes: Vec<GraphNode> = Vec::new();
-    let mut pushed = std::collections::HashSet::new();
-    for saved in &stored.nodes {
-        let id = if saved.id.is_empty() {
-            stable_node_id(&location_key(&saved.remote, &saved.path))
-        } else {
-            saved.id.clone()
-        };
-        if let Some(node) = by_id.get(&id)
-            && pushed.insert(id)
-        {
-            nodes.push(node.clone());
-        }
-    }
-    for node in by_id.values() {
-        if pushed.insert(node.id.clone()) {
-            nodes.push(node.clone());
         }
     }
 
@@ -1058,6 +1048,56 @@ mod tests {
 
     use super::*;
     use crate::engine::Flow;
+
+    /// Opening a flow and saving it, which a moved card already does, must not
+    /// change where its connections go.
+    fn reopened(flow: &Flow) -> Vec<Operation> {
+        from_graph(&to_graph(flow), &flow.operations).0
+    }
+
+    #[test]
+    fn two_folders_with_one_id_keep_their_own_connections() {
+        // A card made for /A, later pointed at /B; then /A comes back.
+        let id = stable_node_id(&location_key("local", "/A"));
+        let nodes = [
+            serde_json::json!({"id": id, "remote": "local", "path": "/B", "x": 0, "y": 0}),
+            serde_json::json!({"id": id, "remote": "local", "path": "/C", "x": 0, "y": 9}),
+        ];
+        for canvas in [&nodes[..1], &nodes[..]] {
+            let flow = Flow {
+                canvas_json: serde_json::json!({ "nodes": canvas }).to_string(),
+                operations: vec![
+                    op("O1", ("local", "/B"), ("gd", "b"), "push"),
+                    op("O2", ("local", "/A"), ("gd", "a"), "push"),
+                    op("O3", ("local", "/C"), ("gd", "c"), "push"),
+                ],
+                ..Default::default()
+            };
+            let ends = |ops: &[Operation]| -> Vec<(String, String)> {
+                let end = |o: &Operation| (o.source_path.clone(), o.target_path.clone());
+                ops.iter().map(end).collect()
+            };
+            assert_eq!(ends(&reopened(&flow)), ends(&flow.operations));
+        }
+    }
+
+    /// Flows written by the Swift app (made up, see gen-compat-fixtures.sh).
+    #[test]
+    fn a_swift_flow_is_saved_as_it_was() {
+        let path = "../../crates/gn-drive-core/tests/fixtures/expected.json";
+        let text = std::fs::read_to_string(path).unwrap();
+        let all: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let flows: Vec<Flow> = serde_json::from_value(all["flows"].clone()).unwrap();
+        assert!(flows.iter().any(|f| f.operations.len() > 1));
+        for flow in &flows {
+            let mut want = flow.operations.clone();
+            for (i, op) in want.iter_mut().enumerate() {
+                // Only the order numbers are written anew.
+                op.sort_order = i as i64;
+            }
+            assert_eq!(reopened(flow), want, "{}", flow.name);
+        }
+    }
 
     fn op(id: &str, source: (&str, &str), target: (&str, &str), action: &str) -> Operation {
         Operation {

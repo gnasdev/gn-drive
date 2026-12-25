@@ -354,6 +354,40 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ),
     ("Deleted", "Đã xoá"),
     ("Would copy", "Sẽ chép"),
+    (
+        "Waiting for another run that uses these folders",
+        "Đang chờ một lượt chạy khác dùng các thư mục này",
+    ),
+    ("The source folder is empty", "Thư mục nguồn đang trống"),
+    ("Delete and run", "Xoá và chạy"),
+    (
+        "There are no files in {from}. Running this deletes everything in {to}. If there should be files, cancel and check that the disk or the account is connected.",
+        "Không có file nào trong {from}. Nếu chạy, mọi thứ trong {to} sẽ bị xoá. Nếu đáng lẽ phải có file, hãy huỷ rồi kiểm tra ổ đĩa hoặc tài khoản đã kết nối chưa.",
+    ),
+    (
+        "The source folder is empty, so this run would delete everything in the destination. Nothing was changed.",
+        "Thư mục nguồn đang trống nên lượt chạy này sẽ xoá mọi thứ ở thư mục đích. Chưa có gì thay đổi.",
+    ),
+    (
+        "The source folder was not found. Nothing was changed. If it is on another disk or a server, connect it, then run again.",
+        "Không tìm thấy thư mục nguồn. Chưa có gì thay đổi. Nếu nó nằm trên ổ đĩa khác hoặc máy chủ, hãy kết nối rồi chạy lại.",
+    ),
+    (
+        "The two folders are the same, or one is inside the other. Nothing was changed. Choose two separate folders.",
+        "Hai thư mục là một, hoặc thư mục này nằm trong thư mục kia. Chưa có gì thay đổi. Hãy chọn hai thư mục riêng.",
+    ),
+    (
+        "A folder of this sync is not chosen, or is the whole disk (/). Choose a folder, then run it again.",
+        "Có thư mục chưa được chọn, hoặc là toàn bộ ổ đĩa (/). Hãy chọn thư mục rồi chạy lại.",
+    ),
+    (
+        "A folder of this sync is not a whole path. Write it from the first /, then run it again.",
+        "Có thư mục chưa ghi đủ đường dẫn. Hãy ghi từ dấu / đầu tiên rồi chạy lại.",
+    ),
+    (
+        "Nothing was changed: a folder could not be read. Check that it is connected and that GN Drive may open it, then run again.",
+        "Chưa có gì thay đổi: không đọc được một thư mục. Hãy kiểm tra nó đã kết nối và GN Drive được phép mở, rồi chạy lại.",
+    ),
     ("Would delete", "Sẽ xoá"),
     ("Listing files", "Đang liệt kê file"),
     ("Comparing files", "Đang so sánh file"),
@@ -1198,8 +1232,8 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Dừng nếu phần bị xoá vượt mức này. Ví dụ: 1G.",
     ),
     (
-        "Stop if more files than this would be deleted. 0 means no limit.",
-        "Dừng nếu số file bị xoá vượt mức này. 0 là không giới hạn.",
+        "Stop if more files than this would be deleted. 0 means no limit. Two-way: a percentage of the files, at most 50.",
+        "Dừng nếu số file bị xoá vượt mức này. 0 là không giới hạn. Với 2 chiều: tính theo phần trăm số file, cao nhất 50.",
     ),
     (
         "Stop the background service. Scheduled flows pause until you start it",
