@@ -208,6 +208,12 @@ fn remote_list_and_mutations_via_fake_rclone() {
         .assert()
         .success()
         .stdout("✓ added remote \"n1\" (type=local)\n");
+    // A saved account is never replaced.
+    e.cmd()
+        .args(["remote", "add", "--name", "alpha", "--type", "local"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("remote alpha already exists"));
     e.cmd()
         .args(["remote", "test", "alpha"])
         .assert()

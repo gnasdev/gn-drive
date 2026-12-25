@@ -502,7 +502,12 @@ pub fn remote_add(a: RemoteAddArgs) -> CliResult {
         return Err(app_err("remote add: --name and --type are required"));
     }
     let app = App::new()?;
-    rclone_of(&app)?.create_remote_verified(&a.name, &a.r#type, &a.config)?;
+    let rclone = rclone_of(&app)?;
+    // rclone would replace it, and a failed check would then delete it.
+    if rclone.list_remotes()?.iter().any(|r| r.name == a.name) {
+        return Err(app_err(format!("remote {} already exists", a.name)));
+    }
+    rclone.create_remote_verified(&a.name, &a.r#type, &a.config)?;
     println!("✓ added remote \"{}\" (type={})", a.name, a.r#type);
     Ok(())
 }

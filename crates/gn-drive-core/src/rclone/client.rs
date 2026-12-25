@@ -621,7 +621,11 @@ impl RcloneClient {
         if name.trim() != name || name.starts_with('-') || !name.chars().all(fits) {
             return refuse("the name has characters rclone does not allow");
         }
-        if !r#type.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        // "google cloud storage" and "google photos" have spaces.
+        if !r#type
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_- ".contains(c))
+        {
             return refuse("unknown type");
         }
         let path = Path::new(&self.config_path);
@@ -3739,6 +3743,11 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), text);
+        // A type with spaces in its name.
+        c.create_remote_privately("gcs", "google cloud storage", &["pass=x".into()])
+            .unwrap();
+        let text = std::fs::read_to_string(&conf).unwrap();
+        assert!(text.contains("[gcs]\ntype = google cloud storage\n"));
     }
 
     /// `gn-drive remote add` goes through here.
