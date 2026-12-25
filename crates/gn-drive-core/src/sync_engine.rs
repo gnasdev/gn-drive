@@ -666,6 +666,7 @@ impl Inner {
             let state = "completed";
             task.set_status(state);
             task.set_ended_at(ended_at);
+            let notice = result.as_ref().map_or("", |r| r.notice.as_str());
             self.save_history(&history_done(
                 &task,
                 &profile,
@@ -674,9 +675,16 @@ impl Inner {
                 started_at,
                 ended_at,
                 &last_stats,
-                "",
+                notice,
             ));
-            self.publish_progress(task.id(), &profile.name, &action, state, &last_stats, "");
+            self.publish_progress(
+                task.id(),
+                &profile.name,
+                &action,
+                state,
+                &last_stats,
+                notice,
+            );
             let duration = result
                 .as_ref()
                 .map(|r| r.ended_at - r.started_at)

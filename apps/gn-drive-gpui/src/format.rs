@@ -423,9 +423,30 @@ pub struct Explained {
     pub code: String,
 }
 
+// i18n:table
+/// What the engine says after a run that left complete files alone.
+const KEPT_HEADS: &[&str] = &[
+    "Some files were kept as they are because a push did not finish. Run the push again to finish them.",
+    "Some files were kept as they are because a sync the other way did not finish. Run that sync again to finish them.",
+    "Some files were kept as they are because a two-way sync did not finish. Run the two-way sync again to finish them.",
+];
+// i18n:end
+
+/// That message in the window's language, with every file name it lists: it
+/// is not cut to the length of an error.
+pub fn kept_notice(message: &str) -> Option<String> {
+    let (head, files) = message.split_once(" Kept: ")?;
+    KEPT_HEADS
+        .contains(&head)
+        .then(|| format!("{} {}", t(head), tf("Kept: {1}", &[("1", &files)])))
+}
+
 /// One sentence for an engine failure. The code is not part of the sentence.
 pub fn explain(code: &str, message: &str) -> Explained {
     let code = code.trim().to_string();
+    if let Some(text) = kept_notice(message) {
+        return Explained { text, code };
+    }
     let text = match code.as_str() {
         "flow_busy" => t("Stop the flow before changing it.").into(),
         "flow_empty" | "empty_flow" => t("This flow has no connections to run.").into(),
@@ -496,6 +517,10 @@ const ENGINE_PATTERNS: &[(&str, &str)] = &[
     (
         "incomplete",
         "Re-sync was not run: an interrupted run may have left incomplete files in the \"From\" folder, and they could not be repaired. Check the connection, then try again.",
+    ),
+    (
+        "compared",
+        "Nothing was changed: an interrupted run may have left incomplete files on the side being copied from, and they could not be compared. Check the connection, then try again.",
     ),
     (
         "unencrypted",
@@ -804,6 +829,24 @@ fn local_offset_secs(unix: i64) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kept_files_are_the_engines_own_sentences_and_keep_every_name() {
+        let engine = include_str!("../../../crates/gn-drive-core/src/rclone/recovery.rs");
+        for head in super::KEPT_HEADS {
+            assert!(engine.contains(&format!("\"{head}\"")), "{head}");
+        }
+        let long = "folder/".repeat(40) + "last.bin";
+        let message = format!("{} Kept: {long}", super::KEPT_HEADS[0]);
+        assert!(super::explain("", &message).text.ends_with("last.bin"));
+        assert_eq!(super::kept_notice("Kept: x"), None);
+        let refused = super::ENGINE_PATTERNS
+            .iter()
+            .find(|(needle, _)| *needle == "compared")
+            .expect("pattern");
+        let client = include_str!("../../../crates/gn-drive-core/src/rclone/client.rs");
+        assert!(client.contains(refused.1), "{}", refused.1);
+    }
+
     /// The engine's refusal has to stay the sentence the window translates.
     #[test]
     fn the_resync_refusal_is_the_engines_own_sentence() {

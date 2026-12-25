@@ -99,6 +99,8 @@ pub struct SyncResult {
     pub ended_at: i64,
     pub exit_code: i32,
     pub stderr: String,
+    /// Something the person should know about a run that completed.
+    pub notice: String,
 }
 
 impl Default for SyncResult {
@@ -109,6 +111,7 @@ impl Default for SyncResult {
             ended_at: 0,
             exit_code: -1,
             stderr: String::new(),
+            notice: String::new(),
         }
     }
 }

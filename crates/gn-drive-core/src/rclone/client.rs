@@ -351,6 +351,15 @@ struct SyncState {
     stderr_buf: String,
 }
 
+/// How two sides differ after an unfinished run.
+struct Compared {
+    cut: Vec<ShortFile>,
+    only_from: Vec<String>,
+}
+
+/// Shown when a run cannot tell which files an interrupted run cut short.
+const HOLD_REFUSED: &str = "Nothing was changed: an interrupted run may have left incomplete files on the side being copied from, and they could not be compared. Check the connection, then try again.";
+
 /// Shown in History and on the flow; the window translates it.
 const RESYNC_REFUSED: &str = "Re-sync was not run: an interrupted run may have left incomplete files in the \"From\" folder, and they could not be repaired. Check the connection, then try again.";
 
@@ -687,13 +696,149 @@ impl RcloneClient {
         self.log
             .debug("rclone sync", &[("action", cfg.action.as_str())]);
         let (src, dst) = resolve_endpoints(cfg).map_err(fail)?;
-        if let Some((from, to)) = recovery::guarded_direction(cfg, &src, &dst) {
-            return self.guarded(cfg, &args, from, to, on_progress, token);
-        }
         if matches!(cfg.action, RcloneAction::Bi | RcloneAction::BiResync) {
             return self.bisync(cfg, args, &src, &dst, on_progress, token);
         }
-        self.execute(&args, on_progress, &pending_seed_path(cfg), token)
+        let Some((from, to)) = recovery::data_direction(cfg, &src, &dst) else {
+            return self.execute(&args, on_progress, &pending_seed_path(cfg), token);
+        };
+        let (args, notice) = self.hold_back(cfg, args, from, to, token)?;
+        let mut result = if recovery::guarded_direction(cfg, &src, &dst).is_some() {
+            self.guarded(cfg, &args, from, to, on_progress, token)
+        } else {
+            self.recorded(cfg, &args, from, to, on_progress, token)
+        }?;
+        result.notice = notice;
+        Ok(result)
+    }
+
+    /// An interrupted run that wrote into `from` may have left files cut short
+    /// there, or never sent some at all. Until it has finished, this run must
+    /// not replace the complete copy in `to` with a cut one, nor delete what
+    /// only `to` has. Returns the arguments to use and what to tell the person.
+    #[allow(clippy::result_large_err)]
+    fn hold_back(
+        &self,
+        cfg: &SyncConfig,
+        args: Vec<String>,
+        from: &str,
+        to: &str,
+        token: Option<&CancellationToken>,
+    ) -> Result<(Vec<String>, String), SyncFailedError> {
+        let record = |kind, a, b| Marker::new(&self.config_path, kind, a, b).is_set();
+        let opposite = record("one-way", to, from);
+        if !opposite && !record("bisync", from, to) && !record("bisync", to, from) {
+            return Ok((args, String::new()));
+        }
+        let fail = |message: String| SyncFailedError {
+            result: SyncResult::default(),
+            message,
+            cancelled: false,
+        };
+        let profile = cfg.profile.clone().unwrap_or_default();
+        let mut compare = cfg.clone();
+        compare.profile = Some(recovery::names_only(&profile));
+        let Some(Compared { cut, only_from }) = self.find_cut(&compare, to, from, None, token)?
+        else {
+            self.log
+                .warn("rclone: refused, cut files cannot be told apart", &[]);
+            return Err(fail(HOLD_REFUSED.into()));
+        };
+        // Only these two delete on the target.
+        let mirrors = matches!(cfg.action, RcloneAction::Push | RcloneAction::Pull);
+        let only_from = if mirrors { only_from } else { Vec::new() };
+        if cut.is_empty() && only_from.is_empty() && !profile.delete_excluded {
+            return Ok((args, String::new()));
+        }
+        let mut careful = profile.clone();
+        // Deleting excluded files would delete the very files being kept.
+        careful.delete_excluded = false;
+        careful.delete_timing.clear();
+        if !cut.is_empty() {
+            // The profile's own name rules move behind ours.
+            careful.includes.clear();
+            careful.excludes.clear();
+        }
+        let mut without = cfg.clone();
+        without.profile = Some(careful);
+        let mut args = self.build_args(&without).map_err(|e| fail(e.to_string()))?;
+        if mirrors {
+            args[0] = "copy".to_string();
+        }
+        if !cut.is_empty() {
+            args.extend(recovery::holding_filters(&profile, &cut));
+        }
+        let kept: Vec<&str> = cut
+            .iter()
+            .map(|f| f.source.as_str())
+            .chain(only_from.iter().map(String::as_str))
+            .collect();
+        if kept.is_empty() {
+            return Ok((args, String::new()));
+        }
+        self.log.warn(
+            "rclone: keeping files an unfinished run may not have completed",
+            &[("count", &kept.len().to_string())],
+        );
+        let head = match (opposite, cfg.action) {
+            (true, RcloneAction::Pull) => recovery::KEPT_AFTER_PUSH,
+            (true, _) => recovery::KEPT_AFTER_OPPOSITE,
+            (false, _) => recovery::KEPT_AFTER_TWO_WAY,
+        };
+        Ok((args, recovery::kept_notice(kept, head)))
+    }
+
+    /// Run a one-way action that needs no repair pass of its own, keeping a
+    /// record until it is known to be clean: the opposite direction must not
+    /// trust what a cut connection or a killed process left on the target.
+    #[allow(clippy::result_large_err)]
+    fn recorded(
+        &self,
+        cfg: &SyncConfig,
+        args: &[String],
+        from: &str,
+        to: &str,
+        on_progress: Option<ProgressFn<'_>>,
+        token: Option<&CancellationToken>,
+    ) -> Result<SyncResult, SyncFailedError> {
+        let marker = Marker::new(&self.config_path, "one-way", from, to);
+        let since = marker.window().map_or_else(recovery::unix_now, |w| w.since);
+        self.record(&marker, since);
+        let outcome = self.execute(args, on_progress, &pending_seed_path(cfg), token);
+        match &outcome {
+            // The advice given while a record exists is to run this again, so
+            // a run that finished the job has to end it.
+            Ok(r) if !logged_errors(&r.stderr) && self.left_nothing_cut(cfg, from, to, token) => {
+                marker.clear();
+            }
+            _ => {
+                let until = Some(recovery::unix_now());
+                let _ = marker.set(Window { since, until });
+            }
+        }
+        outcome
+    }
+
+    /// Whether a run that ended without an error also completed the files an
+    /// earlier one cut short. It did if a cut file cannot exist (a local target
+    /// is written under a temporary name) or is not skipped for being newer.
+    fn left_nothing_cut(
+        &self,
+        cfg: &SyncConfig,
+        from: &str,
+        to: &str,
+        token: Option<&CancellationToken>,
+    ) -> bool {
+        let profile = cfg.profile.clone().unwrap_or_default();
+        let skips = matches!(cfg.action, RcloneAction::Push | RcloneAction::Pull)
+            || profile.update_mode
+            || profile.ignore_existing;
+        if !to.contains(':') || !skips {
+            return true;
+        }
+        let mut compare = cfg.clone();
+        compare.profile = Some(recovery::names_only(&profile));
+        matches!(self.find_cut(&compare, from, to, None, token), Ok(Some(c)) if c.cut.is_empty())
     }
 
     #[allow(clippy::result_large_err)]
@@ -721,6 +866,13 @@ impl RcloneClient {
             && self.path1_may_be_cut(&marker, src, dst)
         {
             self.repair_path1(cfg, &marker, src, dst, on_progress, token)?;
+        }
+        // A push or pull between the two that did not finish leaves the same cut
+        // files, and the complete copy would be the one deleted.
+        let one_way = |a, b| Marker::new(&self.config_path, "one-way", a, b).is_set();
+        let after_one_way = one_way(src, dst) || one_way(dst, src);
+        if after_one_way {
+            args = careful()?;
         }
         if marker.is_set() {
             args = careful()?;
@@ -870,6 +1022,28 @@ impl RcloneClient {
         on_progress: Option<ProgressFn<'_>>,
         token: Option<&CancellationToken>,
     ) -> Result<bool, SyncFailedError> {
+        let Some(Compared { cut, .. }) = self.find_cut(cfg, from, to, window, token)? else {
+            return Ok(false);
+        };
+        if cut.is_empty() {
+            return Ok(true);
+        }
+        let profile = cfg.profile.clone().unwrap_or_default();
+        self.send_again(&profile, marker, from, to, cut, on_progress, token)
+    }
+
+    /// The files on `to` that are cut copies of their source on `from`, and
+    /// the files only `from` has.
+    /// `Ok(None)`: the two sides could not be compared.
+    #[allow(clippy::result_large_err)]
+    fn find_cut(
+        &self,
+        cfg: &SyncConfig,
+        from: &str,
+        to: &str,
+        window: Option<Window>,
+        token: Option<&CancellationToken>,
+    ) -> Result<Option<Compared>, SyncFailedError> {
         let profile = cfg.profile.clone().unwrap_or_default();
         let stopped = || SyncFailedError {
             result: SyncResult::default(),
@@ -895,12 +1069,17 @@ impl RcloneClient {
             return Err(stopped());
         }
         let Ok((target, source)) = lists else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut cut = Vec::new();
         let mut edited = 0;
-        let nfc = !profile.no_unicode_normalize;
-        for file in recovery::short_files(&source, &target, window, nfc) {
+        let names = recovery::Names {
+            nfc: !profile.no_unicode_normalize,
+            // What rclone does for a local folder on macOS.
+            any_case: window.is_none() && !from.contains(':'),
+        };
+        let only_from = recovery::missing_from(&source, &target, names);
+        for file in recovery::short_files(&source, &target, window, names) {
             let is_cut = self.is_cut_copy(from, to, &file, window.is_none(), token);
             if is_stopped() {
                 return Err(stopped());
@@ -908,7 +1087,7 @@ impl RcloneClient {
             match is_cut {
                 Ok(true) => cut.push(file),
                 Ok(false) => edited += 1,
-                Err(_) => return Ok(false),
+                Err(_) => return Ok(None),
             }
         }
         if edited > 0 {
@@ -918,7 +1097,7 @@ impl RcloneClient {
             );
         }
         if cut.is_empty() {
-            return Ok(true);
+            return Ok(Some(Compared { cut, only_from }));
         }
         // Comparing can take long. A file changed since then is not ours.
         if window.is_none() {
@@ -934,9 +1113,23 @@ impl RcloneClient {
                 now.as_ref().is_ok_and(|now| find(now) == find(&target))
             };
             if !cut.iter().all(same) {
-                return Ok(false);
+                return Ok(None);
             }
         }
+        Ok(Some(Compared { cut, only_from }))
+    }
+
+    #[allow(clippy::result_large_err, clippy::too_many_arguments)]
+    fn send_again(
+        &self,
+        profile: &ProfileFlags,
+        marker: &Marker,
+        from: &str,
+        to: &str,
+        cut: Vec<ShortFile>,
+        on_progress: Option<ProgressFn<'_>>,
+        token: Option<&CancellationToken>,
+    ) -> Result<bool, SyncFailedError> {
         self.log.warn(
             "rclone: sending files again that were left incomplete",
             &[("count", &cut.len().to_string())],
@@ -950,8 +1143,8 @@ impl RcloneClient {
             "--use-json-log",
             "-v",
         ]);
-        flags.extend(safety_flags(RcloneAction::Copy, &profile));
-        flags.extend(Self::profile_to_flags(&recovery::resend_profile(&profile)));
+        flags.extend(safety_flags(RcloneAction::Copy, profile));
+        flags.extend(Self::profile_to_flags(&recovery::resend_profile(profile)));
         // Names the two sides spell differently cannot go in one list.
         let (listed, renamed): (Vec<_>, Vec<_>) =
             cut.into_iter().partition(|f| f.source == f.target);
@@ -2131,6 +2324,255 @@ mod tests {
         assert_ne!(digest(b"caf\xe8"), digest(b"caf\xe9"));
         assert_ne!(digest(b"a"), digest(b"a\n"));
         assert_eq!(digest(b"caf\xe8"), digest(b"caf\xe8"));
+    }
+
+    /// A record that a run writing `from` into `to` did not finish.
+    fn unclean(c: &RcloneClient, from: &str, to: &str) -> Marker {
+        let marker = Marker::new(&c.config_path, "one-way", from, to);
+        let window = Window {
+            since: recovery::unix_now(),
+            until: None,
+        };
+        marker.set(window).unwrap();
+        marker
+    }
+
+    fn filters(call: &[String]) -> Vec<&str> {
+        let pairs = call.windows(2).filter(|w| w[0] == "--filter");
+        pairs.map(|w| w[1].as_str()).collect()
+    }
+
+    #[test]
+    fn a_pull_keeps_the_file_an_interrupted_push_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let push = unclean(&c, "/src", "r:dst");
+        script_short_target(&fake);
+        let p = ProfileFlags {
+            includes: vec!["*.bin".into()],
+            excludes: vec!["*.tmp".into()],
+            delete_excluded: true,
+            ..Default::default()
+        };
+        let pull = SyncConfig {
+            profile: Some(p),
+            ..cfg(RcloneAction::Pull)
+        };
+        let result = c.sync(&pull, None, None).unwrap();
+        assert!(
+            result
+                .notice
+                .ends_with("Run the push again to finish them. Kept: big.bin"),
+            "{}",
+            result.notice
+        );
+        let call = fake.calls_for("copy").remove(0);
+        // Ours first: an include would otherwise win over it.
+        assert_eq!(filters(&call), ["- /big.bin", "+ *.bin", "- *.tmp", "- **"]);
+        for gone in ["--include", "--exclude", "--delete-excluded"] {
+            assert!(!call.iter().any(|a| a == gone), "{gone}");
+        }
+        // The push still has to finish the file.
+        assert!(push.window().is_some());
+    }
+
+    #[test]
+    fn a_push_keeps_the_file_an_interrupted_pull_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        unclean(&c, "r:dst", "/src");
+        fake.on_contains(
+            &["lsjson", "/src", "-R"],
+            listing(40, &chrono::Utc::now().to_rfc3339()),
+        );
+        fake.on_contains(
+            &["lsjson", "r:dst", "-R"],
+            listing(100, "2020-01-01T00:00:00Z"),
+        );
+        let result = c.sync(&cfg(RcloneAction::Push), None, None).unwrap();
+        assert!(
+            result.notice.contains("Run that sync again"),
+            "{}",
+            result.notice
+        );
+        assert_eq!(filters(&fake.calls_for("copy")[0]), ["- /big.bin"]);
+    }
+
+    #[test]
+    fn a_two_way_run_that_did_not_finish_also_holds_cut_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let marker = Marker::new(&c.config_path, "bisync", "/src", "r:dst");
+        marker.set_count(1);
+        script_short_target(&fake);
+        let result = c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+        assert!(
+            result.notice.contains("two-way sync again"),
+            "{}",
+            result.notice
+        );
+    }
+
+    #[test]
+    fn a_real_edit_on_the_other_side_still_comes_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        unclean(&c, "/src", "r:dst");
+        script_short_target(&fake);
+        fake.on(&["cat", "/src/big.bin"], Response::new().stdout("ours"));
+        fake.on(&["cat", "r:dst/big.bin"], Response::new().stdout("theirs"));
+        let result = c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+        assert_eq!(result.notice, "");
+        assert!(filters(&fake.calls_for("sync")[0]).is_empty());
+    }
+
+    #[test]
+    fn a_pull_that_cannot_compare_changes_nothing() {
+        let failing: [&[&str]; 2] = [&["lsjson", "r:dst", "-R"], &["cat"]];
+        for fail in failing {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new());
+            let c = guarded_client(&fake, dir.path());
+            unclean(&c, "/src", "r:dst");
+            script_short_target(&fake);
+            fake.on_contains(fail, Response::new().stderr("offline").exit(1));
+            let e = c
+                .sync(&cfg(RcloneAction::Pull), None, None)
+                .expect_err(fail[0]);
+            assert!(
+                e.message.starts_with("Nothing was changed"),
+                "{}",
+                e.message
+            );
+            assert!(fake.calls_for("sync").is_empty(), "{fail:?}");
+        }
+    }
+
+    #[test]
+    fn a_pull_does_not_delete_what_an_interrupted_push_never_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        unclean(&c, "/src", "r:dst");
+        fake.on_contains(
+            &["lsjson", "/src", "-R"],
+            listing(100, "2020-01-01T00:00:00Z"),
+        );
+        fake.on_contains(&["lsjson", "r:dst", "-R"], Response::new().stdout("[]"));
+        let p = ProfileFlags {
+            delete_timing: "during".into(),
+            excludes: vec!["*.tmp".into()],
+            ..Default::default()
+        };
+        let pull = SyncConfig {
+            profile: Some(p),
+            ..cfg(RcloneAction::Pull)
+        };
+        let result = c.sync(&pull, None, None).unwrap();
+        assert!(
+            result.notice.ends_with("Kept: big.bin"),
+            "{}",
+            result.notice
+        );
+        assert!(fake.calls_for("sync").is_empty());
+        let call = fake.calls_for("copy").remove(0);
+        assert_eq!(call[1..3], ["r:dst", "/src"]);
+        assert!(!call.iter().any(|a| a.starts_with("--delete")));
+        assert!(call.iter().any(|a| a == "--exclude"));
+    }
+
+    #[test]
+    fn without_an_unfinished_run_a_pull_is_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        script_short_target(&fake);
+        let result = c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+        assert_eq!(result.notice, "");
+        assert!(fake.calls_for("cat").is_empty());
+        let args = c.build_args(&cfg(RcloneAction::Pull)).unwrap();
+        assert_eq!(fake.calls_for("sync")[0], args);
+    }
+
+    #[test]
+    fn a_pull_that_did_not_finish_is_on_record_until_one_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let marker = Marker::new(&c.config_path, "one-way", "r:dst", "/src");
+        fake.on_once(&["sync"], Response::new().exit(1));
+        c.sync(&cfg(RcloneAction::Pull), None, None).unwrap_err();
+        assert!(marker.window().is_some());
+        // Until then a push deletes nothing. Running the pull again, as it
+        // advises, ends that.
+        c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+        assert_eq!(marker.window(), None);
+        c.sync(&cfg(RcloneAction::Push), None, None).unwrap();
+        assert_eq!(fake.calls_for("sync").len(), 3);
+    }
+
+    #[test]
+    fn a_push_that_may_not_replace_files_keeps_its_record_while_one_is_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let marker = unclean(&c, "/src", "r:dst");
+        script_short_target(&fake);
+        let push = push_profile(ProfileFlags {
+            immutable: true,
+            ..Default::default()
+        });
+        c.sync(&push, None, None).unwrap();
+        assert!(marker.window().is_some());
+        fake.on_contains(
+            &["lsjson", "r:dst", "-R"],
+            listing(100, "2020-01-01T00:00:00Z"),
+        );
+        c.sync(&push, None, None).unwrap();
+        assert_eq!(marker.window(), None);
+    }
+
+    #[test]
+    fn a_pull_holds_a_cut_file_whose_local_copy_changed_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        unclean(&c, "/src", "r:dst");
+        script_short_target(&fake);
+        fake.on_contains(
+            &["lsjson", "/src", "-R"],
+            Response::new().stdout(r#"[{"Path":"BIG.bin","Name":"BIG.bin","Size":100}]"#),
+        );
+        c.sync(&cfg(RcloneAction::Pull), None, None).unwrap();
+        let call = fake.calls_for("copy").remove(0);
+        assert_eq!(filters(&call), ["- /big.bin", "- /BIG.bin"]);
+    }
+
+    #[test]
+    fn a_two_way_run_after_an_unfinished_push_keeps_the_losing_copy() {
+        for (from, to) in [("/src", "r:dst"), ("r:dst", "/src")] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new());
+            let c = guarded_client(&fake, dir.path());
+            unclean(&c, from, to);
+            let bi = SyncConfig {
+                profile: Some(ProfileFlags {
+                    conflict_loser: "delete".into(),
+                    ..Default::default()
+                }),
+                ..cfg(RcloneAction::Bi)
+            };
+            c.sync(&bi, None, None).unwrap();
+            let call = fake.calls_for("bisync").remove(0);
+            assert!(
+                call.windows(2).any(|w| w == ["--conflict-loser", "num"]),
+                "{from}"
+            );
+        }
     }
 
     #[test]
