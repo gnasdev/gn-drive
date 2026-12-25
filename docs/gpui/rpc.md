@@ -665,7 +665,8 @@ JSON and re-emitted camelCase.
 ```
 
 `SyncStats` (`RcloneTypes.swift:32-52`). File statuses: `pending`,
-`transferring`, `checking`, `checked`, `completed`, `failed`. `stage` values
+`transferring`, `checking`, `checked`, `completed`, `failed`, `deleted`,
+`would-copy`, `would-delete`. `stage` values
 seen from the parser: `starting`, `connecting`, `listing`, `checking`,
 `transferring`, `retrying`. At most 150 file rows are tracked
 (`RcloneClient.maxTrackedFiles`).
@@ -2083,6 +2084,7 @@ reports them honestly; it does not paper over them.
 ## Changelog
 
 - 2026-12-26 — `profiles.save` no longer drops `maxDelete`, `maxDepth`, `multiThreadStreams`, `retries`, `lowLevelRetries` and `tpsLimit`. A profile saved with a delete limit ran without one. No shape changes.
+- 2026-12-26 — No method or shape changes. A file row's `status` can also be `deleted`, or in a dry run `would-copy` / `would-delete`; folders are no longer file rows. A run refuses a local path that is empty or `/`, and a flow reports `cancelled` only after rclone has exited.
 - 2026-12-25 — `service.install`, `service.start` and `service.restart` fail with `service_auth_damaged` when `auth.json` is damaged. A custom `clientSecret` in `remotes.oauth.start` reaches `rclone authorize` through the environment, and the token and secrets in `remotes.oauth.complete` are no longer command arguments. No shape changes.
 - 2026-12-25 — No method or shape changes. `remotes.add` no longer passes credentials to rclone as command arguments.
 - 2026-12-25 — No method or shape changes. A completed run's `errorMessage` can name `.conflict-` copies kept for files edited while an unfinished run was sending them, and can now hold two lines (see [sync-safety.md](../sync-safety.md)).

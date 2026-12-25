@@ -230,6 +230,9 @@ impl FlowEngine {
             if let Err(err) = waited {
                 if self.is_cancelled(&f.id) || matches!(err, SyncEngineError::TaskCancelled) {
                     let _ = sync.stop_sync(&task_id);
+                    // "Cancelled" means rclone has exited: until then the pair
+                    // is still being written and a new run would be refused.
+                    let _ = sync.wait_task(&task_id, &|| false);
                     self.publish(&f.id, &op.id, "cancelled", "");
                     return "cancelled";
                 }
@@ -878,6 +881,26 @@ mod tests {
             !evs.iter().any(|e| e.1 == "op2"),
             "op2 must not start after cancel: {evs:?}"
         );
+    }
+
+    #[test]
+    fn a_stopped_flow_is_not_cancelled_until_rclone_has_exited() {
+        let st = stack();
+        let slow_exit = Response::new()
+            .hang_until_cancelled()
+            .linger(Duration::from_millis(300));
+        st.fake.on_once(&["sync"], slow_exit);
+        save_flow(&st, "f9", &["op1"]);
+        let h = st.flows.start("f9").unwrap();
+        wait_until("rclone running", || !st.fake.calls_for("sync").is_empty());
+        st.flows.stop("f9").unwrap();
+        h.join().unwrap();
+
+        assert_eq!(st.flows.status("f9"), "cancelled");
+        assert!(st.sync.active_tasks().is_empty(), "rclone is still going");
+        // So Run works as soon as the window offers it again.
+        st.flows.execute("f9").unwrap();
+        assert_eq!(st.flows.status("f9"), "completed");
     }
 
     #[test]
