@@ -412,7 +412,8 @@ impl Provider {
     /// sign-in fields it calls optional but a server or bucket normally needs.
     pub fn asked_options(&self) -> Vec<ProviderOption> {
         let also: &[&str] = match self.name.as_str() {
-            "sftp" | "ftp" | "webdav" => &["user", "pass"],
+            "sftp" | "ftp" => &["user", "port", "pass"],
+            "webdav" => &["user", "pass"],
             "s3" => &[
                 "provider",
                 "access_key_id",
@@ -986,7 +987,7 @@ mod provider_tests {
                 option("pass", false, true, false),
             ],
         );
-        assert_eq!(names(&sftp), ["host", "user", "pass"]);
+        assert_eq!(names(&sftp), ["host", "user", "port", "pass"]);
         let s3 = provider(
             "s3",
             vec![

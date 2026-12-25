@@ -471,6 +471,7 @@ fn from_service(e: &ServiceError) -> RpcError {
         ServiceError::Locked => RpcError::new("service_locked", e.to_string()),
         ServiceError::Waiting => RpcError::new("service_waiting", e.to_string()),
         ServiceError::NotReady => RpcError::new("service_not_ready", e.to_string()),
+        ServiceError::Damaged(m) => RpcError::new("service_auth_damaged", m.clone()),
     }
 }
 

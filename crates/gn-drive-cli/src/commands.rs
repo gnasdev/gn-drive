@@ -98,8 +98,14 @@ pub fn run(a: RunArgs) -> CliResult {
         opts.config_dir.clone()
     };
     // Ending with success is what keeps launchd from starting it again.
-    if a.service && a.password.is_empty() && password_set(&dir)? {
-        return service_is_locked(&dir, "no master password");
+    if a.service {
+        match password_set(&dir) {
+            Err(e) => return service_not_started(&dir, &e.to_string(), "auth.json is damaged"),
+            Ok(true) if a.password.is_empty() => {
+                return service_is_locked(&dir, "no master password");
+            }
+            Ok(_) => {}
+        }
     }
     let locker = InstanceLocker::acquire(&dir)?;
 
@@ -146,10 +152,14 @@ pub fn run(a: RunArgs) -> CliResult {
 
 /// Say once why the service is not running, and end with success.
 fn service_is_locked(config_dir: &str, why: &str) -> CliResult {
-    health::write_locked(config_dir, START_LOCKED)?;
+    service_not_started(config_dir, START_LOCKED, why)
+}
+
+fn service_not_started(config_dir: &str, message: &str, why: &str) -> CliResult {
+    health::write_locked(config_dir, message)?;
     Logger::new(LogMode::Service)
         .with("service", "gn-drive")
-        .info("gn-drive service not started: locked", &[("reason", why)]);
+        .info("gn-drive service not started", &[("reason", why)]);
     Ok(())
 }
 
@@ -231,7 +241,13 @@ fn print_status(mgr: &LaunchdService, spec: &ServiceSpec) {
         );
         return;
     }
-    match mgr.status(spec) {
+    let status = mgr.status(spec);
+    let running = status.as_ref().is_ok_and(|st| st.running);
+    if let (false, Err(e)) = (running, mgr.auth_readable(spec)) {
+        println!("Service: Installed, not running: {e}");
+        return;
+    }
+    match status {
         Ok(st) if !st.running && mgr.needs_password(spec) => {
             println!("Service: Installed, not running: GN Drive is locked");
             return;

@@ -314,8 +314,10 @@ impl Dispatcher {
             cleanup();
             RpcError::new("oauth_failed", redact::sanitize(&e.to_string()))
         };
-        let mut current: ProcessOutput = rc
-            .create_remote_non_interactive(name, r#type, kvs)
+        // A custom client secret goes into the config file, not to rclone as
+        // an argument; `open` is what is left.
+        let (mut current, open): (ProcessOutput, _) = rc
+            .create_remote_for_wizard(name, r#type, kvs)
             .map_err(rclone_err)?;
         let mut steps = 0;
         loop {
@@ -370,7 +372,7 @@ impl Dispatcher {
                 .with_data(json!({"question": json::normalized_question(&q)})));
             };
             current = rc
-                .continue_remote_create(name, r#type, &state, &answer, kvs)
+                .continue_remote_create(name, r#type, &state, &answer, &open)
                 .map_err(rclone_err)?;
             if current.exit_code != 0 {
                 cleanup();
@@ -941,7 +943,18 @@ mod tests {
         assert!(r["expiresAt"].as_str().unwrap().ends_with('Z'));
         let args = &sp.calls()[0];
         assert_eq!(args.0, "/fake/rclone");
-        assert_eq!(&args.1[..4], ["authorize", "drive", "i", "s"]);
+        // The custom client is not on the command line.
+        assert_eq!(
+            &args.1[..3],
+            ["authorize", "drive", "--auth-no-open-browser"]
+        );
+        assert_eq!(
+            sp.envs(),
+            [
+                ("RCLONE_DRIVE_CLIENT_ID".into(), "i".into()),
+                ("RCLONE_DRIVE_CLIENT_SECRET".into(), "s".into())
+            ]
+        );
         assert!(args.1.contains(&"--auth-no-open-browser".to_string()));
         let e = err(f.d.handle("remotes.oauth.start", json!({"type":"drive"})));
         assert_eq!(e.code, "oauth_session_active");
@@ -992,7 +1005,14 @@ mod tests {
         let (f, sp) = oauth_fx();
         start_authorized(&f, &sp);
         f.fake.on(
-            &["config", "create"],
+            &["config", "providers"],
+            Response::new().stdout(
+                r#"[{"Name":"drive","Options":[{"Name":"scope"},{"Name":"team_drive"},{"Name":"client_secret","Sensitive":true}]}]"#,
+            ),
+        );
+        // With a secret the section is written here, then "config update".
+        f.fake.on(
+            &["config", "update"],
             Response::new().stdout(
                 r#"{"State":"*oauth-islocal,drive,,","Option":{"Name":"config_is_local"}}"#,
             ),
@@ -1017,7 +1037,7 @@ mod tests {
                 .subscribe(&[crate::event_bus::topic::STATE_CHANGED]);
         let r = f
             .d
-            .handle("remotes.oauth.complete", json!({"sessionID":"O1","name":"mine","config":{"team_drive":"td1","scope":"drive"}}))
+            .handle("remotes.oauth.complete", json!({"sessionID":"O1","name":"mine","config":{"team_drive":"td1","scope":"drive","client_secret":"own-secret"}}))
             .unwrap();
         assert_eq!(
             r,
@@ -1030,13 +1050,20 @@ mod tests {
             .filter(|c| c.contains(&"--continue".to_string()))
             .collect();
         assert_eq!(cont.len(), 3);
-        let result_of = |c: &Vec<String>| {
-            let i = c.iter().position(|a| a == "--result").unwrap();
-            c[i + 1].clone()
-        };
-        assert_eq!(result_of(&cont[0]), "false");
-        assert!(result_of(&cont[1]).contains("access_token"));
-        assert_eq!(result_of(&cont[2]), "td1");
+        // Neither the token nor the custom client secret is an argument.
+        for call in f.fake.calls() {
+            assert!(
+                !call
+                    .iter()
+                    .any(|a| a.contains("access_token") || a.contains("own-secret")),
+                "{call:?}"
+            );
+        }
+        let results: Vec<String> = f.fake.envs().into_iter().map(|(_, v)| v).collect();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0], "false");
+        assert!(results[1].contains("access_token"));
+        assert_eq!(results[2], "td1");
         // kvs are sorted and passed on each step.
         assert!(cont[0].contains(&"scope=drive".to_string()));
         assert_eq!(f.fake.calls_for("lsd").len(), 1);

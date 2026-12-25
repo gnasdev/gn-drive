@@ -1349,7 +1349,7 @@ Result:
 Behavior:
 
 1. Spawn
-   `rclone authorize <type> [clientID clientSecret] --auth-no-open-browser --config <path>`.
+   `rclone authorize <type> --auth-no-open-browser --config <path>`, with a custom client in `RCLONE_<TYPE>_CLIENT_ID` and `_CLIENT_SECRET`.
    `rclone authorize` opens a callback server on `127.0.0.1:53682`; it prints
    `Please go to the following link: <url>` and `Waiting for code...` on
    stderr.
@@ -2082,6 +2082,7 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2026-12-25 — `service.install`, `service.start` and `service.restart` fail with `service_auth_damaged` when `auth.json` is damaged. A custom `clientSecret` in `remotes.oauth.start` reaches `rclone authorize` through the environment, and the token and secrets in `remotes.oauth.complete` are no longer command arguments. No shape changes.
 - 2026-12-25 — No method or shape changes. `remotes.add` no longer passes credentials to rclone as command arguments.
 - 2026-12-25 — No method or shape changes. A completed run's `errorMessage` can name `.conflict-` copies kept for files edited while an unfinished run was sending them, and can now hold two lines (see [sync-safety.md](../sync-safety.md)).
 - 2026-12-25 — Background service with a master password. No method changes. `service.status` gains `locked` (installed, cannot run) and `service.health` gains `locked`. `auth.setup` gains `serviceWillStop` when the service is installed. `service.install` fails with `service_password_set` and writes nothing. `service.start` and `service.restart` wait up to 5 s for the service to report ready and fail with `service_locked`, `service_waiting` (the window holds the engine; it starts after the window closes) or `service_not_ready` (it may still be starting). `service.health` leaves out a `locked` record once the password is removed.

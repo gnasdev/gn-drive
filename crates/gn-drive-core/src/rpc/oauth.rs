@@ -40,6 +40,7 @@ pub trait OAuthSpawner: Send + Sync {
         &self,
         binary: &str,
         args: &[String],
+        env: &[(String, String)],
         on_chunk: ChunkFn,
         on_exit: ExitFn,
     ) -> std::io::Result<Arc<dyn OAuthChild>>;
@@ -96,12 +97,14 @@ impl OAuthSpawner for RealOAuthSpawner {
         &self,
         binary: &str,
         args: &[String],
+        env: &[(String, String)],
         on_chunk: ChunkFn,
         on_exit: ExitFn,
     ) -> std::io::Result<Arc<dyn OAuthChild>> {
         use std::process::{Command, Stdio};
         let mut child = Command::new(binary)
             .args(args)
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -322,9 +325,12 @@ impl OAuthManager {
         };
 
         let mut args = vec!["authorize".to_string(), r#type.to_string()];
+        // Not as arguments, where other users of the Mac can read them.
+        let mut env = Vec::new();
         if let (Some(id), Some(secret)) = (client_id, client_secret) {
-            args.push(id.to_string());
-            args.push(secret.to_string());
+            let prefix = env_prefix(r#type);
+            env.push((format!("RCLONE_{prefix}_CLIENT_ID"), id.to_string()));
+            env.push((format!("RCLONE_{prefix}_CLIENT_SECRET"), secret.to_string()));
         }
         args.extend([
             "--auth-no-open-browser".to_string(),
@@ -347,7 +353,10 @@ impl OAuthManager {
             }
         });
 
-        match inner.spawner.spawn(&inner.binary, &args, on_chunk, on_exit) {
+        match inner
+            .spawner
+            .spawn(&inner.binary, &args, &env, on_chunk, on_exit)
+        {
             Ok(child) => {
                 *session.child.lock() = Some(child);
                 // The child may have exited before the handle was stored.
@@ -510,6 +519,15 @@ impl OAuthManager {
     }
 }
 
+/// The name rclone uses for a backend's environment variables.
+fn env_prefix(r#type: &str) -> String {
+    match r#type {
+        "google cloud storage" => "GCS".into(),
+        "google photos" => "GPHOTOS".into(),
+        other => other.to_uppercase().replace('-', "_"),
+    }
+}
+
 /// rclone consent link (`…/auth?state=`), not the quoted redirect-root notice.
 fn is_consent_url(url: &str) -> bool {
     url.contains("/auth?") || url.ends_with("/auth")
@@ -669,6 +687,7 @@ pub mod testing {
     struct FakeInner {
         scripts: Mutex<Vec<Script>>,
         calls: Mutex<Vec<(String, Vec<String>)>>,
+        envs: Mutex<Vec<(String, String)>>,
         live: Mutex<Vec<(ChunkFn, ExitFn, bool)>>,
         terminated: Mutex<Vec<usize>>,
     }
@@ -707,6 +726,10 @@ pub mod testing {
         pub fn calls(&self) -> Vec<(String, Vec<String>)> {
             self.inner.calls.lock().clone()
         }
+        /// Every variable handed to a child, in order.
+        pub fn envs(&self) -> Vec<(String, String)> {
+            self.inner.envs.lock().clone()
+        }
         pub fn terminate_count(&self) -> usize {
             self.inner.terminated.lock().len()
         }
@@ -731,6 +754,7 @@ pub mod testing {
             &self,
             binary: &str,
             args: &[String],
+            env: &[(String, String)],
             on_chunk: ChunkFn,
             on_exit: ExitFn,
         ) -> std::io::Result<Arc<dyn OAuthChild>> {
@@ -738,6 +762,7 @@ pub mod testing {
                 .calls
                 .lock()
                 .push((binary.to_string(), args.to_vec()));
+            self.inner.envs.lock().extend_from_slice(env);
             let script = {
                 let mut s = self.inner.scripts.lock();
                 if s.is_empty() {
@@ -878,12 +903,18 @@ mod tests {
         let calls = sp.calls();
         assert_eq!(calls[0].0, "/fake/rclone");
         assert_eq!(
+            sp.envs(),
+            [
+                ("RCLONE_DRIVE_CLIENT_ID".into(), "cid".into()),
+                ("RCLONE_DRIVE_CLIENT_SECRET".into(), "sec".into())
+            ]
+        );
+        assert_eq!(env_prefix("google photos"), "GPHOTOS");
+        assert_eq!(
             calls[0].1,
             [
                 "authorize",
                 "drive",
-                "cid",
-                "sec",
                 "--auth-no-open-browser",
                 "--config",
                 "/tmp/fake.conf"
@@ -1091,6 +1122,7 @@ mod tests {
             .spawn(
                 "/bin/echo",
                 &["hello".to_string()],
+                &[],
                 Arc::new(move |k, t| {
                     if k == StreamKind::Stdout {
                         o.lock().push_str(t)
@@ -1112,6 +1144,7 @@ mod tests {
             .spawn(
                 "/bin/sleep",
                 &["30".to_string()],
+                &[],
                 Arc::new(|_, _| {}),
                 Arc::new(move |x| *c.lock() = Some(x)),
             )
@@ -1127,6 +1160,7 @@ mod tests {
             RealOAuthSpawner
                 .spawn(
                     "/nonexistent/rclone-xyz",
+                    &[],
                     &[],
                     Arc::new(|_, _| {}),
                     Arc::new(|_| {})
