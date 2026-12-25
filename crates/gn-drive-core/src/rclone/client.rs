@@ -852,6 +852,27 @@ impl RcloneClient {
         self.log
             .debug("rclone sync", &[("action", cfg.action.as_str())]);
         let (src, dst) = resolve_endpoints(cfg).map_err(fail)?;
+        // Until the end of this function: the records below belong to the two
+        // places, not to the run.
+        let _pair = if cfg.profile.as_ref().is_some_and(|p| p.dry_run) {
+            None
+        } else {
+            let stopped = || token.is_some_and(|t| t.is_cancelled());
+            let waiting = || {
+                self.log
+                    .info("rclone: waiting for another run of the same two", &[]);
+            };
+            match recovery::lock_pair(&self.config_path, &src, &dst, stopped, waiting) {
+                Some(held) => held,
+                None => {
+                    return Err(SyncFailedError {
+                        result: SyncResult::default(),
+                        message: "cancelled".into(),
+                        cancelled: true,
+                    });
+                }
+            }
+        };
         if matches!(cfg.action, RcloneAction::Bi | RcloneAction::BiResync) {
             return self.bisync(cfg, args, &src, &dst, on_progress, token);
         }
@@ -1195,7 +1216,12 @@ impl RcloneClient {
         };
         // An earlier run did not finish cleanly: repair before trusting the
         // target again. What could not be checked or sent stays open.
-        let mut open = marker.window();
+        // A record with no readable time is still a record.
+        let unknown = || Window {
+            since: 0,
+            until: None,
+        };
+        let mut open = marker.window().or_else(|| marker.is_set().then(unknown));
         if let Some(window) = open {
             match resend(window) {
                 Ok(true) => open = None,
@@ -2643,6 +2669,80 @@ mod tests {
     fn filters(call: &[String]) -> Vec<&str> {
         let pairs = call.windows(2).filter(|w| w[0] == "--filter");
         pairs.map(|w| w[1].as_str()).collect()
+    }
+
+    /// formal/PairRuns.tla: a record stays while a run it stands for is going.
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn a_second_run_does_not_remove_the_record_of_one_still_going() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = Arc::new(guarded_client(&fake, dir.path()));
+        fake.on_once(&["sync"], Response::new().hang_until_cancelled());
+        let first = CancellationToken::new();
+        let run = |token: CancellationToken| {
+            let c = c.clone();
+            std::thread::spawn(move || {
+                c.sync(&push_profile(Default::default()), None, Some(&token))
+            })
+        };
+        let a = run(first.clone());
+        while fake.calls_for("sync").is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let b = run(CancellationToken::new());
+        let marker = Marker::new(&c.config_path, "one-way", "/src", "r:dst");
+        let start = Instant::now();
+        while !b.is_finished() && start.elapsed() < Duration::from_millis(500) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let kept = marker.is_set();
+        first.cancel();
+        assert!(a.join().unwrap().is_err());
+        assert!(b.join().unwrap().is_ok());
+        assert!(kept, "the record of the run still going was removed");
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn stop_works_while_waiting_for_another_run_of_the_same_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = Arc::new(guarded_client(&fake, dir.path()));
+        fake.on_once(&["sync"], Response::new().hang_until_cancelled());
+        let first = CancellationToken::new();
+        let a = {
+            let (c, token) = (c.clone(), first.clone());
+            std::thread::spawn(move || {
+                c.sync(&push_profile(Default::default()), None, Some(&token))
+            })
+        };
+        while fake.calls_for("sync").is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The other direction between the same two is the same pair.
+        let second = CancellationToken::new();
+        second.cancel();
+        let err = c
+            .sync(&cfg(RcloneAction::Pull), None, Some(&second))
+            .unwrap_err();
+        assert!(err.cancelled);
+        assert_eq!(fake.calls_for("sync").len(), 1, "the second run started");
+        first.cancel();
+        let _ = a.join().unwrap();
+    }
+
+    #[test]
+    fn a_push_repairs_after_a_record_that_a_crash_left_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new());
+        let c = guarded_client(&fake, dir.path());
+        let marker = unclean(&c, "/src", "r:dst");
+        std::fs::write(marker.list_path().with_extension(""), "").unwrap();
+        script_short_target(&fake);
+        c.sync(&push_profile(Default::default()), None, None)
+            .unwrap();
+        assert!(resends(&fake) > 0, "the cut file was not sent again");
     }
 
     #[test]

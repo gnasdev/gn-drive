@@ -87,6 +87,11 @@ tasks:
         HOME="$tmp/home" GN_DRIVE_CONFIG_DIR="$tmp/cfg" GN_DRIVE_PASSWORD= \
           PATH="$tmp/bin:/usr/bin:/bin" target/debug/gn-drive doctor
 
+  formal:
+    summary: TLA+ models and the tests tied to them (Java 11+, rclone). See formal/README.md
+    cmds:
+      - formal/check.sh
+
   smoke:
     summary: stdio RPC smoke with a fake rclone and a temp config dir
     cmds:

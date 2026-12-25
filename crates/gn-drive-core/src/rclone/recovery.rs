@@ -5,8 +5,9 @@ use super::types::{FileEntry, ProfileFlags, RcloneAction, SyncConfig};
 use chrono::DateTime;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 
 /// A target's clock may be behind ours by this much.
@@ -90,11 +91,56 @@ impl Marker {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&self.path, text)
+        // Atomic: a kill here must not leave the record empty.
+        crate::crypto::write_atomic_0600(&self.path, text.as_bytes())
     }
 
     pub(super) fn clear(&self) {
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Held by the one run that is writing between two places, in either
+/// direction and in any process. Runs of the same two share their records, so
+/// one that finished would otherwise remove the record of one still going.
+/// The system releases it when the process dies.
+///
+/// `Ok(None)`: stopped while waiting. A lock file that cannot be made holds
+/// nobody up.
+pub(super) fn lock_pair(
+    config_path: &str,
+    a: &str,
+    b: &str,
+    stopped: impl Fn() -> bool,
+    waiting: impl FnOnce(),
+) -> Option<Option<File>> {
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    let path = Marker::new(config_path, "pair", a, b)
+        .path
+        .with_extension("lock");
+    let open = || {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        options.open(&path).ok()
+    };
+    let Some(file) = open() else {
+        return Some(None);
+    };
+    let mut waiting = Some(waiting);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(Some(file)),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(_)) => return Some(None),
+        }
+        if stopped() {
+            return None;
+        }
+        if let Some(say) = waiting.take() {
+            say();
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
