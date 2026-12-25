@@ -301,7 +301,7 @@ fn child(dir: &str, name: &str) -> String {
 mod tests {
     use super::*;
     use crate::keychain::MemorySecureStore;
-    use crate::models::HistoryEntry;
+    use crate::models::{Flow, HistoryEntry};
     use crate::rclone::testing::FakeRunner;
 
     fn opts(dir: &std::path::Path, runner: Arc<FakeRunner>) -> ContainerOptions {
@@ -379,6 +379,151 @@ mod tests {
         assert_eq!(state(&cli), "running");
         cli.close();
         assert_eq!(state(&open(true)), "failed");
+    }
+
+    /// Setting the first password must lose nothing: not the accounts, not
+    /// the flows, not the history, with or without any of them.
+    #[test]
+    fn a_first_password_keeps_accounts_flows_and_history() {
+        const CONF: &[u8] = b"[nas]\ntype = alias\nremote = /srv\n";
+        for with_data in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let runner = Arc::new(FakeRunner::new());
+            let conf = dir.path().join("rclone.conf");
+            let app = AppContainer::new(opts(dir.path(), runner.clone())).unwrap();
+            if with_data {
+                std::fs::write(&conf, CONF).unwrap();
+                let store = app.store().unwrap();
+                store
+                    .save_flow(&mut Flow {
+                        id: "f".into(),
+                        name: "Photos".into(),
+                        ..Flow::default()
+                    })
+                    .unwrap();
+                store
+                    .save_history(&HistoryEntry {
+                        id: "h".into(),
+                        state: "completed".into(),
+                        ..HistoryEntry::default()
+                    })
+                    .unwrap();
+            }
+            app.auth.setup_password("test-pass-1").unwrap();
+            app.close();
+            assert!(!dir.path().join("gn-drive.db").exists(), "left plaintext");
+            assert!(dir.path().join("gn-drive.db.enc").exists());
+            assert!(!conf.exists(), "left plaintext");
+
+            // Twice: the second start must not mistake anything for a leftover.
+            for _ in 0..2 {
+                let app = AppContainer::new(opts(dir.path(), runner.clone())).unwrap();
+                assert!(app.store().is_none(), "opened without the password");
+                app.auth.unlock("test-pass-1").unwrap();
+                app.after_unlock().unwrap();
+                let store = app.store().unwrap();
+                let flows = store.list_flows().unwrap();
+                let history = store.list_history(10, 0).unwrap();
+                if with_data {
+                    assert_eq!(std::fs::read(&conf).unwrap(), CONF);
+                    assert_eq!(flows.len(), 1);
+                    assert_eq!(flows[0].name, "Photos");
+                    assert_eq!(history.len(), 1);
+                } else {
+                    assert!(flows.is_empty() && history.is_empty());
+                }
+                app.close();
+            }
+        }
+    }
+
+    /// The app can die at any moment after the first password is saved: right
+    /// away, with some files encrypted, or while the readable ones are removed.
+    #[test]
+    fn a_first_password_loses_nothing_when_the_app_dies_half_way() {
+        const CONF: &str = "[nas]\ntype = alias\nremote = /srv\n";
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let runner = Arc::new(FakeRunner::new());
+        let app = AppContainer::new(opts(dir.path(), runner.clone())).unwrap();
+        std::fs::write(at("rclone.conf"), CONF).unwrap();
+        let mut flow = Flow {
+            id: "f".into(),
+            name: "Photos".into(),
+            ..Flow::default()
+        };
+        app.store().unwrap().save_flow(&mut flow).unwrap();
+        let entry = HistoryEntry {
+            id: "h".into(),
+            state: "completed".into(),
+            ..HistoryEntry::default()
+        };
+        app.store().unwrap().save_history(&entry).unwrap();
+        app.auth.setup_password("test-pass-1").unwrap();
+        let read_all = || -> std::collections::BTreeMap<String, Vec<u8>> {
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    (name, std::fs::read(e.path()).unwrap())
+                })
+                .collect()
+        };
+        // The database is open, so part of it is still in its log.
+        let open = read_all();
+        app.close();
+        let closed = read_all();
+        for (name, data) in open.iter().chain(&closed) {
+            let found = data.windows(11).any(|w| w == b"test-pass-1");
+            assert!(!found, "the password is in {name}");
+        }
+        assert!(open.contains_key("gn-drive.db") && closed.contains_key("gn-drive.db.enc"));
+
+        let (db, conf) = ("gn-drive.db", "rclone.conf");
+        let (db_enc, conf_enc) = ("gn-drive.db.enc", "rclone.conf.enc");
+        let (db_aside, conf_aside) = (".gn-drive.db.lock.tmp", ".rclone.conf.lock.tmp");
+        // Which files are encrypted, and what became of the readable ones.
+        type State<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+        let states: [State; 6] = [
+            (&[], &[(db, db), (conf, conf)]),
+            (&[db_enc], &[(db, db), (conf, conf)]),
+            (&[conf_enc], &[(db, db), (conf, conf)]),
+            (&[db_enc, conf_enc], &[(db, db), (conf, conf)]),
+            (&[db_enc, conf_enc], &[(db, db_aside), (conf, conf)]),
+            (&[db_enc, conf_enc], &[(conf, conf_aside)]),
+        ];
+        for (encrypted, readable) in states {
+            let copy = tempfile::tempdir().unwrap();
+            let put = |name: &str, data: &[u8]| {
+                std::fs::write(copy.path().join(name), data).unwrap();
+            };
+            put("auth.json", &open["auth.json"]);
+            for name in encrypted {
+                put(name, &closed[*name]);
+            }
+            for (from, to) in readable {
+                put(to, &open[*from]);
+            }
+            for log in ["gn-drive.db-wal", "gn-drive.db-shm"] {
+                // Folded into the database before that is encrypted.
+                if let (false, Some(data)) = (encrypted.contains(&db_enc), open.get(log)) {
+                    put(log, data);
+                }
+            }
+            let app = AppContainer::new(opts(copy.path(), runner.clone())).unwrap();
+            app.auth.unlock("test-pass-1").unwrap();
+            app.after_unlock().unwrap();
+            let store = app.store().unwrap();
+            let case = format!("{encrypted:?} {readable:?}");
+            assert_eq!(store.list_flows().unwrap().len(), 1, "{case}");
+            assert_eq!(store.list_history(10, 0).unwrap().len(), 1, "{case}");
+            let kept = std::fs::read_to_string(copy.path().join(conf)).unwrap();
+            assert_eq!(kept, CONF, "{case}");
+            app.close();
+            assert!(!copy.path().join(conf).exists(), "{case}");
+        }
     }
 
     #[test]

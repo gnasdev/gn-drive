@@ -467,6 +467,10 @@ fn from_service(e: &ServiceError) -> RpcError {
             RpcError::new("service_not_installed", "service is not installed")
         }
         ServiceError::Launchctl(m) => RpcError::new("service_error", sanitize(m)),
+        ServiceError::PasswordSet => RpcError::new("service_password_set", e.to_string()),
+        ServiceError::Locked => RpcError::new("service_locked", e.to_string()),
+        ServiceError::Waiting => RpcError::new("service_waiting", e.to_string()),
+        ServiceError::NotReady => RpcError::new("service_not_ready", e.to_string()),
     }
 }
 

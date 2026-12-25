@@ -92,6 +92,9 @@ pub struct ServiceHealth {
     pub last_error: String,
     #[serde(rename = "active_tasks")]
     pub active_tasks: Vec<String>,
+    /// The service exited because GN Drive is locked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 impl ServiceHealth {
@@ -108,6 +111,7 @@ impl ServiceHealth {
             next_schedule_at: None,
             last_error: String::new(),
             active_tasks: Vec::new(),
+            locked: false,
         }
     }
 
@@ -119,6 +123,12 @@ impl ServiceHealth {
     pub fn read(config_dir: &str) -> Option<ServiceHealth> {
         let data = std::fs::read(Self::health_path(config_dir)).ok()?;
         serde_json::from_slice(&data).ok()
+    }
+
+    /// `read`, without a "locked" record from before the password was removed.
+    pub fn current(config_dir: &str) -> Option<ServiceHealth> {
+        Self::read(config_dir)
+            .filter(|h| !h.locked || crate::auth::password_set(config_dir).unwrap_or(true))
     }
 
     pub fn is_stale_at(&self, at: DateTime<Utc>) -> bool {
@@ -157,13 +167,26 @@ impl ServiceHealth {
             "nextScheduleAt": d(&self.next_schedule_at),
             "lastError": self.last_error,
             "activeTasks": self.active_tasks,
+            "locked": self.locked,
         })
     }
 }
 
+/// Record, once, that the service did not start because GN Drive is locked.
+pub fn write_locked(config_dir: &str, reason: &str) -> std::io::Result<()> {
+    let mut health = ServiceHealth::new(i64::from(std::process::id()));
+    health.locked = true;
+    health.last_error = reason.to_string();
+    Shared {
+        path: ServiceHealth::health_path(config_dir),
+        health: Mutex::new(health),
+    }
+    .write_now()
+}
+
 /// RPC `service.health` result for a config dir (`{"present":false}` when absent).
 pub fn rpc_health_json(config_dir: &str) -> serde_json::Value {
-    match ServiceHealth::read(config_dir) {
+    match ServiceHealth::current(config_dir) {
         Some(h) => h.to_rpc_json(),
         None => serde_json::json!({ "present": false }),
     }

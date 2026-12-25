@@ -510,6 +510,30 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Health checks and the technical log, useful when something goes wrong",
         "Kiểm tra tình trạng và nhật ký kỹ thuật, hữu ích khi có sự cố",
     ),
+    (
+        "The background service was not installed. GN Drive has a master password, and the service cannot ask for it. Keep the GN Drive window open to run schedules, or remove the master password.",
+        "Chưa cài service chạy nền. GN Drive có mật khẩu chính, mà service không thể hỏi mật khẩu. Hãy để cửa sổ GN Drive mở để chạy lịch, hoặc gỡ mật khẩu chính.",
+    ),
+    (
+        "The background service did not start: GN Drive is locked, and the service cannot ask for the master password.",
+        "Service chạy nền không khởi động được: GN Drive đang khoá, mà service không thể hỏi mật khẩu chính.",
+    ),
+    (
+        "The background service is not running yet: GN Drive is open. It starts after the window is closed.",
+        "Service chạy nền chưa chạy vì GN Drive đang mở. Service sẽ chạy sau khi đóng cửa sổ.",
+    ),
+    (
+        "The background service is not ready yet. It may still be starting, so check its status in a moment. Its log is gn-drive.err.log in the settings folder.",
+        "Service chạy nền chưa sẵn sàng. Có thể service vẫn đang khởi động, hãy xem lại trạng thái sau ít giây. Log là gn-drive.err.log trong thư mục cài đặt.",
+    ),
+    (
+        "Installed, not running: GN Drive is locked",
+        "Đã cài nhưng không chạy: GN Drive đang khoá",
+    ),
+    (
+        "The background service will stop running: it cannot ask for the master password. Keep the GN Drive window open to run schedules.",
+        "Service chạy nền sẽ ngừng chạy vì không thể hỏi mật khẩu chính. Hãy để cửa sổ GN Drive mở để chạy lịch.",
+    ),
     ("Healthy", "Tốt"),
     ("Hide", "Ẩn"),
     ("Hide password", "Ẩn mật khẩu"),
@@ -926,6 +950,27 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Đổi tên thư mục ở đây thì mọi kết nối dùng nó đổi theo.",
     ),
     ("Repeat password", "Nhập lại mật khẩu"),
+    (
+        "Protect your cloud accounts and history with a master password",
+        "Bảo vệ tài khoản đám mây và lịch sử bằng mật khẩu chính",
+    ),
+    (
+        "Protect GN Drive with this password",
+        "Bảo vệ GN Drive bằng mật khẩu này",
+    ),
+    ("Password set", "Đã đặt mật khẩu"),
+    (
+        "GN Drive encrypts your cloud accounts and run history with it when it locks or quits.",
+        "GN Drive dùng mật khẩu này để mã hoá tài khoản đám mây và lịch sử chạy mỗi khi khoá hoặc thoát.",
+    ),
+    (
+        "GN Drive asks for it after you lock it. Until then your Mac's keychain keeps it open across restarts.",
+        "GN Drive hỏi mật khẩu sau khi bạn khoá. Trước đó, chuỗi khoá của máy Mac giữ ứng dụng mở qua các lần khởi động lại.",
+    ),
+    (
+        "A forgotten password cannot be recovered. Without it you cannot open your cloud accounts, flows or history again.",
+        "Quên mật khẩu thì không khôi phục được. Không có nó, bạn không thể mở lại tài khoản đám mây, flow và lịch sử.",
+    ),
     (
         "Replace the current password with the new one",
         "Thay mật khẩu hiện tại bằng mật khẩu mới",
