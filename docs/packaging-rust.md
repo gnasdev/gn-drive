@@ -7,10 +7,11 @@ Swift app's bundle id (`com.gndrive.app`), so it replaces the Swift app in
 
 ## CI and release
 
-- `ci.yml` runs the Swift job only when the Swift app or its build files change,
-  and the Rust job only when the Rust code or its scripts change; documentation
-  alone runs neither (`scripts/ci-changes.sh`). A newer commit cancels the older
-  run of a branch, never a run on `main`.
+- In a pull request, `ci.yml` runs the Swift job only when the Swift app or its
+  build files change, and the Rust job only when the Rust code or its scripts
+  change; documentation alone runs neither (`scripts/ci-changes.sh`). A push to
+  `main` always runs both. A newer commit cancels the older run of a branch,
+  never a run on `main`.
 - `ci.yml`, job "Rust test and app bundle": always tests the engine and the
   command line. The window depends on the private `ns-gpui` repository; its
   tests and the bundle run only when the secret `NS_GPUI_DEPLOY_KEY` (a

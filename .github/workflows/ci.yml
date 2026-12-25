@@ -1,8 +1,9 @@
 # Tests the Swift app and builds the bundle the way release.yml does,
 # without publishing anything.
 #
-# macOS runners are scarce, so a job runs only when its part changed
-# (scripts/ci-changes.sh). A skipped job still reports its check, as skipped.
+# macOS runners are scarce, so in a pull request a job runs only when its part
+# changed (scripts/ci-changes.sh). A skipped job still reports its check, as
+# skipped. A push to main always runs both.
 # Version tags run release.yml and release-rust.yml, which are not filtered.
 name: CI
 
@@ -41,11 +42,16 @@ jobs:
       - name: Compare
         id: parts
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          # An unknown base gives an empty list, which runs everything.
-          { git diff --name-only --no-renames "$BASE...$HEAD" || true; } | scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+          # An empty list runs everything: always on main, and when the base is
+          # not known.
+          {
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              git diff --name-only --no-renames "$BASE...$HEAD" || true
+            fi
+          } | scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
 
   swift:
     needs: changes
