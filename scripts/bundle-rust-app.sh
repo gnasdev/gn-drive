@@ -6,6 +6,7 @@
 # Writes dist/rust/GNDrive.app, signed ad hoc. Publishes nothing. The window
 # depends on the private ns-gpui repository, so cargo needs access to it.
 # `CLI_ONLY=1` stops after the CLI and rclone, for a machine without access.
+# CARGO_BUILD_TARGET builds for that target on a machine with another CPU.
 set -euo pipefail
 
 VERSION="${1:-dev}"
@@ -15,6 +16,7 @@ cd "$ROOT"
 export GN_DRIVE_VERSION="$VERSION"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 TARGET="${CARGO_TARGET_DIR:-}"
+TRIPLE="${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}"
 
 # Panic messages carry source paths. Keep this machine's folders and user name
 # out of a public download.
@@ -43,7 +45,7 @@ if [ -z "$RCLONE_SRC" ] || [ ! -x "$RCLONE_SRC" ]; then
 fi
 
 cargo build --release --locked -p gn-drive-cli
-CLI="${TARGET:-$ROOT/target}/release/gn-drive"
+CLI="${TARGET:-$ROOT/target}/${TRIPLE}release/gn-drive"
 
 APP="$ROOT/dist/rust/GNDrive.app"
 rm -rf "$APP"
@@ -60,7 +62,7 @@ if [ "${CLI_ONLY:-}" = 1 ]; then
 fi
 
 (cd apps/gn-drive-gpui && cargo build --release --locked)
-WINDOW="${TARGET:-$ROOT/apps/gn-drive-gpui/target}/release/gn-drive-gpui"
+WINDOW="${TARGET:-$ROOT/apps/gn-drive-gpui/target}/${TRIPLE}release/gn-drive-gpui"
 cp "$WINDOW" "$APP/Contents/MacOS/GNDrive"
 no_local_paths "$APP/Contents/MacOS/GNDrive"
 
@@ -90,5 +92,8 @@ if grep -q "ns-dev-" "$APP/Contents/MacOS/GNDrive"; then
 fi
 
 echo "✓ built $APP ($VERSION)"
-"$APP/Contents/MacOS/gn-drive" --version
+# A binary for another CPU cannot run here.
+if [ -z "$TRIPLE" ]; then
+    "$APP/Contents/MacOS/gn-drive" --version
+fi
 du -sh "$APP"

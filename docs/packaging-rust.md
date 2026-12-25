@@ -12,6 +12,11 @@ Swift app's bundle id (`com.gndrive.app`), so it replaces the Swift app in
   change; documentation alone runs neither (`scripts/ci-changes.sh`). A push to
   `main` always runs both. A newer commit cancels the older run of a branch,
   never a run on `main`.
+- `ci.yml`'s macOS jobs run on `macos-26-intel`, because the free arm64 machines
+  often never take a job. Tests run natively (x86_64). The bundles are
+  cross-built for arm64 with the official arm64 rclone (`scripts/ci-rclone.sh`)
+  and their CPU is checked, but the arm64 binaries are not run there. The
+  release workflows build on arm64.
 - `ci.yml`, job "Rust test and app bundle": always tests the engine and the
   command line. The window depends on the private `ns-gpui` repository; its
   tests and the bundle run only when the secret `NS_GPUI_DEPLOY_KEY` (a
