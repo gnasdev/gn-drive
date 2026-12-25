@@ -9,7 +9,7 @@
 set -euo pipefail
 
 VERSION="${1:-dev}"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$ROOT"
 
 export GN_DRIVE_VERSION="$VERSION"
@@ -27,10 +27,13 @@ for dir in "$CARGO_DIR"/git/checkouts/ns-gpui-*/*; do
 done
 export CARGO_ENCODED_RUSTFLAGS
 no_local_paths() {
-    if LC_ALL=C grep -qF -e "$HOME/" -e "$ROOT/" "$1"; then
-        echo "✗ $1 contains paths of this machine" >&2
+    local found
+    found="$(LC_ALL=C grep -aoE "($HOME|$ROOT)/[[:graph:]]{0,90}" "$1" | sort -u | head -5 || true)"
+    [ -z "$found" ] || {
+        echo "✗ $(basename "$1") contains paths of this machine. A file it reads from there is missing on every other Mac:" >&2
+        echo "$found" >&2
         exit 1
-    fi
+    }
 }
 
 RCLONE_SRC="${RCLONE_SRC:-$(command -v rclone || true)}"
