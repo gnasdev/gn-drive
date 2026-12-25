@@ -1,13 +1,13 @@
 ------------------------------ MODULE PairRuns ------------------------------
 (* Runs that write between the same two places share one "unfinished" record
    (crates/gn-drive-core/src/rclone/client.rs: sync, guarded; recovery.rs:
-   Marker, lock_pair). While a file cut short may be on the target, the record
+   Marker; places.rs: hold). While a file cut short may be on the target, the record
    must be there: it is what makes a later push send the file again and keeps
    a pull from replacing the complete copy with the cut one. *)
 EXTENDS Naturals
 
 CONSTANTS
-    Serialize,    \* one run at a time per pair (lock_pair)
+    Serialize,    \* one run at a time per pair (places::hold)
     AtomicRecord, \* the record is written by rename
     ReadEmpty     \* an empty record counts as a record
 

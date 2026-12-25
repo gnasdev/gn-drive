@@ -8,7 +8,7 @@ Local-only sync engine and macOS app for cloud storage, powered by [rclone](http
 |---|---|
 | Engine and CLI: `crates/gn-drive-core`, `crates/gn-drive-cli` | Current (Rust) |
 | Window: `apps/gn-drive-gpui` | Current (GPUI), links the engine in-process |
-| Swift: `Sources/`, `Tests/`, `Package.swift` | Old, but **releases are still built from it** (up to v0.6.1); removed once releases switch to Rust |
+| Swift: `Sources/`, `Tests/`, `Package.swift` | Old, but **releases are still built from it** (up to v0.6.2); removed once releases switch to Rust |
 | Go: `cmd/`, `internal/`; Vue portal: `frontend/` | Reference only |
 
 The Rust engine has no HTTP server and no web UI.

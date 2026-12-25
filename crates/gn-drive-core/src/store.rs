@@ -463,7 +463,7 @@ impl Store {
     pub fn list_history(&self, limit: i64, offset: i64) -> Result<Vec<HistoryEntry>> {
         let rows = self.db.query(
             &format!(
-                "SELECT {HISTORY_COLUMNS} FROM history ORDER BY start_time DESC LIMIT ? OFFSET ?"
+                "SELECT {HISTORY_COLUMNS} FROM history ORDER BY start_time DESC, rowid DESC LIMIT ? OFFSET ?"
             ),
             &[i(limit), i(offset)],
         )?;
@@ -478,7 +478,7 @@ impl Store {
     ) -> Result<Vec<HistoryEntry>> {
         let rows = self.db.query(
             &format!(
-                "SELECT {HISTORY_COLUMNS} FROM history WHERE profile_name = ? ORDER BY start_time DESC LIMIT ? OFFSET ?"
+                "SELECT {HISTORY_COLUMNS} FROM history WHERE profile_name = ? ORDER BY start_time DESC, rowid DESC LIMIT ? OFFSET ?"
             ),
             &[t(profile), i(limit), i(offset)],
         )?;

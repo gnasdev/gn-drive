@@ -21,7 +21,7 @@ while IFS= read -r path; do
         .github/workflows/release.yml) swift=true ;;
         crates/* | apps/* | formal/* | Cargo.toml | Cargo.lock) rust=true ;;
         scripts/bundle-rust-app.sh | scripts/packaging/Info.rust.plist) rust=true ;;
-        scripts/ci-ns-gpui-access.sh | scripts/rpc-smoke.sh | scripts/release-app.sh) rust=true ;;
+        scripts/ci-ns-gpui-access.sh | scripts/rpc-smoke.sh | scripts/release-app.sh | scripts/release.sh) rust=true ;;
         .github/workflows/release-rust.yml) rust=true ;;
         *) swift=true rust=true ;;
     esac

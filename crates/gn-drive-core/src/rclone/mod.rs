@@ -3,11 +3,13 @@
 //! so tests can substitute a fake.
 
 pub mod client;
+mod places;
 mod recovery;
 #[cfg(test)]
 mod safety_props;
 pub mod stats;
-pub use client::RcloneClient;
+pub use client::{EMPTY_SOURCE, RcloneClient};
+pub(crate) use places::{WHOLE_DISK, nested_by_name};
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 pub mod types;

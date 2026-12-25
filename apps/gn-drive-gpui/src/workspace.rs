@@ -101,6 +101,8 @@ fn file_status(status: &str, progress: f64) -> String {
 /// The engine's stage words, in the window's language.
 fn stage_label(stage: &str) -> String {
     match stage {
+        "starting" => t("Starting").into(),
+        "waiting" => t("Waiting for another run that uses these folders").into(),
         "connecting" => t("Connecting").into(),
         "listing" => t("Listing files").into(),
         "checking" => t("Comparing files").into(),

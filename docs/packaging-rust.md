@@ -35,6 +35,19 @@ On a Mac with Apple silicon that can read `ns-gpui`:
 
 The workflow stops if `docs/releases/<version>.md` is missing or empty.
 
+## One command
+
+    scripts/release.sh v0.7.1 --check        # only looks whether it could be released
+    scripts/release.sh v0.7.1                # builds and publishes a pre-release
+
+It takes the newest commit on `main`. It stops before doing anything unless the
+release notes and the changelog entry exist, the version is new, every check on
+that commit passed and this Mac can build the window. Then it starts
+`release-rust.yml`, waits for it (at most 90 minutes) and runs
+`release-app.sh --publish --prerelease`. If it breaks after the draft was made,
+run the `release-app.sh` line it prints. Afterwards, set the date in
+`CHANGELOG.md`.
+
 ## Pre-release first
 
     scripts/release-app.sh v0.7.0 --publish --prerelease

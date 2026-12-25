@@ -318,7 +318,7 @@ fn a_running_sync_is_not_marked_as_cut_off_by_a_password_change() {
     });
     f.container
         .sync_engine
-        .start_path_sync("push", "p", "/tmp/a", "/tmp/b", None)
+        .start_path_sync("push", "p", "/tmp/a", "/tmp/b", None, false)
         .unwrap();
     let state = || {
         let rows = f.container.store()?.list_history(1, 0).ok()?;
@@ -805,7 +805,7 @@ fn sync_profile_dry_run_returns_running_state_without_wait() {
     let f = fixture();
     f.ok(
         "profiles.save",
-        json!({"profile": {"name": "p", "from": f.dir, "to": format!("{}/o", f.dir)}}),
+        json!({"profile": {"name": "p", "from": format!("{}/i", f.dir), "to": format!("{}/o", f.dir)}}),
     );
     let r = f.ok(
         "sync.profile",
@@ -1009,7 +1009,8 @@ fn lock_is_refused_while_a_sync_runs() {
     f.ok(
         "operations.create",
         json!({"flowID": "F1", "operation": {"id": "O1", "sourceRemote": "",
-               "sourcePath": f.dir, "targetRemote": "", "targetPath": f.dir, "action": "push"}}),
+               "sourcePath": format!("{}/i", f.dir), "targetRemote": "",
+               "targetPath": format!("{}/o", f.dir), "action": "push"}}),
     );
     f.runner
         .on(&["sync"], Response::new().hang_until_cancelled());

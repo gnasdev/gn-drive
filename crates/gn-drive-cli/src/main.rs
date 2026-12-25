@@ -154,6 +154,9 @@ pub struct SyncArgs {
     /// Preview only — do not change files
     #[arg(long)]
     pub dry_run: bool,
+    /// Run even if the source has no files: everything in the target is then deleted
+    #[arg(long)]
+    pub allow_empty_source: bool,
 }
 
 #[derive(Args)]
@@ -169,6 +172,9 @@ pub struct BoardArgs {
         hide = true
     )]
     pub no_stop_on_error: bool,
+    /// Run edges whose source has no files too: everything in their target is then deleted
+    #[arg(long)]
+    pub allow_empty_source: bool,
 }
 
 #[derive(Subcommand)]

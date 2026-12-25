@@ -312,6 +312,37 @@ pub(crate) enum AskAction {
     RemovePassword,
     ApplyUpdate,
     Lock,
+    /// Run a flow whose source has no files, though that empties the target.
+    RunEmptySource(StartedRun),
+}
+
+/// A run started by hand in this window. A scheduled one is never in here, so
+/// it never asks and never confirms.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct StartedRun {
+    pub(crate) flow: String,
+    /// Connections confirmed for this run: their source may be empty.
+    pub(crate) confirmed: Vec<String>,
+}
+
+impl StartedRun {
+    fn of(flow: String) -> StartedRun {
+        StartedRun {
+            flow,
+            confirmed: Vec::new(),
+        }
+    }
+
+    /// What to run if the person agrees, when this run stopped at a source
+    /// without files.
+    fn after_empty_source(&self, flow: &str, op: &str, error: &str) -> Option<StartedRun> {
+        let mine = self.flow == flow && !op.is_empty() && error == format::EMPTY_SOURCE;
+        mine.then(|| {
+            let mut next = self.clone();
+            next.confirmed.push(op.to_string());
+            next
+        })
+    }
 }
 
 /// What a request expects back. Responses arrive by id in `pump`; a request
@@ -492,6 +523,7 @@ pub(crate) struct GnDriveWindow {
 
     pub(crate) overlay: Overlay,
     pub(crate) ask: Option<(Ask, AskAction)>,
+    started_run: Option<StartedRun>,
     pub(crate) new_flow_input: Entity<TextInput>,
 
     pub(crate) providers: Vec<Provider>,
@@ -963,6 +995,7 @@ impl GnDriveWindow {
             last_lock_second: 0,
             overlay: Overlay::None,
             ask: None,
+            started_run: None,
             new_flow_input,
             providers: Vec::new(),
             provider_rclone: String::new(),
@@ -1607,6 +1640,7 @@ impl GnDriveWindow {
                     .unwrap_or_default()
                     .to_string();
                 if !flow_id.is_empty() {
+                    let failed_op = op_id.clone();
                     let flow = self.runtime_flow_mut(&flow_id);
                     if !status.is_empty() {
                         flow.status = status.clone();
@@ -1631,7 +1665,21 @@ impl GnDriveWindow {
                             });
                         }
                     }
-                    if status == "failed" && !error.is_empty() {
+                    let retry = self
+                        .started_run
+                        .as_ref()
+                        .filter(|_| status == "failed")
+                        .and_then(|run| run.after_empty_source(&flow_id, &failed_op, &error));
+                    let ended = ["completed", "failed", "cancelled"].contains(&status.as_str());
+                    if ended && self.started_run.as_ref().is_some_and(|r| r.flow == flow_id) {
+                        // A step that completed is not the end of the flow.
+                        if failed_op.is_empty() || status != "completed" {
+                            self.started_run = None;
+                        }
+                    }
+                    if let Some(run) = retry {
+                        self.ask_empty_source(run, &failed_op, cx);
+                    } else if status == "failed" && !error.is_empty() {
                         self.toast_error(
                             &RpcError::new("flow_failed", error),
                             t("Flow failed"),
@@ -1801,7 +1849,15 @@ impl GnDriveWindow {
         }
         if state == "failed" {
             let message = format::humanize_error(&progress.error_message);
-            if !message.is_empty() {
+            // The question that follows says it.
+            // It may be open already: the two events come in either order.
+            let asked = match &self.ask {
+                Some((_, AskAction::RunEmptySource(run))) => Some(run),
+                _ => self.started_run.as_ref(),
+            };
+            let asks = progress.error_message == format::EMPTY_SOURCE
+                && asked.is_some_and(|run| run.flow == flow_id);
+            if !message.is_empty() && !asks {
                 self.toast_error(&RpcError::new("sync_failed", message), t("Sync failed"), cx);
             }
         }
@@ -1911,6 +1967,9 @@ impl GnDriveWindow {
                 self.settings_error = Some(format::explain(&error.code, &error.message).display());
             }
             Pending::Execute | Pending::Stop => {
+                if matches!(pending, Pending::Execute) {
+                    self.started_run = None;
+                }
                 self.toast_error(&error, t("Flow"), cx);
             }
             Pending::CreateFlow => {
@@ -1999,7 +2058,7 @@ impl GnDriveWindow {
                             self.notice(Severity::Warning, &text, cx);
                         }
                         if then_run {
-                            self.execute_flow(id, cx);
+                            self.execute_flow(StartedRun::of(id), cx);
                         }
                     }
                     Err(error) => {
@@ -2590,13 +2649,37 @@ impl GnDriveWindow {
             self.save_flow(true, cx);
             return;
         }
-        self.execute_flow(flow.id, cx);
+        self.execute_flow(StartedRun::of(flow.id), cx);
     }
 
-    fn execute_flow(&mut self, id: String, cx: &mut Context<Self>) {
+    /// Ask before a source without files empties its target.
+    fn ask_empty_source(&mut self, run: StartedRun, op: &str, cx: &mut Context<Self>) {
+        let flows = self.flows();
+        let flow = flows.iter().find(|flow| flow.id == run.flow);
+        let op = flow.and_then(|flow| flow.operations.iter().find(|o| o.id == op));
+        let Some(op) = op else { return };
+        let from = location_text(&op.source_remote, &op.source_path);
+        let to = location_text(&op.target_remote, &op.target_path);
+        self.ask = Some((
+            Ask {
+                title: t("The source folder is empty").into(),
+                message: tf("There are no files in {from}. Running this deletes everything in {to}. If there should be files, cancel and check that the disk or the account is connected.", &[("from", &from), ("to", &to)])
+                .into(),
+                confirm: t("Delete and run").into(),
+                confirm_icon: "trash",
+                destructive: true,
+            },
+            AskAction::RunEmptySource(run),
+        ));
+        cx.notify();
+    }
+
+    fn execute_flow(&mut self, run: StartedRun, cx: &mut Context<Self>) {
         self.status = t("Starting").into();
         self.pick_selection(Selection::Flow, cx);
-        self.send("flows.execute", json!({ "id": id }), Pending::Execute, cx);
+        let params = json!({ "id": run.flow, "allowEmptySource": run.confirmed });
+        self.started_run = Some(run);
+        self.send("flows.execute", params, Pending::Execute, cx);
     }
 
     pub(crate) fn stop_flow(&mut self, cx: &mut Context<Self>) {
@@ -4016,6 +4099,7 @@ impl GnDriveWindow {
                 self.send("update.apply", json!({}), Pending::UpdateApply, cx);
             }
             AskAction::Lock => self.lock_now(cx),
+            AskAction::RunEmptySource(run) => self.execute_flow(run, cx),
         }
         cx.notify();
     }
@@ -6514,6 +6598,22 @@ mod history_tests {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn only_a_run_started_here_asks_about_an_empty_source() {
+        let run = StartedRun::of("F1".into());
+        let ask = |flow, op, error| run.after_empty_source(flow, op, error);
+        let next = ask("F1", "O2", format::EMPTY_SOURCE).expect("asks");
+        assert_eq!(next.confirmed, ["O2"], "for that connection alone");
+        // The next connection asks for itself, and the first stays confirmed.
+        let next = next.after_empty_source("F1", "O3", format::EMPTY_SOURCE);
+        assert_eq!(next.unwrap().confirmed, ["O2", "O3"]);
+        // A schedule running another flow, or any other failure, never does.
+        assert_eq!(ask("F2", "O2", format::EMPTY_SOURCE), None);
+        assert_eq!(ask("F1", "", format::EMPTY_SOURCE), None);
+        assert_eq!(ask("F1", "O2", "The source folder was not found."), None);
+        assert!(StartedRun::of("F1".into()).confirmed.is_empty());
+    }
 
     /// Plain labels are for the screen. What goes to the rclone config stays
     /// exactly what the form sent before it had them.

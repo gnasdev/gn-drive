@@ -8,7 +8,8 @@ use crate::auth::rfc3339;
 use crate::cron::{CronRunner, CronSchedule};
 use crate::event_bus::{BusEvent, EventBus, SyncProgressEvent};
 use crate::logger::Logger;
-use crate::models::{Flow, HistoryEntry, Profile, Schedule};
+use crate::models::{Flow, HistoryEntry, Profile, Schedule, profile_direction};
+use crate::rclone::WHOLE_DISK;
 use crate::rclone::stats::truncate_string;
 use crate::rclone::{
     CancellationToken, RcloneAction, SyncClient, SyncConfig, SyncFailedError, SyncResult,
@@ -352,6 +353,8 @@ impl SyncEngine {
 
     /// Ad-hoc sync without a stored profile (flow operations).
     /// `busy_key` is the concurrency lock (for example `flowID:opID`).
+    /// `allow_empty_source`: a person confirmed it for this run; a schedule
+    /// never does.
     pub fn start_path_sync(
         &self,
         action: &str,
@@ -359,8 +362,10 @@ impl SyncEngine {
         from: &str,
         to: &str,
         opts: Option<Profile>,
+        allow_empty_source: bool,
     ) -> Result<String, SyncEngineError> {
-        self.inner.start_path_sync(action, busy_key, from, to, opts)
+        self.inner
+            .start_path_sync(action, busy_key, from, to, opts, allow_empty_source)
     }
 
     /// Block until the task finishes. `Ok` only on success.
@@ -446,7 +451,7 @@ impl Inner {
             .clone()
             .ok_or(SyncEngineError::StoreNotReady)?;
         let profile = store.get_profile(profile_name)?;
-        self.start_with_profile(action, profile_name, profile)
+        self.start_with_profile(action, profile_name, profile, false)
     }
 
     fn start_path_sync(
@@ -456,6 +461,7 @@ impl Inner {
         from: &str,
         to: &str,
         opts: Option<Profile>,
+        allow_empty_source: bool,
     ) -> Result<String, SyncEngineError> {
         if !self.is_running() {
             return Err(SyncEngineError::NotRunning);
@@ -472,7 +478,7 @@ impl Inner {
         if profile.parallel <= 0 {
             profile.parallel = 4;
         }
-        self.start_with_profile(action, busy_key, profile)
+        self.start_with_profile(action, busy_key, profile, allow_empty_source)
     }
 
     fn start_with_profile(
@@ -480,11 +486,19 @@ impl Inner {
         action: &str,
         busy_key: &str,
         profile: Profile,
+        allow_empty_source: bool,
     ) -> Result<String, SyncEngineError> {
-        // Flows, boards and profiles all start here.
+        // Told at once. The client checks again, behind symlinks and accounts,
+        // and for boards and the command line too.
         if is_whole_disk(&profile.from) || is_whole_disk(&profile.to) {
             return Err(SyncEngineError::TaskFailed(WHOLE_DISK.into()));
         }
+        // Taken for a push, a word nobody knows would mirror and delete.
+        let Some(parsed) = RcloneAction::parse(action) else {
+            return Err(SyncEngineError::TaskFailed(format!(
+                "unknown sync action \"{action}\""
+            )));
+        };
         {
             let mut g = self.active.lock();
             if g.busy.contains(busy_key) {
@@ -513,10 +527,9 @@ impl Inner {
 
         let inner = Arc::clone(self);
         let task_thread = task.clone();
-        let action_owned = action.to_string();
         let handle = std::thread::Builder::new()
             .name(format!("sync-{}", &task_id[..task_id.len().min(8)]))
-            .spawn(move || inner.run_sync(task_thread, profile, action_owned))
+            .spawn(move || inner.run_sync(task_thread, profile, parsed, allow_empty_source))
             .expect("spawn sync task");
         self.workers.lock().push(handle);
         Ok(task_id)
@@ -542,7 +555,14 @@ impl Inner {
         }
     }
 
-    fn run_sync(self: &Arc<Self>, task: Arc<SyncTask>, profile: Profile, action: String) {
+    fn run_sync(
+        self: &Arc<Self>,
+        task: Arc<SyncTask>,
+        profile: Profile,
+        parsed: RcloneAction,
+        allow_empty_source: bool,
+    ) {
+        let action = task.action().to_string();
         let _finish = Finish {
             inner: Arc::clone(self),
             task: task.clone(),
@@ -570,7 +590,8 @@ impl Inner {
         });
 
         let cfg = SyncConfig {
-            action: RcloneAction::parse(&action).unwrap_or(RcloneAction::Push),
+            action: parsed,
+            allow_empty_source,
             source: profile.from.clone(),
             dest: profile.to.clone(),
             profile: Some(profile_flags(&profile)),
@@ -804,7 +825,15 @@ impl Inner {
             &sch.profile_name,
             &sch.action,
         ));
-        if let Err(e) = self.start_sync(&sch.action, &sch.profile_name) {
+        // An old schedule can have no action of its own.
+        let action = if trim_ws(&sch.action).is_empty() {
+            let store = self.store.lock().clone();
+            let profile = store.and_then(|s| s.get_profile(&sch.profile_name).ok());
+            profile_direction::normalize(&profile.map(|p| p.direction).unwrap_or_default())
+        } else {
+            sch.action.clone()
+        };
+        if let Err(e) = self.start_sync(&action, &sch.profile_name) {
             let err = e.to_string();
             self.log.warn(
                 "cron: sync not started",
@@ -948,6 +977,7 @@ pub fn profile_flags(p: &Profile) -> ProfileFlags {
         exclude_if_present: p.exclude_if_present.clone(),
         includes: p.included_paths.clone(),
         excludes: p.excluded_paths.clone(),
+        filter_from: p.filter_from_file.clone(),
         buffer_size: p.buffer_size.clone(),
         max_duration: p.max_duration.clone(),
         retries_sleep: p.retries_sleep.clone(),
@@ -1009,9 +1039,6 @@ pub fn profile_flags(p: &Profile) -> ProfileFlags {
     }
     f
 }
-
-const WHOLE_DISK: &str = "A folder of this sync is not chosen, or is the whole disk (/). \
-    Choose a folder, then run it again.";
 
 /// Whether a local path is the root of this computer. An unset folder is stored
 /// as "/", and a mirror onto it would delete across the whole disk.
@@ -1167,7 +1194,7 @@ mod tests {
             Err(SyncEngineError::StoreNotReady)
         );
         assert_eq!(
-            sync.start_path_sync("push", "k", "", "/dst", None),
+            sync.start_path_sync("push", "k", "", "/dst", None, false),
             Err(SyncEngineError::TaskFailed(
                 "syncengine: from and to are required".into()
             ))
@@ -1425,7 +1452,7 @@ mod tests {
             ("/tmp/..", "cloud:x"),
         ] {
             for action in ["push", "pull", "bi", "bi-resync", "copy", "move"] {
-                let got = sync.start_path_sync(action, "k", from, to, None);
+                let got = sync.start_path_sync(action, "k", from, to, None, false);
                 assert!(
                     matches!(&got, Err(SyncEngineError::TaskFailed(m)) if m.contains("whole disk")),
                     "{action} {from} -> {to}: {got:?}"
@@ -1445,7 +1472,7 @@ mod tests {
         assert!(fake.calls_for("sync").is_empty());
         // The root of a remote is a folder of that account, not of this disk.
         let id = sync
-            .start_path_sync("push", "ok", "cloud:", "/tmp/gnd-ok", None)
+            .start_path_sync("push", "ok", "cloud:", "/tmp/gnd-ok", None, false)
             .unwrap();
         sync.wait_task(&id, &|| false).unwrap();
         sync.stop();
@@ -1465,6 +1492,7 @@ mod tests {
                     parallel: 1,
                     ..Profile::default()
                 }),
+                false,
             )
             .unwrap();
         sync.wait_task(&id, &|| false).unwrap();
