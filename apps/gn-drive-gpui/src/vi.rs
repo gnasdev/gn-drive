@@ -514,6 +514,30 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Some files were edited while a run was unfinished, so both versions were kept. The edit has the file's name and the other copy ends in .conflict.",
         "Có file được sửa trong lúc một lần chạy chưa xong, nên cả hai bản đều được giữ. Bản đã sửa mang tên file, bản còn lại có đuôi .conflict.",
     ),
+    (
+        "The background service was not installed. GN Drive has a master password, and the service cannot ask for it. Keep the GN Drive window open to run schedules, or remove the master password.",
+        "Chưa cài service chạy nền. GN Drive có mật khẩu chính, mà service không thể hỏi mật khẩu. Hãy để cửa sổ GN Drive mở để chạy lịch, hoặc gỡ mật khẩu chính.",
+    ),
+    (
+        "The background service did not start: GN Drive is locked, and the service cannot ask for the master password.",
+        "Service chạy nền không khởi động được: GN Drive đang khoá, mà service không thể hỏi mật khẩu chính.",
+    ),
+    (
+        "The background service is not running yet: GN Drive is open. It starts after the window is closed.",
+        "Service chạy nền chưa chạy vì GN Drive đang mở. Service sẽ chạy sau khi đóng cửa sổ.",
+    ),
+    (
+        "The background service is not ready yet. It may still be starting, so check its status in a moment. Its log is gn-drive.err.log in the settings folder.",
+        "Service chạy nền chưa sẵn sàng. Có thể service vẫn đang khởi động, hãy xem lại trạng thái sau ít giây. Log là gn-drive.err.log trong thư mục cài đặt.",
+    ),
+    (
+        "Installed, not running: GN Drive is locked",
+        "Đã cài nhưng không chạy: GN Drive đang khoá",
+    ),
+    (
+        "The background service will stop running: it cannot ask for the master password. Keep the GN Drive window open to run schedules.",
+        "Service chạy nền sẽ ngừng chạy vì không thể hỏi mật khẩu chính. Hãy để cửa sổ GN Drive mở để chạy lịch.",
+    ),
     ("Healthy", "Tốt"),
     ("Hide", "Ẩn"),
     ("Hide password", "Ẩn mật khẩu"),

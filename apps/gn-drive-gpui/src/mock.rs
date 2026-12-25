@@ -127,6 +127,7 @@ impl Mock {
             run: None,
             logs: Vec::new(),
             service: ServiceStatus {
+                locked: false,
                 installed: true,
                 running: false,
                 pid: 0,
@@ -190,6 +191,7 @@ impl Mock {
         self.logs = fixture_logs();
         self.runtime = failed_archive_runtime();
         self.health = HealthStatus {
+            locked: false,
             present: true,
             stale: false,
             pid: 4312,

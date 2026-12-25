@@ -477,6 +477,9 @@ pub struct ServiceStatus {
     pub label: String,
     #[serde(default)]
     pub plist_path: String,
+    /// Installed, but it cannot run while a master password is set.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -506,6 +509,8 @@ pub struct HealthStatus {
     pub last_error: String,
     #[serde(default)]
     pub active_tasks: Vec<String>,
+    #[serde(default)]
+    pub locked: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

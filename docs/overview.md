@@ -38,7 +38,7 @@ It is not a multi-tenant SaaS, not a public reverse-proxied app, and not a Wails
 |------|---------|---------------|---------|-------|
 | Foreground web | `gn-drive run` | Yes | Opens by default | Instance lock + fixed port |
 | Dev | `task dev` / `run --dev` | Yes | Manual | Vite watch + air |
-| Service | `run --service` after `service install` | No — password at start | No | Health file every ~5s |
+| Service | `run --service` after `service install` | No — does not run while a master password is set | No | Health file every ~5s |
 | One-shot CLI | `sync`, `profile`, `remote`, `board`, … | No | No | Needs unlocked data plane |
 
 ## Product surface (web)
