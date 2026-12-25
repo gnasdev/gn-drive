@@ -26,6 +26,9 @@ It builds the commit the draft was made from, not the files in the checkout,
 ships the `rclone` that is in the draft's command-line download, checks every
 checksum on the draft, and never touches a published release.
 
+Publishing creates the `v*` tag, which the Swift `release.yml` answers to. So
+`--publish` refuses until that file is gone from the draft's commit.
+
 ## Updating
 
 A released build looks at the latest GitHub release once after it opens and, if

@@ -48,6 +48,11 @@ if [ -z "$ref" ]; then
     ref="$(gh release view "$tag" -R "$slug" --json targetCommitish --jq .targetCommitish)"
     git -C "$root" fetch -q origin "$ref"
     ref=FETCH_HEAD
+    # Publishing creates the tag. While the commit still has the Swift release
+    # workflow, that tag would start it and replace these files with Swift ones.
+    if [ "$publish" = 1 ] && git -C "$root" cat-file -e "$ref:.github/workflows/release.yml" 2>/dev/null; then
+        die "retire .github/workflows/release.yml, then make a new draft; publishing would start it"
+    fi
     # Ship the rclone that is in the CLI download.
     mkdir "$work/cli"
     gh release download "$tag" -R "$slug" -D "$work/cli" -p "$cli" -p "$cli.sha256"
