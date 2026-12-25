@@ -3436,22 +3436,15 @@ impl GnDriveWindow {
             .providers
             .iter()
             .find(|provider| provider.name == kind)
-            .map(|provider| {
-                provider
-                    .options
-                    .iter()
-                    .filter(|option| option.required && !option.advanced && option.hide <= 0)
-                    .cloned()
-                    .collect()
-            })
+            .map(Provider::asked_options)
             .unwrap_or_default();
         for option in self.add_options.clone() {
-            let placeholder = if option.help.is_empty() {
-                option.name.clone()
-            } else {
-                option.help.clone()
+            // A field is one line; rclone's help often is not.
+            let placeholder = match option.help.lines().next() {
+                Some(line) if !line.is_empty() => line.to_string(),
+                _ => option.name.clone(),
             };
-            let secret = option.is_password || option.sensitive;
+            let secret = option.secret();
             let input = cx.new(|cx| {
                 if secret {
                     TextInput::secret(placeholder, window, cx)

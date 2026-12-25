@@ -179,8 +179,8 @@ pub fn cron_error(cron: &str) -> Option<&'static str> {
     if cron.is_empty() {
         return None;
     }
-    let parts: Vec<&str> = cron.split_whitespace().collect();
-    if parts.len() == 5 && parts.iter().all(|part| !part.is_empty()) {
+    // What the engine can run: 5 or 6 fields, `@hourly` and the rest.
+    if gn_drive_core::cron::CronSchedule::parse(cron).is_ok() {
         None
     } else {
         Some(t(
@@ -879,6 +879,11 @@ mod tests {
         assert_eq!(cron_label("not cron"), "Custom schedule");
         assert!(cron_error("0 3 *").is_some());
         assert!(cron_error("0 3 * * *").is_none());
+        // Schedules Swift saved must not block saving the flow here.
+        for stored in ["30 0 3 * * *", "@hourly", "@every 15m"] {
+            assert!(cron_error(stored).is_none(), "{stored}");
+        }
+        assert!(cron_error("99 3 * * *").is_some());
     }
 
     #[test]

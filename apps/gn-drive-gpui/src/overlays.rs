@@ -406,7 +406,7 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
                 let Some(input) = this.add_fields.get(&option.name).cloned() else {
                     continue;
                 };
-                let secret = option.is_password || option.sensitive;
+                let secret = option.secret();
                 let name = option.name.clone();
                 let revealed = this.revealed_secrets.contains(&name);
                 let caption = if secret {

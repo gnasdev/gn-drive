@@ -378,6 +378,18 @@ pub struct ProviderOption {
     pub examples: Vec<Value>,
 }
 
+impl ProviderOption {
+    /// Whether the field is masked. rclone's `sensitive` also covers host and
+    /// user names, which only have to stay out of logs.
+    pub fn secret(&self) -> bool {
+        let name = self.name.as_str();
+        self.is_password
+            || (self.sensitive
+                && name != "access_key_id"
+                && ["secret", "key", "token"].iter().any(|w| name.contains(w)))
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Provider {
@@ -393,6 +405,36 @@ pub struct Provider {
     pub oauth: bool,
     #[serde(default)]
     pub options: Vec<ProviderOption>,
+}
+
+impl Provider {
+    /// The options the add dialog asks for: what rclone requires, plus the
+    /// sign-in fields it calls optional but a server or bucket normally needs.
+    pub fn asked_options(&self) -> Vec<ProviderOption> {
+        let also: &[&str] = match self.name.as_str() {
+            "sftp" | "ftp" | "webdav" => &["user", "pass"],
+            "s3" => &[
+                "provider",
+                "access_key_id",
+                "secret_access_key",
+                "region",
+                "endpoint",
+            ],
+            _ => &[],
+        };
+        let mut asked: Vec<ProviderOption> = Vec::new();
+        for option in &self.options {
+            let wanted = option.required || also.contains(&option.name.as_str());
+            if wanted
+                && !option.advanced
+                && option.hide <= 0
+                && !asked.iter().any(|seen| seen.name == option.name)
+            {
+                asked.push(option.clone());
+            }
+        }
+        asked
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -896,5 +938,76 @@ mod auth_status_tests {
         }))
         .unwrap();
         assert!(status.plaintext_left);
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    fn option(name: &str, required: bool, is_password: bool, sensitive: bool) -> ProviderOption {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "required": required,
+            "isPassword": is_password,
+            "sensitive": sensitive,
+        }))
+        .unwrap()
+    }
+
+    fn provider(name: &str, options: Vec<ProviderOption>) -> Provider {
+        let mut provider: Provider =
+            serde_json::from_value(serde_json::json!({ "name": name })).unwrap();
+        provider.options = options;
+        provider
+    }
+
+    fn names(provider: &Provider) -> Vec<String> {
+        provider
+            .asked_options()
+            .into_iter()
+            .map(|o| o.name)
+            .collect()
+    }
+
+    #[test]
+    fn servers_and_buckets_are_asked_how_to_sign_in() {
+        let sftp = provider(
+            "sftp",
+            vec![
+                option("host", true, false, true),
+                option("user", false, false, true),
+                option("port", false, false, false),
+                option("pass", false, true, false),
+            ],
+        );
+        assert_eq!(names(&sftp), ["host", "user", "pass"]);
+        let s3 = provider(
+            "s3",
+            vec![
+                option("provider", false, false, false),
+                option("env_auth", false, false, false),
+                option("access_key_id", false, false, true),
+                option("secret_access_key", false, false, true),
+                option("region", false, false, false),
+                option("region", false, false, false),
+                option("endpoint", false, false, false),
+            ],
+        );
+        assert_eq!(
+            names(&s3),
+            [
+                "provider",
+                "access_key_id",
+                "secret_access_key",
+                "region",
+                "endpoint"
+            ]
+        );
+        // Only secrets are masked, not the names that go with them.
+        let masked: Vec<bool> = s3.asked_options().iter().map(|o| o.secret()).collect();
+        assert_eq!(masked, [false, false, true, false, false]);
+        assert!(!sftp.options[0].secret());
+        assert!(sftp.options[3].secret());
     }
 }
