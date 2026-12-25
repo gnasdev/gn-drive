@@ -263,7 +263,7 @@ pub fn connection_summary(action: &str, from: &str, to: &str) -> String {
             &[("from", &from), ("to", &to)],
         ),
         _ => tf(
-            "Push: copy changes from {from} to {to}. Deletions are mirrored.",
+            "Push: make {to} match {from}. Files that are only in {to} are deleted.",
             &[("from", &from), ("to", &to)],
         ),
     }
@@ -308,7 +308,7 @@ pub fn action_help(action: &str) -> &'static str {
             "Re-sync: rebuild the two-way comparison from scratch, then keep both folders the same.",
         ),
         _ => t(
-            "Push: copy changes from the left folder to the right. Deletions on the left are mirrored on the right.",
+            "Push: make the right folder match the left one. Files that are only in the right folder are deleted.",
         ),
     }
 }
@@ -380,10 +380,12 @@ pub(crate) fn card_rank(status: &str) -> u8 {
         "transferring" => 0,
         "checking" => 1,
         "failed" => 2,
-        "pending" => 3,
-        "checked" => 4,
-        "completed" => 5,
-        _ => 6,
+        // Deletions come before the files that only arrived.
+        "deleted" | "would-delete" => 3,
+        "pending" => 4,
+        "checked" => 5,
+        "completed" | "would-copy" => 6,
+        _ => 7,
     }
 }
 
@@ -963,7 +965,7 @@ mod tests {
     fn connection_summary_names_both_places() {
         assert_eq!(
             connection_summary("push", "This Mac", "Google Drive"),
-            "Push: copy changes from This Mac to Google Drive. Deletions are mirrored."
+            "Push: make Google Drive match This Mac. Files that are only in Google Drive are deleted."
         );
         assert_eq!(
             connection_summary("bi", "This Mac", "Google Drive"),
@@ -972,7 +974,7 @@ mod tests {
         assert!(connection_summary("bi-resync", "This Mac", "NAS").starts_with("Re-sync:"));
         assert_eq!(
             connection_summary("pull", "", "Google Drive"),
-            "Push: copy changes from the folder to Google Drive. Deletions are mirrored."
+            "Push: make Google Drive match the folder. Files that are only in Google Drive are deleted."
         );
     }
 

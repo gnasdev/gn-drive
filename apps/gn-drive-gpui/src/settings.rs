@@ -59,11 +59,18 @@ pub(crate) fn tabs(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
         .iter()
         .position(|(tab, ..)| *tab == this.settings_tab)
         .unwrap_or(0);
-    TabBar::new("settings-tabs")
-        .underline()
-        .small()
-        .selected_index(at)
-        .children(TABS.map(|(_, glyph, label, tip)| tip_on(tab(glyph, t(label)), t(tip), None)))
+    let bar = TabBar::new("settings-tabs").underline();
+    let bar = if ns_ui::is_compact() {
+        bar.xsmall()
+    } else {
+        bar.small()
+    };
+    bar.selected_index(at)
+        .children(TABS.map(|(_, glyph, label, tip)| {
+            // On a narrow window the icons would push the last words off the page.
+            let glyph = if ns_ui::is_compact() { "" } else { glyph };
+            tip_on(tab(glyph, t(label)), t(tip), None)
+        }))
         .on_click(cx.listener(|this, index: &usize, _, cx| {
             if let Some((tab, ..)) = TABS.get(*index) {
                 this.pick_settings_tab(*tab, cx);

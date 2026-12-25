@@ -77,6 +77,9 @@ fn file_status(status: &str, progress: f64) -> String {
         "transferring" | "checking" => percent_text(progress),
         "pending" => t("Waiting").into(),
         "completed" | "checked" => t("Done").into(),
+        "deleted" => t("Deleted").into(),
+        "would-copy" => t("Would copy").into(),
+        "would-delete" => t("Would delete").into(),
         "cancelled" | "canceled" => t("Stopped").into(),
         "running" => t("Running").into(),
         "" | "idle" => t("Idle").into(),
@@ -92,6 +95,18 @@ fn file_status(status: &str, progress: f64) -> String {
                 None => t("Idle").into(),
             }
         }
+    }
+}
+
+/// The engine's stage words, in the window's language.
+fn stage_label(stage: &str) -> String {
+    match stage {
+        "connecting" => t("Connecting").into(),
+        "listing" => t("Listing files").into(),
+        "checking" => t("Comparing files").into(),
+        "transferring" => t("Copying files").into(),
+        "retrying" => t("Trying again").into(),
+        other => other.into(),
     }
 }
 
@@ -1850,11 +1865,13 @@ fn file_card(
             stats.push_str(&speed);
         }
         card = card.child(prose(stats));
-        if !sync.stage.is_empty() {
+        // The last stage of a finished run would read as if it were still going.
+        if sync.state == "running" && !sync.stage.is_empty() {
+            let name = stage_label(&sync.stage);
             let stage = if sync.stage_detail.is_empty() {
-                sync.stage.clone()
+                name
             } else {
-                format!("{} · {}", sync.stage, sync.stage_detail)
+                format!("{} · {}", name, sync.stage_detail)
             };
             card = card.child(prose(stage));
         }
@@ -1889,7 +1906,16 @@ fn file_card(
             "No activity yet. Press Run to sync these folders.",
         )));
     } else if files.is_empty() {
-        card = card.child(prose(t("Preparing… files show up here as they move.")));
+        // Only a run still going has anything to prepare.
+        match progress.as_ref().map(|sync| sync.state.as_str()) {
+            Some("completed") => {
+                card = card.child(prose(t("Nothing to copy or delete.")));
+            }
+            Some("running") => {
+                card = card.child(prose(t("Preparing… files show up here as they move.")));
+            }
+            _ => {}
+        }
     } else {
         let mut list = div().flex().flex_col().gap_0p5();
         for (index, transfer) in files.iter().take(8).enumerate() {
@@ -2749,10 +2775,11 @@ fn transfer_row(transfer: &FileTransfer, index: usize) -> AnyElement {
     } else {
         transfer.progress.clamp(0.0, 1.0)
     } as f32;
-    let status = if transfer.status == "failed" {
-        t("Failed").to_string()
-    } else if transfer.status == "pending" {
-        t("Waiting").to_string()
+    let status = if matches!(
+        transfer.status.as_str(),
+        "failed" | "pending" | "deleted" | "would-copy" | "would-delete"
+    ) {
+        file_status(&transfer.status, transfer.progress)
     } else if matches!(transfer.status.as_str(), "completed" | "checked") {
         tf("Done · {1}", &[("1", &human_bytes(transfer.size))])
     } else {
@@ -2989,6 +3016,9 @@ fn edge_basics(
             }
         }),
     );
+    // At 300 points or less the third word is cut off with icons beside them.
+    let narrow = this.effective_inspector_width() < 300.;
+    let glyph = |name: &'static str| if narrow { "" } else { name };
     let mut body = div()
         .w_full()
         .flex()
@@ -2997,9 +3027,9 @@ fn edge_basics(
         .child(tip_segmented(
             "edge-action",
             [
-                ("push", t("Push"), "arrow-down-to-line"),
-                ("bi", t("Two-way"), "sync"),
-                ("bi-resync", t("Re-sync"), "restart"),
+                ("push", t("Push"), glyph("arrow-down-to-line")),
+                ("bi", t("Two-way"), glyph("sync")),
+                ("bi-resync", t("Re-sync"), glyph("restart")),
             ],
             &current_action,
             action_help(&current_action),
@@ -3571,13 +3601,28 @@ pub(crate) fn follow_dividers(root: gpui::Div, cx: &mut Context<GnDriveWindow>) 
 }
 
 fn connection_sentence(this: &GnDriveWindow, edge: &GraphEdge) -> String {
-    let place = |id: &str| {
+    let end = |id: &str| {
         this.node(id)
-            .map(|node| node_place(this, node))
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| t("the folder").into())
+            .map(|node| {
+                (
+                    node_place(this, node),
+                    graph::folder_title(&node.label, &node.path),
+                )
+            })
+            .unwrap_or_default()
     };
-    connection_summary(&edge.action, &place(&edge.source), &place(&edge.target))
+    let (from, to) = sentence_names(end(&edge.source), end(&edge.target));
+    connection_summary(&edge.action, &from, &to)
+}
+
+/// Two folders in the same place go by their own names: "files only in This Mac
+/// are deleted" would not say which side loses them. Each end is (place, folder).
+fn sentence_names(from: (String, String), to: (String, String)) -> (String, String) {
+    if from.0 == to.0 && !from.1.is_empty() {
+        (format!("“{}”", from.1), format!("“{}”", to.1))
+    } else {
+        (from.0, to.0)
+    }
 }
 
 fn paint_arrow(
@@ -3643,6 +3688,24 @@ pub(crate) fn hit_edge(this: &GnDriveWindow, x: f32, y: f32) -> Option<String> {
 
 #[cfg(test)]
 mod inspector_layout_tests {
+    #[test]
+    fn two_folders_on_one_mac_are_told_apart() {
+        let end = |place: &str, folder: &str| (place.to_string(), folder.to_string());
+        let (from, to) = super::sentence_names(end("This Mac", "A"), end("This Mac", "B"));
+        assert_ne!(from, to);
+        assert!(to.contains('B'));
+        let (from, to) = super::sentence_names(end("This Mac", "A"), end("Drive", "A"));
+        assert_eq!((from.as_str(), to.as_str()), ("This Mac", "Drive"));
+    }
+
+    #[test]
+    fn a_file_that_was_removed_never_reads_as_done() {
+        let done = super::file_status("completed", 100.);
+        for status in ["deleted", "would-delete", "would-copy"] {
+            assert_ne!(super::file_status(status, 100.), done, "{status}");
+        }
+    }
+
     /// A real GPUI layout pass needs a window (`VisualTestContext`). This crate
     /// does not ship that harness, and this change must not open the app.
     /// The row builder applies `toggle_row_style()` with the width rules below,
