@@ -71,7 +71,7 @@ The Go server and Vue SPA are reference only. Do not start them for GN Drive dev
 
 ## Release
 
-`task dist` builds `target/release/gn-drive`. Packing `GN Drive.app` (window + bundled rclone) is not done here. A `v*.*.*` tag runs `.github/workflows/release.yml`, which still builds and publishes the Swift app and CLI with `scripts/bundle-app.sh`, until the coordinator switches it. The script signs the bundle ad hoc (nested binaries first), and CI and the release run `scripts/verify-app-zip.sh` on the final zip. The known self-update asset-name mismatch is documented in `docs/gpui/rpc.md` §14.2.
+`task dist` builds `target/release/gn-drive`. Packing `GN Drive.app` (window + bundled rclone) is not done here. A `v0.6.*` tag runs `.github/workflows/release.yml`, which builds and publishes the Swift app and CLI with `scripts/bundle-app.sh`. Later versions are the Rust app: see `docs/packaging-rust.md`. The script signs the bundle ad hoc (nested binaries first), and CI and the release run `scripts/verify-app-zip.sh` on the final zip. The known self-update asset-name mismatch is documented in `docs/gpui/rpc.md` §14.2.
 
 ## GPUI window & dev install
 
