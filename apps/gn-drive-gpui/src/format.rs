@@ -482,6 +482,7 @@ pub fn explain(code: &str, message: &str) -> Explained {
         "rclone_missing" => t("GN Drive could not find rclone.").into(),
         "instance_busy" => t("Another GN Drive is already using this setup.").into(),
         "service_password_set" => t("The background service was not installed. GN Drive has a master password, and the service cannot ask for it. Keep the GN Drive window open to run schedules, or remove the master password.").into(),
+        "service_auth_damaged" => t("auth.json in the settings folder is damaged. Restore it from a backup. Nothing was changed.").into(),
         "service_locked" => t("The background service did not start: GN Drive is locked, and the service cannot ask for the master password.").into(),
         "service_waiting" => t("The background service is not running yet: GN Drive is open. It starts after the window is closed.").into(),
         "service_not_ready" => t("The background service is not ready yet. It may still be starting, so check its status in a moment. Its log is gn-drive.err.log in the settings folder.").into(),

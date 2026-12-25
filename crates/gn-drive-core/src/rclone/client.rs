@@ -95,8 +95,17 @@ impl RcloneRunner for ProcessRunner {
     }
 
     fn run(&self, args: &[String]) -> std::io::Result<ProcessOutput> {
+        self.run_with_env(args, &[])
+    }
+
+    fn run_with_env(
+        &self,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> std::io::Result<ProcessOutput> {
         let out = Command::new(&self.binary)
             .args(args)
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .output()?;
         Ok(ProcessOutput {
@@ -528,8 +537,24 @@ impl RcloneClient {
         r#type: &str,
         config_kvs: &[String],
     ) -> Result<ProcessResult, RcloneError> {
+        self.create_remote_for_wizard(name, r#type, config_kvs)
+            .map(|(res, _)| res)
+    }
+
+    /// [`Self::create_remote_privately`], also returning the pairs that are not
+    /// secret: only those may go to [`Self::continue_remote_create`].
+    pub(crate) fn create_remote_for_wizard(
+        &self,
+        name: &str,
+        r#type: &str,
+        config_kvs: &[String],
+    ) -> Result<(ProcessResult, Vec<String>), RcloneError> {
+        let as_it_is = |open: Vec<String>| {
+            self.create_remote_non_interactive(name, r#type, &open)
+                .map(|res| (res, open))
+        };
         if config_kvs.is_empty() {
-            return self.create_remote_non_interactive(name, r#type, config_kvs);
+            return as_it_is(Vec::new());
         }
         let providers = self.providers()?;
         let options: Vec<&Value> = providers
@@ -569,20 +594,25 @@ impl RcloneClient {
             section.push_str(&format!("{key} = {quote}{value}{quote}\n"));
         }
         if open.len() == config_kvs.len() {
-            return self.create_remote_non_interactive(name, r#type, config_kvs);
+            return as_it_is(open);
         }
         self.add_section(name, r#type, &section)?;
         let mut args = sv(&["config", "update", name]);
-        args.extend(open);
+        args.extend(open.iter().cloned());
         args.extend(sv(&[
             "--non-interactive",
             "--obscure",
             "--config",
             &self.config_path,
         ]));
-        self.run_raw(&args).inspect_err(|_| {
+        let res = self.run_raw(&args).inspect_err(|_| {
             let _ = self.delete_remote(name);
-        })
+        })?;
+        // The section written above is new, so it is ours to take away.
+        if res.exit_code != 0 {
+            let _ = self.delete_remote(name);
+        }
+        Ok((res, open))
     }
 
     fn add_section(&self, name: &str, r#type: &str, section: &str) -> Result<(), RcloneError> {
@@ -591,7 +621,11 @@ impl RcloneClient {
         if name.trim() != name || name.starts_with('-') || !name.chars().all(fits) {
             return refuse("the name has characters rclone does not allow");
         }
-        if !r#type.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        // "google cloud storage" and "google photos" have spaces.
+        if !r#type
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_- ".contains(c))
+        {
             return refuse("unknown type");
         }
         let path = Path::new(&self.config_path);
@@ -613,7 +647,8 @@ impl RcloneClient {
         crate::crypto::write_atomic_0600(path, text.as_bytes()).or_else(|e| refuse(&e.to_string()))
     }
 
-    /// Continue the config wizard from a prior `State` with one answer.
+    /// Continue the config wizard from a prior `State` with one answer. The
+    /// answer can be a sign-in token, so it is not an argument.
     pub fn continue_remote_create(
         &self,
         name: &str,
@@ -628,14 +663,15 @@ impl RcloneClient {
             "--continue",
             "--state",
             state,
-            "--result",
-            result,
             "--non-interactive",
             "--obscure",
             "--config",
             &self.config_path,
         ]));
-        self.run_raw(&args)
+        // rclone reads every flag from RCLONE_<FLAG> too.
+        self.runner
+            .run_with_env(&args, &[("RCLONE_RESULT".into(), result.into())])
+            .map_err(|e| run_failed(&args.join(" "), &e.to_string()))
     }
 
     // ---- File ops ----
@@ -755,27 +791,6 @@ impl RcloneClient {
         map
     }
 
-    /// Create a remote non-interactively. `config_kvs` are `key=value` pairs.
-    pub fn create_remote(
-        &self,
-        name: &str,
-        r#type: &str,
-        config_kvs: &[String],
-    ) -> Result<(), RcloneError> {
-        let mut args = sv(&["config", "create", name, r#type]);
-        args.extend(config_kvs.iter().cloned());
-        // Never drop into rclone's interactive wizard. OAuth backends would
-        // otherwise open a browser and bind :53682; callers that need the
-        // wizard use `create_remote_non_interactive` and surface questions.
-        args.extend(sv(&[
-            "--non-interactive",
-            "--obscure",
-            "--config",
-            &self.config_path,
-        ]));
-        self.run(&args).map(drop)
-    }
-
     /// Create then probe (`lsd`); deletes the remote if the probe fails.
     pub fn create_remote_verified(
         &self,
@@ -783,7 +798,11 @@ impl RcloneClient {
         r#type: &str,
         config_kvs: &[String],
     ) -> Result<(), RcloneError> {
-        self.create_remote(name, r#type, config_kvs)?;
+        // Non-interactive: a sign-in type gets a question back, never a browser.
+        let res = self.create_remote_privately(name, r#type, config_kvs)?;
+        if res.exit_code != 0 {
+            return Err(run_failed("config create", &res.stderr));
+        }
         if let Err(e) = self.test_remote(name) {
             let _ = self.delete_remote(name);
             return Err(e);
@@ -3405,7 +3424,7 @@ mod tests {
         c.delete_file("r:c/f").unwrap();
         c.delete_remote("old").unwrap();
         c.test_remote("t").unwrap();
-        c.create_remote("n", "local", &["a=1".into(), "b=2".into()])
+        c.create_remote_non_interactive("n", "local", &["a=1".into(), "b=2".into()])
             .unwrap();
         let calls = fake.calls();
         let cfgp = ["--config", "/cfg/rclone.conf"];
@@ -3724,6 +3743,43 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), text);
+        // A type with spaces in its name.
+        c.create_remote_privately("gcs", "google cloud storage", &["pass=x".into()])
+            .unwrap();
+        let text = std::fs::read_to_string(&conf).unwrap();
+        assert!(text.contains("[gcs]\ntype = google cloud storage\n"));
+    }
+
+    /// `gn-drive remote add` goes through here.
+    #[test]
+    fn verified_add_keeps_secrets_out_of_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("rclone.conf");
+        let fake = Arc::new(FakeRunner::new());
+        fake.on(
+            &["config", "providers"],
+            Response::new()
+                .stdout(r#"[{"Name":"sftp","Options":[{"Name":"host"},{"Name":"pass","IsPassword":true}]}]"#),
+        );
+        let c = RcloneClient::with_runner(fake.clone(), &conf.to_string_lossy(), &Logger::quiet());
+        let kvs = ["host=h".to_string(), "pass=hunter2".to_string()];
+        c.create_remote_verified("nas", "sftp", &kvs).unwrap();
+        for call in fake.calls() {
+            assert!(!call.iter().any(|a| a.contains("hunter2")), "{call:?}");
+        }
+        assert!(
+            std::fs::read_to_string(&conf)
+                .unwrap()
+                .contains("[nas]\ntype = sftp\npass = ")
+        );
+        // rclone refusing the rest takes the account away again.
+        std::fs::remove_file(&conf).unwrap();
+        fake.on(&["config", "update"], Response::new().exit(1));
+        assert!(c.create_remote_verified("nas", "sftp", &kvs).is_err());
+        assert_eq!(
+            fake.calls().last().unwrap()[..3],
+            ["config", "delete", "nas"]
+        );
     }
 
     #[test]
@@ -3772,14 +3828,13 @@ mod tests {
                 "--continue",
                 "--state",
                 "st",
-                "--result",
-                "true",
                 "--non-interactive",
                 "--obscure",
                 "--config",
                 "/cfg/rclone.conf"
             ]
         );
+        assert_eq!(fake.envs(), [("RCLONE_RESULT".into(), "true".into())]);
         // Non-zero exit is reported, not raised.
         let f2 = Arc::new(FakeRunner::new());
         f2.on(&["config"], Response::new().exit(2).stderr("q"));

@@ -93,6 +93,9 @@ pub enum ServiceError {
     Waiting,
     #[error("{}", START_NOT_READY)]
     NotReady,
+    /// `auth.json` cannot be used; the text says so and what to restore.
+    #[error("{0}")]
+    Damaged(String),
 }
 
 // The window translates these sentences (apps/gn-drive-gpui/src/format.rs).
@@ -251,6 +254,13 @@ impl LaunchdService {
         crate::auth::password_set(&self.config_dir(spec)).unwrap_or(true)
     }
 
+    /// A damaged `auth.json` has its own message: it is not "locked".
+    pub fn auth_readable(&self, spec: &ServiceSpec) -> Result<(), ServiceError> {
+        crate::auth::password_set(&self.config_dir(spec))
+            .map(drop)
+            .map_err(|e| ServiceError::Damaged(e.to_string()))
+    }
+
     /// `start`, then wait for the service itself to say it is ready.
     pub fn start_and_confirm(
         &self,
@@ -260,6 +270,7 @@ impl LaunchdService {
         if !self.is_installed(spec) {
             return Err(ServiceError::NotInstalled);
         }
+        self.auth_readable(spec)?;
         let dir = self.config_dir(spec);
         // Only what the new process writes counts.
         let _ = fs::remove_file(ServiceHealth::health_path(&dir));
@@ -310,6 +321,7 @@ impl LaunchdService {
 
     pub fn install(&self, spec: &ServiceSpec) -> Result<(), ServiceError> {
         // Before anything is changed.
+        self.auth_readable(spec)?;
         if self.needs_password(spec) {
             return Err(ServiceError::PasswordSet);
         }
@@ -636,10 +648,16 @@ mod tests {
         };
         std::fs::write(
             home.path().join("auth.json"),
-            r#"{"enabled":true,"password_hash":"x"}"#,
+            r#"{"enabled":true,"password_hash":"$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0c2FsdA$aGFzaA"}"#,
         )
         .unwrap();
         assert_eq!(service.install(&spec), Err(ServiceError::PasswordSet));
+        assert!(!service.is_installed(&spec));
+
+        std::fs::write(home.path().join("auth.json"), "{not json").unwrap();
+        let refused = service.install(&spec).unwrap_err().to_string();
+        assert!(refused.contains("auth.json is damaged"), "{refused}");
+        assert!(refused.contains("Restore auth.json"), "{refused}");
         assert!(!service.is_installed(&spec));
     }
 

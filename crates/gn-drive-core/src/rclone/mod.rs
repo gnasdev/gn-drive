@@ -108,6 +108,14 @@ pub trait RcloneRunner: Send + Sync {
     /// error; `Err` only when the process cannot be spawned.
     fn run(&self, args: &[String]) -> std::io::Result<ProcessOutput>;
 
+    /// [`Self::run`] with more environment variables. Secrets go this way:
+    /// other users of the Mac can read arguments, not the environment.
+    fn run_with_env(
+        &self,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> std::io::Result<ProcessOutput>;
+
     /// Run while delivering each complete stdout/stderr line to `on_line`
     /// (may be called concurrently from two threads). When `token` is
     /// cancelled the process is terminated. Returns the exit code.

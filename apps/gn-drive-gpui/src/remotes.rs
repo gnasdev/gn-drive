@@ -192,6 +192,7 @@ pub(crate) fn listed_providers<'a>(providers: &'a [Provider], query: &str) -> Ve
 pub(crate) fn field_label(kind: &str, name: &str) -> Option<&'static str> {
     Some(match (kind, name) {
         ("sftp" | "ftp", "host") => t("Server address"),
+        ("sftp" | "ftp", "port") => t("Port"),
         ("webdav", "url") => t("Server URL"),
         ("sftp" | "ftp" | "webdav" | "mega", "user") => t("Username"),
         ("sftp" | "ftp" | "webdav" | "mega", "pass") => t("Password"),
@@ -217,6 +218,8 @@ pub(crate) fn field_label(kind: &str, name: &str) -> Option<&'static str> {
 pub(crate) fn field_example(kind: &str, name: &str) -> &'static str {
     match (kind, name) {
         ("sftp" | "ftp", "host") => "example.com",
+        ("sftp", "port") => "22",
+        ("ftp", "port") => "21",
         ("webdav", "url") => "https://example.com/dav",
         ("s3", "provider") => "AWS, Cloudflare, Minio, Other",
         ("s3", "region") => "us-east-1",
@@ -461,7 +464,9 @@ mod tests {
     #[test]
     fn only_common_fields_are_renamed() {
         assert!(field_label("sftp", "host").is_some());
-        assert!(field_label("sftp", "port").is_none());
+        assert!(field_label("sftp", "key_file").is_none());
+        assert_eq!(field_example("sftp", "port"), "22");
+        assert_eq!(field_example("ftp", "port"), "21");
         assert!(field_label("azureblob", "account").is_none());
     }
 }

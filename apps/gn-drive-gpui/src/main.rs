@@ -3554,7 +3554,8 @@ impl GnDriveWindow {
                     TextInput::line(placeholder, window, cx)
                 }
             });
-            if !option.default_value.is_empty() {
+            // An empty port is the service's usual one, shown as the example.
+            if !option.default_value.is_empty() && option.name != "port" {
                 let default = option.default_value.clone();
                 input.update(cx, |input, cx| input.set_text(default, cx));
             }
