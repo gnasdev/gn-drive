@@ -2,12 +2,12 @@
 
 All notable changes to GN Drive will be documented in this file.
 
-## [Unreleased]
+## [v0.7.0] - unreleased
 
-The Rust app; not in any release yet.
+The Rust app replaces the Swift app. For users: [docs/releases/0.7.0.md](docs/releases/0.7.0.md).
 
-- Sync safety: files cut short are sent again, stale two-way locks and stalled runs are handled, and encrypted data is kept when `auth.json` is damaged. See [docs/sync-safety.md](docs/sync-safety.md).
-- The window is available in Vietnamese and follows the macOS language.
+- Sync safety: files cut short are sent again, stale two-way locks and stalled runs are handled, a file edited during a broken run is kept twice, and encrypted data is kept when `auth.json` is damaged. See [docs/sync-safety.md](docs/sync-safety.md).
+- A new window, available in Vietnamese, with a search and plain field names in Add cloud account, and a first master password from Settings.
 - Packaging for the Rust app, and a notice when a newer version exists. See [docs/packaging-rust.md](docs/packaging-rust.md).
 
 ## [v0.6.2] - 2026-12-25
