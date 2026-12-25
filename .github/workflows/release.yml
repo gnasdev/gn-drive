@@ -1,6 +1,6 @@
 # GN Drive release workflow (Swift rewrite).
 #
-# Builds the macOS app bundle + standalone CLI on version tags (v*.*.*).
+# Builds the macOS app bundle + standalone CLI on version tags (v0.6.*).
 # Runs scripts/bundle-app.sh — the same path as `task dist` locally.
 name: Release
 

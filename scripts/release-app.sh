@@ -54,7 +54,7 @@ if [ -z "$ref" ]; then
     # Publishing creates the tag. On a commit whose Swift release workflow still
     # answers to every version, it would replace these files with Swift ones.
     swift="$(git -C "$root" show "$ref:.github/workflows/release.yml" 2>/dev/null || true)"
-    if [[ "$swift" == *'v*'* ]]; then
+    if [[ "$swift" == *'- "v*'* ]]; then
         die "this commit's .github/workflows/release.yml answers to $tag; make a draft from a newer one"
     fi
     # Ship the rclone that is in the CLI download.
