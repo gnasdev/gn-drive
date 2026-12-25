@@ -146,6 +146,10 @@ jobs:
           cargo test --locked --workspace
           scripts/rpc-smoke.sh
 
+      - name: Formal models
+        timeout-minutes: 5
+        run: formal/run-specs.sh
+
       - name: Window dependency access
         if: env.HAS_NS_GPUI == 'true'
         env:

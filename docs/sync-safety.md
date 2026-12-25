@@ -13,6 +13,7 @@ Nothing has to be edited. A value set on a profile still wins over a default.
 | Copy or move with "update" or "ignore existing" | Same gap | Same repair |
 | **Re-sync** after an unclean two-way run | Path 1 wins, so a file cut short there replaces the good copy | Cut files on path 1 are first sent again from path 2. The same after an unclean run with the two sides swapped, or an unclean push or copy to path 1. If that cannot be done, the re-sync is refused and nothing changes |
 | **Pull after an unfinished push** (also a push or copy after an unfinished run the other way, or any of these after an unfinished two-way run) | A file cut short on the remote is newer than the local one and replaces it, and files the push never sent are deleted | The cut files are left out of the run, and the run only copies: it deletes nothing. The result lists what was kept and says which run finishes it. If the two sides cannot be compared, nothing runs |
+| Two runs between the same two places at once (two flows, a schedule and a manual run, the app and the command line) | Both ran, and the one that finished first removed the record of the other: if that one then broke, its cut files were not known | The second waits until the first ends. Stop works while it waits |
 | **A file edited while an unfinished run was sending it** (push, pull, copy or move after it, or a re-sync) | The other copy can be newer: a push skips the edit and a pull or re-sync puts the other copy over it | Both are kept. The other copy is named `<file>.conflict-<date>-<time>` on both sides, the edit keeps the file's name on both, and the result names the copies. If that cannot be done, a pull or re-sync is refused |
 | Two-way sync after an unclean run (two-way, push or pull between the same two sides), with "delete the losing copy" set | A file cut short on one side can win the conflict, and the complete copy is deleted | The losing copy is kept until a run is clean |
 | Two-way sync | A lock left by a killed run blocks the flow until the file is deleted | `--recover --resilient --max-lock 2m`; a lock whose process is gone is removed and the run starts at once |
@@ -22,6 +23,7 @@ Nothing has to be edited. A value set on a profile still wins over a default.
 
 ## Limits
 
+- Only one run at a time between the same two paths. Runs whose folders merely overlap (a folder and its sub-folder, or a chain through a third place) are not held back.
 - A file truncated **before** this version has no record and is not repaired. A `check` run finds it.
 - The repair overwrites a target file only if what it holds is the start of the source file. The last 1 MiB is compared, so files up to that size are compared in full. The one edit it can undo is cutting off the end of a file on the target while the unclean run was going (or, if this app was killed, before the next run).
 - Not repaired: local targets (rclone writes them under a temporary name) and, for push, pull, copy and move, profiles with `--immutable`. A server that leaves a cut file with other content than the start of the source is not repaired either; the log says how many such files were left alone.

@@ -34,6 +34,7 @@ tempfile = "3.27.0"
 # Enables `test-util` for this crate's own integration tests (`cargo test`).
 # A dev-dependency feature is unified only into test/example/bench builds.
 gn-drive-core = { path = ".", features = ["test-util"] }
+proptest = "1.12.0"
 
 [features]
 # Exposes rclone::testing::FakeRunner and the OAuth fake spawner to other crates.
