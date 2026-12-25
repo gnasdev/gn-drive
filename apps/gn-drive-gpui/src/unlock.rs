@@ -146,7 +146,7 @@ fn prose(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-fn password_row(
+pub(crate) fn password_row(
     reveal_id: &'static str,
     input: &Entity<TextInput>,
     masked: bool,

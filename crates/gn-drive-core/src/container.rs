@@ -301,7 +301,7 @@ fn child(dir: &str, name: &str) -> String {
 mod tests {
     use super::*;
     use crate::keychain::MemorySecureStore;
-    use crate::models::HistoryEntry;
+    use crate::models::{Flow, HistoryEntry};
     use crate::rclone::testing::FakeRunner;
 
     fn opts(dir: &std::path::Path, runner: Arc<FakeRunner>) -> ContainerOptions {
@@ -379,6 +379,62 @@ mod tests {
         assert_eq!(state(&cli), "running");
         cli.close();
         assert_eq!(state(&open(true)), "failed");
+    }
+
+    /// Setting the first password must lose nothing: not the accounts, not
+    /// the flows, not the history, with or without any of them.
+    #[test]
+    fn a_first_password_keeps_accounts_flows_and_history() {
+        const CONF: &[u8] = b"[nas]\ntype = alias\nremote = /srv\n";
+        for with_data in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let runner = Arc::new(FakeRunner::new());
+            let conf = dir.path().join("rclone.conf");
+            let app = AppContainer::new(opts(dir.path(), runner.clone())).unwrap();
+            if with_data {
+                std::fs::write(&conf, CONF).unwrap();
+                let store = app.store().unwrap();
+                store
+                    .save_flow(&mut Flow {
+                        id: "f".into(),
+                        name: "Photos".into(),
+                        ..Flow::default()
+                    })
+                    .unwrap();
+                store
+                    .save_history(&HistoryEntry {
+                        id: "h".into(),
+                        state: "completed".into(),
+                        ..HistoryEntry::default()
+                    })
+                    .unwrap();
+            }
+            app.auth.setup_password("test-pass-1").unwrap();
+            app.close();
+            assert!(!dir.path().join("gn-drive.db").exists(), "left plaintext");
+            assert!(dir.path().join("gn-drive.db.enc").exists());
+            assert!(!conf.exists(), "left plaintext");
+
+            // Twice: the second start must not mistake anything for a leftover.
+            for _ in 0..2 {
+                let app = AppContainer::new(opts(dir.path(), runner.clone())).unwrap();
+                assert!(app.store().is_none(), "opened without the password");
+                app.auth.unlock("test-pass-1").unwrap();
+                app.after_unlock().unwrap();
+                let store = app.store().unwrap();
+                let flows = store.list_flows().unwrap();
+                let history = store.list_history(10, 0).unwrap();
+                if with_data {
+                    assert_eq!(std::fs::read(&conf).unwrap(), CONF);
+                    assert_eq!(flows.len(), 1);
+                    assert_eq!(flows[0].name, "Photos");
+                    assert_eq!(history.len(), 1);
+                } else {
+                    assert!(flows.is_empty() && history.is_empty());
+                }
+                app.close();
+            }
+        }
     }
 
     #[test]
