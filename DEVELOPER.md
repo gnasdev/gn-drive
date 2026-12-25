@@ -52,6 +52,8 @@ task test
 | `task build` | `cargo build --workspace` |
 | `task test` | `cargo test --workspace` |
 | `task check` | `cargo fmt --all -- --check`, `clippy -D warnings`, tests |
+| `task test:all` | `task check`, the RPC smoke script and the window tests |
+| `task hooks:install` | Once per clone: run the window tests before each push (CI cannot build the window) |
 | `task smoke` | `scripts/rpc-smoke.sh` (fake rclone, temp config) |
 | `task cli:install:dev` | Release CLI → `~/.local/state/gn-drive/dev/bin/gn-drive` |
 | `task dev:install` | Dev CLI + Dev app (`ns-gpui/scripts/install-dev.sh gn-drive`) |
