@@ -4,6 +4,16 @@ All notable changes to GN Drive will be documented in this file.
 
 ## [Unreleased]
 
+The Rust app; not in any release yet.
+
+- Sync safety: files cut short are sent again, stale two-way locks and stalled runs are handled, and encrypted data is kept when `auth.json` is damaged. See [docs/sync-safety.md](docs/sync-safety.md).
+- The window is available in Vietnamese and follows the macOS language.
+- Packaging for the Rust app, and a notice when a newer version exists. See [docs/packaging-rust.md](docs/packaging-rust.md).
+
+## [v0.6.2] - 2026-12-25
+
+Swift release. [docs/releases/0.6.2.md](docs/releases/0.6.2.md).
+
 - `GNDrive.app` is signed as a whole bundle (ad hoc), so its signature verifies. 0.6.0 and 0.6.1 did not. CI and the release check the zipped app.
 
 ## [v0.6.1] - 2026-12-24
