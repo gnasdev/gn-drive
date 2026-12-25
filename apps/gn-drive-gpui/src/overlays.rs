@@ -14,7 +14,6 @@ use gpui_kit::component::{
 };
 use ns_ui::Tone;
 
-use crate::field::TextInput;
 use crate::format::human_bytes;
 use crate::palette::theme;
 use crate::states::{self, chip};
@@ -719,8 +718,30 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
 // MARK: - Passwords
 
 fn set_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
-    let password = secret_field("set-password-reveal", &this.password_input, cx);
-    let confirm = secret_field("set-password-confirm-reveal", &this.confirm_input, cx);
+    // One show button under both fields, so Tab goes from one to the other.
+    let masked = this.password_input.read(cx).is_masked();
+    let show = tip_button(
+        "set-password-reveal",
+        if masked { "eye" } else { "eye-off" },
+        if masked {
+            t("Show password")
+        } else {
+            t("Hide password")
+        },
+        if masked {
+            t("Show password")
+        } else {
+            t("Hide password")
+        },
+        None,
+        Look::Quiet,
+        cx.listener(move |this, _, _, cx| {
+            for input in [&this.password_input, &this.confirm_input] {
+                input.update(cx, |input, cx| input.set_masked(!masked, cx));
+            }
+            cx.notify();
+        }),
+    );
     let mut body = lead(t(
         "GN Drive encrypts your cloud accounts and run history with it when it locks or quits.",
     ))
@@ -728,9 +749,10 @@ fn set_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Co
         "A forgotten password cannot be recovered. Without it you cannot open your cloud accounts, flows or history again.",
     )))
     .child(label(t("Password")))
-    .child(password)
+    .child(this.password_input.clone())
     .child(label(t("Repeat password")))
-    .child(confirm)
+    .child(this.confirm_input.clone())
+    .child(div().flex().child(show))
     .child(crate::text::wrap_muted(t(
         "GN Drive asks for it after you lock it. Until then your Mac's keychain keeps it open across restarts.",
     )));
@@ -755,25 +777,6 @@ fn set_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Co
         body: body.into_any_element(),
         actions: vec![cancel, submit],
     }
-}
-
-/// A secret input with its show button.
-fn secret_field(
-    id: &'static str,
-    input: &Entity<TextInput>,
-    cx: &mut Context<GnDriveWindow>,
-) -> AnyElement {
-    let masked = input.read(cx).is_masked();
-    let field = input.clone();
-    crate::unlock::password_row(
-        id,
-        input,
-        masked,
-        false,
-        cx.listener(move |_, _, _, cx| {
-            field.update(cx, |input, cx| input.set_masked(!input.is_masked(), cx));
-        }),
-    )
 }
 
 fn change_password(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content {
