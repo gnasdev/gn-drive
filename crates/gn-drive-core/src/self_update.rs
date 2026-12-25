@@ -242,12 +242,16 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     false
 }
 
-/// Full pipeline. `Err(AlreadyUpToDate)` when versions match (unless `force`).
+/// Full pipeline. `Err(AlreadyUpToDate)` when the latest release is not newer
+/// (unless `force`): a pre-release is newer than the latest one.
 pub fn update(opts: &UpdateOptions) -> Result<UpdateResult, SelfUpdateError> {
     let rel = fetch_release(opts)?;
     let new_version = trim_v(&rel.tag_name).to_string();
 
-    if !opts.force && !opts.current_version.is_empty() && new_version == opts.current_version {
+    if !opts.force
+        && !opts.current_version.is_empty()
+        && !is_newer(&new_version, &opts.current_version)
+    {
         return Err(SelfUpdateError::AlreadyUpToDate);
     }
 
@@ -729,6 +733,18 @@ mod tests {
         ));
         assert_eq!(fs::read_to_string(&e.target).unwrap(), "OLD");
         assert!(!with_suffix(&e.target, ".bak").exists());
+    }
+
+    /// Someone on a pre-release is not put back on the release before it.
+    #[test]
+    fn an_older_latest_release_is_not_installed() {
+        let mut e = env("gn-drive-darwin-arm64.tar.gz", "v0.6.2", "OLDER", None);
+        e.opts.current_version = "0.7.0".into();
+        assert!(matches!(
+            update(&e.opts),
+            Err(SelfUpdateError::AlreadyUpToDate)
+        ));
+        assert_eq!(fs::read_to_string(&e.target).unwrap(), "OLD");
     }
 
     #[test]

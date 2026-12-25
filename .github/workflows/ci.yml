@@ -137,6 +137,9 @@ jobs:
           echo "ARM64_RCLONE=$BIN" >> "$GITHUB_ENV"
 
       - name: Engine and command line
+        # About 8 minutes normally. A test that hangs stops here, and its log
+        # is kept, unlike when the whole job is cancelled.
+        timeout-minutes: 20
         run: |
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings

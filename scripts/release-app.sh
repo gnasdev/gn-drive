@@ -6,6 +6,12 @@
 #
 #   scripts/release-app.sh vX.Y.Z             build the zip into dist/release
 #   scripts/release-app.sh vX.Y.Z --publish   also upload it and publish the draft
+#   scripts/release-app.sh vX.Y.Z --publish --prerelease
+#                                             publish it as a pre-release: the
+#                                             latest release stays the one before,
+#                                             so no installed app is told about it
+#   scripts/release-app.sh vX.Y.Z --promote   make that pre-release the full,
+#                                             latest release. Builds nothing.
 #
 # `--ref <commit>` builds another commit, to try the build. It never publishes.
 # The source is exported from the commit, so local edits are not built. A
@@ -15,24 +21,38 @@ set -euo pipefail
 die() { echo "release-app: $*" >&2; exit 1; }
 
 tag="${1:-}"
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: release-app.sh vX.Y.Z [--publish | --ref <commit>]"
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: release-app.sh vX.Y.Z [--publish [--prerelease] | --promote | --ref <commit>]"
 shift
 publish=0
+prerelease=0
+promote=0
 ref=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --publish) publish=1 ;;
+        --prerelease) prerelease=1 ;;
+        --promote) promote=1 ;;
         --ref) ref="${2:?--ref needs a commit}"; shift ;;
         *) die "unknown argument: $1" ;;
     esac
     shift
 done
 [ "$publish" = 0 ] || [ -z "$ref" ] || die "--ref is for trying the build; it cannot publish"
-[ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || die "needs a Mac with Apple silicon"
+[ "$prerelease" = 0 ] || [ "$publish" = 1 ] || die "--prerelease goes with --publish"
+[ "$promote" = 0 ] || [ "$publish$ref" = 0 ] || die "--promote goes alone"
 
 version="${tag#v}"
 [[ "$version" != 0.[0-6].* ]] || die "0.6 and older are the Swift app"
 slug=gnasdev/gn-drive
+
+if [ "$promote" = 1 ]; then
+    state="$(gh release view "$tag" -R "$slug" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')"
+    [ "$state" = "false true" ] || die "$tag is not a published pre-release"
+    gh release edit "$tag" -R "$slug" --prerelease=false --latest
+    echo "==> $tag is now the latest release"
+    exit 0
+fi
+[ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || die "needs a Mac with Apple silicon"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/dist/release"
 zip="GNDrive-$version-macos.zip"
@@ -92,5 +112,9 @@ for file in "$zip" "$cli" gn-drive-darwin-arm64.tar.gz; do
 done
 [ "$(ls "$work/check" | sort)" = "$(printf %s "$want" | sort)" ] || die "the draft holds other files than expected"
 cmp "$out/$zip" "$work/check/$zip" || die "$zip is not the one built here"
-gh release edit "$tag" -R "$slug" --draft=false --latest
+if [ "$prerelease" = 1 ]; then
+    gh release edit "$tag" -R "$slug" --draft=false --prerelease --latest=false
+else
+    gh release edit "$tag" -R "$slug" --draft=false --latest
+fi
 echo "==> published https://github.com/$slug/releases/tag/$tag"

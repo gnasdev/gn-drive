@@ -33,6 +33,19 @@ On a Mac with Apple silicon that can read `ns-gpui`:
     scripts/release-app.sh v0.7.0             # build dist/release/GNDrive-0.7.0-macos.zip
     scripts/release-app.sh v0.7.0 --publish   # upload it to the draft and publish
 
+The workflow stops if `docs/releases/<version>.md` is missing or empty.
+
+## Pre-release first
+
+    scripts/release-app.sh v0.7.0 --publish --prerelease
+    scripts/release-app.sh v0.7.0 --promote   # later: the same files, now latest
+
+Both apps and `gn-drive self-update` ask GitHub for the latest release, which
+is never a pre-release, so nobody is told about it until it is promoted. Keep
+the version number plain (`0.7.0`, no `-beta`): the scripts refuse a suffix and
+the version comparison ignores it. A pre-release with a fault is followed by
+0.7.1, or deleted together with its tag and made again.
+
 It builds the commit the draft was made from, not the files in the checkout,
 ships the `rclone` that is in the draft's command-line download, checks every
 checksum on the draft, and never touches a published release.
