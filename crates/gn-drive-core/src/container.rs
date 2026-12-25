@@ -437,6 +437,94 @@ mod tests {
         }
     }
 
+    /// The app can die at any moment after the first password is saved: right
+    /// away, with some files encrypted, or while the readable ones are removed.
+    #[test]
+    fn a_first_password_loses_nothing_when_the_app_dies_half_way() {
+        const CONF: &str = "[nas]\ntype = alias\nremote = /srv\n";
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let runner = Arc::new(FakeRunner::new());
+        let app = AppContainer::new(opts(dir.path(), runner.clone())).unwrap();
+        std::fs::write(at("rclone.conf"), CONF).unwrap();
+        let mut flow = Flow {
+            id: "f".into(),
+            name: "Photos".into(),
+            ..Flow::default()
+        };
+        app.store().unwrap().save_flow(&mut flow).unwrap();
+        let entry = HistoryEntry {
+            id: "h".into(),
+            state: "completed".into(),
+            ..HistoryEntry::default()
+        };
+        app.store().unwrap().save_history(&entry).unwrap();
+        app.auth.setup_password("test-pass-1").unwrap();
+        let read_all = || -> std::collections::BTreeMap<String, Vec<u8>> {
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    (name, std::fs::read(e.path()).unwrap())
+                })
+                .collect()
+        };
+        // The database is open, so part of it is still in its log.
+        let open = read_all();
+        app.close();
+        let closed = read_all();
+        for (name, data) in open.iter().chain(&closed) {
+            let found = data.windows(11).any(|w| w == b"test-pass-1");
+            assert!(!found, "the password is in {name}");
+        }
+        assert!(open.contains_key("gn-drive.db") && closed.contains_key("gn-drive.db.enc"));
+
+        let (db, conf) = ("gn-drive.db", "rclone.conf");
+        let (db_enc, conf_enc) = ("gn-drive.db.enc", "rclone.conf.enc");
+        let (db_aside, conf_aside) = (".gn-drive.db.lock.tmp", ".rclone.conf.lock.tmp");
+        // Which files are encrypted, and what became of the readable ones.
+        let states: [(&[&str], &[(&str, &str)]); 6] = [
+            (&[], &[(db, db), (conf, conf)]),
+            (&[db_enc], &[(db, db), (conf, conf)]),
+            (&[conf_enc], &[(db, db), (conf, conf)]),
+            (&[db_enc, conf_enc], &[(db, db), (conf, conf)]),
+            (&[db_enc, conf_enc], &[(db, db_aside), (conf, conf)]),
+            (&[db_enc, conf_enc], &[(conf, conf_aside)]),
+        ];
+        for (encrypted, readable) in states {
+            let copy = tempfile::tempdir().unwrap();
+            let put = |name: &str, data: &[u8]| {
+                std::fs::write(copy.path().join(name), data).unwrap();
+            };
+            put("auth.json", &open["auth.json"]);
+            for name in encrypted {
+                put(name, &closed[*name]);
+            }
+            for (from, to) in readable {
+                put(to, &open[*from]);
+            }
+            for log in ["gn-drive.db-wal", "gn-drive.db-shm"] {
+                // Folded into the database before that is encrypted.
+                if let (false, Some(data)) = (encrypted.contains(&db_enc), open.get(log)) {
+                    put(log, data);
+                }
+            }
+            let app = AppContainer::new(opts(copy.path(), runner.clone())).unwrap();
+            app.auth.unlock("test-pass-1").unwrap();
+            app.after_unlock().unwrap();
+            let store = app.store().unwrap();
+            let case = format!("{encrypted:?} {readable:?}");
+            assert_eq!(store.list_flows().unwrap().len(), 1, "{case}");
+            assert_eq!(store.list_history(10, 0).unwrap().len(), 1, "{case}");
+            let kept = std::fs::read_to_string(copy.path().join(conf)).unwrap();
+            assert_eq!(kept, CONF, "{case}");
+            app.close();
+            assert!(!copy.path().join(conf).exists(), "{case}");
+        }
+    }
+
     #[test]
     fn portal_defers_when_locked_and_reopens_after_unlock() {
         let dir = tempfile::tempdir().unwrap();
