@@ -440,16 +440,22 @@ const KEPT_HEADS: &[&str] = &[
     "Some files were kept as they are because a push did not finish. Run the push again to finish them.",
     "Some files were kept as they are because a sync the other way did not finish. Run that sync again to finish them.",
     "Some files were kept as they are because a two-way sync did not finish. Run the two-way sync again to finish them.",
+    "Some files were edited while a run was unfinished, so both versions were kept. The edit has the file's name and the other copy ends in .conflict.",
 ];
 // i18n:end
 
 /// That message in the window's language, with every file name it lists: it
 /// is not cut to the length of an error.
 pub fn kept_notice(message: &str) -> Option<String> {
-    let (head, files) = message.split_once(" Kept: ")?;
-    KEPT_HEADS
-        .contains(&head)
-        .then(|| format!("{} {}", t(head), tf("Kept: {1}", &[("1", &files)])))
+    // One sentence and its files per line.
+    let lines = message.lines().map(|line| {
+        let (head, files) = line.split_once(" Kept: ")?;
+        KEPT_HEADS
+            .contains(&head)
+            .then(|| format!("{} {}", t(head), tf("Kept: {1}", &[("1", &files)])))
+    });
+    let lines = lines.collect::<Option<Vec<_>>>()?;
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// One sentence for an engine failure. The code is not part of the sentence.

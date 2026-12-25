@@ -511,6 +511,10 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Kiểm tra tình trạng và nhật ký kỹ thuật, hữu ích khi có sự cố",
     ),
     (
+        "Some files were edited while a run was unfinished, so both versions were kept. The edit has the file's name and the other copy ends in .conflict.",
+        "Có file được sửa trong lúc một lần chạy chưa xong, nên cả hai bản đều được giữ. Bản đã sửa mang tên file, bản còn lại có đuôi .conflict.",
+    ),
+    (
         "The background service was not installed. GN Drive has a master password, and the service cannot ask for it. Keep the GN Drive window open to run schedules, or remove the master password.",
         "Chưa cài service chạy nền. GN Drive có mật khẩu chính, mà service không thể hỏi mật khẩu. Hãy để cửa sổ GN Drive mở để chạy lịch, hoặc gỡ mật khẩu chính.",
     ),
