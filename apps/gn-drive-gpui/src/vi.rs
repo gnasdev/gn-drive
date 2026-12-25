@@ -955,6 +955,27 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ),
     ("Repeat password", "Nhập lại mật khẩu"),
     (
+        "Protect your cloud accounts and history with a master password",
+        "Bảo vệ tài khoản đám mây và lịch sử bằng mật khẩu chính",
+    ),
+    (
+        "Protect GN Drive with this password",
+        "Bảo vệ GN Drive bằng mật khẩu này",
+    ),
+    ("Password set", "Đã đặt mật khẩu"),
+    (
+        "GN Drive encrypts your cloud accounts and run history with it when it locks or quits.",
+        "GN Drive dùng mật khẩu này để mã hoá tài khoản đám mây và lịch sử chạy mỗi khi khoá hoặc thoát.",
+    ),
+    (
+        "GN Drive asks for it after you lock it. Until then your Mac's keychain keeps it open across restarts.",
+        "GN Drive hỏi mật khẩu sau khi bạn khoá. Trước đó, chuỗi khoá của máy Mac giữ ứng dụng mở qua các lần khởi động lại.",
+    ),
+    (
+        "A forgotten password cannot be recovered. Without it you cannot open your cloud accounts, flows or history again.",
+        "Quên mật khẩu thì không khôi phục được. Không có nó, bạn không thể mở lại tài khoản đám mây, flow và lịch sử.",
+    ),
+    (
         "Replace the current password with the new one",
         "Thay mật khẩu hiện tại bằng mật khẩu mới",
     ),
