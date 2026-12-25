@@ -2,12 +2,25 @@
 
 All notable changes to GN Drive will be documented in this file.
 
-## [v0.7.0] - unreleased
+## [v0.7.1] - unreleased
+
+For users: [docs/releases/0.7.1.md](docs/releases/0.7.1.md). What a run refuses and why: [docs/sync-safety.md](docs/sync-safety.md).
+
+- A push or pull whose source is empty or missing no longer empties the target. The window asks and can run it once; the command line has `--allow-empty-source`; a schedule never confirms.
+- A folder that is not chosen, is the whole disk, or is not a whole path is refused, also through a link or an account name. So are two folders that are the same or one inside the other when a link hides it: that deleted the source.
+- A run waits while another run writes a folder it uses, also a parent, a sub-folder or a link to it. The record of an unfinished run is written in one step, and one a crash left empty still counts.
+- An unknown action in a schedule or a board is refused instead of run as a push. Board edges use their own settings, and an edge whose source was not filled is skipped.
+- A profile's filter file is used, and `profiles.save` keeps the delete limit and five other options. A delete limit never loosens a two-way sync.
+- `gn-drive sync pull --dry-run` previews the pull; it showed a push.
+- Two folders that share an id on the canvas keep their own connections when the flow is saved.
+- Deleted files are shown as deleted, a preview says what it would do, finished runs show no waiting files, and Stop reports the end only once rclone has stopped.
+- A new colour palette (Radix).
+
+## [v0.7.0] - 2026-12-25 (pre-release)
 
 The Rust app replaces the Swift app. For users: [docs/releases/0.7.0.md](docs/releases/0.7.0.md).
 
 - Sync safety: files cut short are sent again, stale two-way locks and stalled runs are handled, a file edited during a broken run is kept twice, and encrypted data is kept when `auth.json` is damaged. See [docs/sync-safety.md](docs/sync-safety.md).
-- Two runs between the same two folders no longer run at once, and a record a crash left empty still counts.
 - A new window, available in Vietnamese, with a search and plain field names in Add cloud account, and a first master password from Settings.
 - Packaging for the Rust app, and a notice when a newer version exists. See [docs/packaging-rust.md](docs/packaging-rust.md).
 
