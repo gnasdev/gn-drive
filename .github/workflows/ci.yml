@@ -14,7 +14,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, fm/gn-drive-ci-intel]
+    branches: [main]
 
 permissions:
   contents: read
