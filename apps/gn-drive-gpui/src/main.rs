@@ -494,6 +494,10 @@ pub(crate) struct GnDriveWindow {
     pub(crate) provider_rclone: String,
     pub(crate) add_name_input: Entity<TextInput>,
     pub(crate) add_provider: Option<String>,
+    /// Search over the service list, and the row the arrow keys are on.
+    pub(crate) add_search_input: Entity<TextInput>,
+    pub(crate) add_highlight: Option<usize>,
+    pub(crate) add_scroll: ScrollHandle,
     pub(crate) add_options: Vec<engine::ProviderOption>,
     pub(crate) add_fields: HashMap<String, Entity<TextInput>>,
     pub(crate) oauth_url: String,
@@ -718,6 +722,20 @@ impl GnDriveWindow {
         let new_flow_input = cx.new(|cx| TextInput::line(t("Flow name"), window, cx));
         let add_name_input =
             cx.new(|cx| TextInput::line(t("Remote name, e.g. gdrive"), window, cx));
+        let add_search_input = cx.new(|cx| TextInput::line(t("Search services"), window, cx));
+        let add_search_sub = cx.subscribe_in(
+            &add_search_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Changed => {
+                    let typed = !input.read(cx).text().trim().is_empty();
+                    this.add_highlight = typed.then_some(0);
+                    this.add_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+                InputEvent::Submit => this.pick_highlighted(window, cx),
+            },
+        );
         let browse_input =
             cx.new(|cx| TextInput::line(t("remote:path or /absolute/path"), window, cx));
         let flow_name_input = cx.new(|cx| TextInput::line(t("Flow name"), window, cx));
@@ -946,6 +964,9 @@ impl GnDriveWindow {
             provider_rclone: String::new(),
             add_name_input,
             add_provider: None,
+            add_search_input,
+            add_highlight: None,
+            add_scroll: ScrollHandle::new(),
             add_options: Vec::new(),
             add_fields: HashMap::new(),
             oauth_url: String::new(),
@@ -1002,6 +1023,7 @@ impl GnDriveWindow {
             canvas_focus: cx.focus_handle(),
             subs: [
                 flow_sub,
+                add_search_sub,
                 cron_sub,
                 label_sub,
                 search_sub,
@@ -3420,8 +3442,49 @@ impl GnDriveWindow {
         self.revealed_secrets.clear();
         self.add_name_input
             .update(cx, |input, cx| input.set_text("", cx));
+        self.add_search_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.add_highlight = None;
+        self.add_scroll.scroll_to_item(0);
         self.load_providers(cx);
         cx.notify();
+    }
+
+    /// The services the Add dialog shows for what is typed in its search.
+    fn listed_services(&self, cx: &Context<Self>) -> Vec<String> {
+        remotes::listed_providers(&self.providers, self.add_search_input.read(cx).text())
+            .into_iter()
+            .map(|provider| provider.name.clone())
+            .collect()
+    }
+
+    /// Arrow up or down in the search field.
+    pub(crate) fn move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
+        let listed = self.listed_services(cx);
+        if listed.is_empty() {
+            return;
+        }
+        // Start from the service already picked.
+        let from = self.add_highlight.or_else(|| {
+            listed
+                .iter()
+                .position(|name| Some(name) == self.add_provider.as_ref())
+        });
+        let next = match from {
+            None => 0,
+            Some(row) if down => (row + 1).min(listed.len() - 1),
+            Some(row) => row.saturating_sub(1),
+        };
+        self.add_highlight = Some(next);
+        self.add_scroll.scroll_to_item(next);
+        cx.notify();
+    }
+
+    fn pick_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self.listed_services(cx);
+        if let Some(kind) = self.add_highlight.and_then(|row| listed.get(row)) {
+            self.pick_provider(&kind.clone(), window, cx);
+        }
     }
 
     pub(crate) fn pick_provider(
@@ -3432,6 +3495,13 @@ impl GnDriveWindow {
     ) {
         self.add_provider = Some(kind.to_string());
         self.add_fields.clear();
+        if let Some(row) = self
+            .listed_services(cx)
+            .iter()
+            .position(|name| name == kind)
+        {
+            self.add_scroll.scroll_to_item(row);
+        }
         self.add_options = self
             .providers
             .iter()
@@ -3439,8 +3509,12 @@ impl GnDriveWindow {
             .map(Provider::asked_options)
             .unwrap_or_default();
         for option in self.add_options.clone() {
-            // A field is one line; rclone's help often is not.
+            // A field with a plain label shows an example. The others keep
+            // rclone's help, one line of it: a field is one line.
             let placeholder = match option.help.lines().next() {
+                _ if remotes::field_label(kind, &option.name).is_some() => {
+                    remotes::field_example(kind, &option.name).to_string()
+                }
                 Some(line) if !line.is_empty() => line.to_string(),
                 _ => option.name.clone(),
             };
@@ -3494,7 +3568,8 @@ impl GnDriveWindow {
                 .map(|input| input.read(cx).text().trim().is_empty())
                 .unwrap_or(true);
             if missing {
-                self.add_error = Some(tf("Enter {1}.", &[("1", &option.name)]));
+                let label = remotes::field_label(&kind, &option.name).unwrap_or(&option.name);
+                self.add_error = Some(tf("Enter {1}.", &[("1", &label)]));
                 cx.notify();
                 return;
             }
@@ -3513,13 +3588,11 @@ impl GnDriveWindow {
             return;
         }
         self.add_busy = true;
-        let mut config = serde_json::Map::new();
-        for (key, input) in &self.add_fields {
-            let value = input.read(cx).text().trim().to_string();
-            if !value.is_empty() {
-                config.insert(key.clone(), json!(value));
-            }
-        }
+        let config = remote_config(
+            self.add_fields
+                .iter()
+                .map(|(key, input)| (key.as_str(), input.read(cx).text())),
+        );
         self.send(
             "remotes.add",
             json!({ "name": name, "type": kind, "config": config }),
@@ -4058,6 +4131,7 @@ impl GnDriveWindow {
             (&self.remove_password_input, t("Current password")),
             (&self.new_flow_input, t("Flow name")),
             (&self.add_name_input, t("Remote name, e.g. gdrive")),
+            (&self.add_search_input, t("Search services")),
             (&self.browse_input, t("remote:path or /absolute/path")),
             (&self.flow_name_input, t("Flow name")),
             (&self.node_label_input, t("Label")),
@@ -4784,6 +4858,18 @@ fn expand_home(path: &str) -> String {
     } else {
         path.to_string()
     }
+}
+
+/// What `remotes.add` writes to the rclone config: rclone's own keys, each
+/// value trimmed, empty ones left out.
+fn remote_config<'a>(
+    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> serde_json::Map<String, Value> {
+    fields
+        .into_iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .map(|(key, value)| (key.to_string(), json!(value.trim())))
+        .collect()
 }
 
 fn pending_label(pending: &Pending) -> String {
@@ -6333,5 +6419,39 @@ mod history_tests {
         for going in ["sync:started", "sync:progress"] {
             assert_eq!(history_refresh(going, true, false), HistoryRefresh::No);
         }
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    /// Plain labels are for the screen. What goes to the rclone config stays
+    /// exactly what the form sent before it had them.
+    #[test]
+    fn the_config_sent_is_the_same_with_plain_labels() {
+        let typed = [
+            ("host", " files.example.com "),
+            ("user", "ann"),
+            ("pass", "p@ss word"),
+            ("url", "https://example.com/dav"),
+            ("provider", "Minio"),
+            ("access_key_id", "AKID"),
+            ("secret_access_key", "s/e+cret"),
+            ("region", ""),
+            ("endpoint", "https://s3.example.com"),
+        ];
+        // Before: every non-empty field, trimmed, under rclone's own name.
+        let before = json!({
+            "host": "files.example.com",
+            "user": "ann",
+            "pass": "p@ss word",
+            "url": "https://example.com/dav",
+            "provider": "Minio",
+            "access_key_id": "AKID",
+            "secret_access_key": "s/e+cret",
+            "endpoint": "https://s3.example.com",
+        });
+        assert_eq!(Value::Object(remote_config(typed)), before);
     }
 }
