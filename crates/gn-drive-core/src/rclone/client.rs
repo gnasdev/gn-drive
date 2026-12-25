@@ -2892,14 +2892,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakeRunner::new());
         let mut c = guarded_client(&fake, dir.path());
-        c.set_stall_limit(Duration::from_millis(300));
-        // Silent for 900 ms, then done. Stopped at 300 and 600, not at 1200:
-        // far enough apart for a busy machine.
-        fake.on(&["copy"], Response::new().stderr("done"));
-        fake.set_line_hook(|_, _, _| std::thread::sleep(Duration::from_millis(900)));
-        let worked = || c.sync(&cfg(RcloneAction::Copy), None, None).is_ok();
-        // The last one: a run that worked resets the wait.
-        assert_eq!([(); 4].map(|_| worked()), [false, false, true, false]);
+        let limit = Duration::from_millis(100);
+        c.set_stall_limit(limit);
+        fake.on(&["copy"], Response::new().hang_until_cancelled());
+        let stopped_after = || {
+            let start = Instant::now();
+            let e = c.sync(&cfg(RcloneAction::Copy), None, None).unwrap_err();
+            assert!(e.message.starts_with("No progress for"), "{}", e.message);
+            start.elapsed()
+        };
+        let waits = || {
+            let args = fake.calls_for("copy").pop().unwrap();
+            Marker::new(&c.config_path, "slow", &args[1], &args[2]).count()
+        };
+        // Each stop doubles the wait. Only the lower bound is timed: a busy
+        // machine can make a stop late, never early.
+        for stops in 0..3 {
+            assert!(stopped_after() >= limit * 2u32.pow(stops));
+            assert_eq!(waits(), stops + 1);
+        }
+        // A run that worked resets the wait.
+        fake.on(&["copy"], Response::new());
+        c.sync(&cfg(RcloneAction::Copy), None, None).unwrap();
+        assert_eq!(waits(), 0);
     }
 
     fn resends(fake: &FakeRunner) -> usize {
