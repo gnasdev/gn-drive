@@ -510,6 +510,10 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Health checks and the technical log, useful when something goes wrong",
         "Kiểm tra tình trạng và nhật ký kỹ thuật, hữu ích khi có sự cố",
     ),
+    (
+        "Some files were edited while a run was unfinished, so both versions were kept. The edit has the file's name and the other copy ends in .conflict.",
+        "Có file được sửa trong lúc một lần chạy chưa xong, nên cả hai bản đều được giữ. Bản đã sửa mang tên file, bản còn lại có đuôi .conflict.",
+    ),
     ("Healthy", "Tốt"),
     ("Hide", "Ẩn"),
     ("Hide password", "Ẩn mật khẩu"),
