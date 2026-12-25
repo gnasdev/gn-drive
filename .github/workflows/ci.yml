@@ -1,6 +1,10 @@
 # Tests the Swift app and builds the bundle the way release.yml does,
 # without publishing anything.
 #
+# The jobs run on Intel: GitHub's free arm64 macOS machines often never take a
+# job. Tests run natively (x86_64); the bundles are cross-built for arm64 like
+# the released ones, and checked. The releases still build on arm64.
+#
 # macOS runners are scarce, so in a pull request a job runs only when its part
 # changed (scripts/ci-changes.sh). A skipped job still reports its check, as
 # skipped. A push to main always runs both.
@@ -10,7 +14,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, fm/gn-drive-ci-intel]
 
 permissions:
   contents: read
@@ -22,7 +26,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # Keep the runner and Xcode the same as release.yml.
+  # Keep the macOS and Xcode versions the same as release.yml.
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
@@ -57,7 +61,7 @@ jobs:
     needs: changes
     # Run when the comparison itself failed: a skipped check would look green.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.swift == 'true') }}
-    runs-on: macos-26
+    runs-on: macos-26-intel
     name: Swift test and app bundle
     timeout-minutes: 30
 
@@ -81,7 +85,12 @@ jobs:
           VERSION=$(sed -n 's/^## \[v\([0-9.]*\)\].*/\1/p' CHANGELOG.md | head -1)
           test -n "$VERSION"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          scripts/bundle-app.sh release "$VERSION"
+          RCLONE_SRC=$(scripts/ci-arm64-rclone.sh "$RUNNER_TEMP/rclone-arm64")
+          export RCLONE_SRC
+          ARCH=arm64 scripts/bundle-app.sh release "$VERSION"
+          for bin in dist/GNDrive.app/Contents/MacOS/*; do
+            test "$(lipo -archs "$bin")" = arm64 || { echo "$bin is not arm64"; exit 1; }
+          done
 
       - name: Package app zip
         # The same ditto call as the release; a plain upload would drop exec bits.
@@ -100,7 +109,7 @@ jobs:
   rust:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
-    runs-on: macos-26
+    runs-on: macos-26-intel
     name: Rust test and app bundle
     timeout-minutes: 45
     env:
@@ -116,9 +125,13 @@ jobs:
         run: |
           rustup toolchain install 1.100.1 --profile minimal -c clippy -c rustfmt
           rustup default 1.100.1
+          rustup target add aarch64-apple-darwin
 
-      - name: Install rclone (bundled into the app)
-        run: brew install rclone
+      - name: Install rclone (used by the tests; the bundle gets the arm64 one)
+        run: |
+          brew install rclone
+          RCLONE_SRC=$(scripts/ci-arm64-rclone.sh "$RUNNER_TEMP/rclone-arm64")
+          echo "ARM64_RCLONE=$RCLONE_SRC" >> "$GITHUB_ENV"
 
       - name: Engine and command line
         run: |
@@ -137,7 +150,10 @@ jobs:
         if: env.HAS_NS_GPUI == 'true'
         run: |
           (cd apps/gn-drive-gpui && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
-          scripts/bundle-rust-app.sh 0.0.0-ci
+          RCLONE_SRC="$ARM64_RCLONE" CARGO_BUILD_TARGET=aarch64-apple-darwin scripts/bundle-rust-app.sh 0.0.0-ci
+          for bin in dist/rust/GNDrive.app/Contents/MacOS/*; do
+            test "$(lipo -archs "$bin")" = arm64 || { echo "$bin is not arm64"; exit 1; }
+          done
           ditto -c -k --sequesterRsrc --keepParent dist/rust/GNDrive.app GNDrive-rust-ci.zip
           scripts/verify-app-zip.sh GNDrive-rust-ci.zip
 
@@ -153,4 +169,4 @@ jobs:
         if: env.HAS_NS_GPUI != 'true'
         run: |
           echo "::warning::The window was not built or tested: the NS_GPUI_DEPLOY_KEY secret is missing."
-          CLI_ONLY=1 scripts/bundle-rust-app.sh 0.0.0-ci
+          RCLONE_SRC="$ARM64_RCLONE" CARGO_BUILD_TARGET=aarch64-apple-darwin CLI_ONLY=1 scripts/bundle-rust-app.sh 0.0.0-ci

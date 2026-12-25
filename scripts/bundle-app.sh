@@ -3,6 +3,8 @@
 #
 #   scripts/bundle-app.sh [release|debug] [version]
 #
+# ARCH=arm64 builds for that CPU on a machine with another one.
+#
 # Produces dist/GNDrive.app with both executables inside (the app binary as
 # CFBundleExecutable, the CLI as gn-drive for launchd/service use).
 set -euo pipefail
@@ -19,10 +21,11 @@ cp "$VFILE" "$VFILE.bak"
 trap 'mv "$VFILE.bak" "$VFILE"' EXIT
 sed -i '' "s/\"dev\"/\"$VERSION\"/" "$VFILE"
 
-swift build -c "$CONFIG" --product GNDriveApp
-swift build -c "$CONFIG" --product gn-drive
+BUILD=(-c "$CONFIG" ${ARCH:+--arch "$ARCH"})
+swift build "${BUILD[@]}" --product GNDriveApp
+swift build "${BUILD[@]}" --product gn-drive
 
-BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+BIN_DIR="$(swift build "${BUILD[@]}" --show-bin-path)"
 APP_DIR="$ROOT/dist/GNDrive.app"
 
 rm -rf "$APP_DIR"
@@ -39,7 +42,8 @@ if [ -z "$RCLONE_SRC" ] || [ ! -x "$RCLONE_SRC" ]; then
 fi
 cp "$RCLONE_SRC" "$APP_DIR/Contents/MacOS/rclone"
 chmod u+w "$APP_DIR/Contents/MacOS/rclone"
-echo "  bundled rclone: $RCLONE_SRC ($("$APP_DIR/Contents/MacOS/rclone" version | head -1))"
+# An rclone for another CPU cannot run here.
+echo "  bundled rclone: $RCLONE_SRC ($("$APP_DIR/Contents/MacOS/rclone" version 2>/dev/null | head -1 || true))"
 
 sed -e "s/\$(GN_VERSION)/$VERSION/" -e "s/\$(GN_BUILD)/$VERSION/" \
     scripts/packaging/Info.plist > "$APP_DIR/Contents/Info.plist"
