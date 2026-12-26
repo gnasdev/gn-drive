@@ -1,7 +1,9 @@
 //! In-process typed event bus (port of `EventBus.swift`).
 //!
-//! Each subscription has a bounded mailbox (64). When full, the oldest queued
-//! event is dropped to make room for the newest. `publish` never blocks.
+//! Each subscription has a bounded mailbox. While 64 events wait, a new count
+//! of a running sync is left out: the next one says the same and more. A change
+//! of state is kept; only a mailbox of 4096, which no reader reaches, drops its
+//! oldest. `publish` never blocks.
 
 use crate::rclone::types::FileTransfer;
 use chrono::{DateTime, Utc};
@@ -323,7 +325,9 @@ impl BusEvent {
     }
 }
 
-const MAILBOX_CAPACITY: usize = 64;
+const MAILBOX_CAPACITY: usize = 4096;
+/// Running progress is not queued behind more events than this.
+const PROGRESS_LIMIT: usize = 64;
 
 struct Subscription {
     id: u64,
@@ -431,8 +435,8 @@ impl EventBus {
         self.subscribe(&topic::ALL)
     }
 
-    /// Broadcast to every subscriber of the event's topic. Non-blocking;
-    /// drops the oldest queued event on a full mailbox.
+    /// Broadcast to every subscriber of the event's topic. Non-blocking; see
+    /// the module notes for what a full mailbox loses.
     pub fn publish(&self, event: BusEvent) {
         let subs: Vec<Arc<Subscription>> = {
             let st = self.inner.state.lock();
@@ -441,7 +445,12 @@ impl EventBus {
             }
             st.topics.get(event.topic()).cloned().unwrap_or_default()
         };
+        let replaceable =
+            matches!(&event, BusEvent::SyncProgress(p) if p.state == "running");
         for s in subs {
+            if replaceable && s.tx.len() >= PROGRESS_LIMIT {
+                continue;
+            }
             let mut ev = event.clone();
             loop {
                 match s.tx.try_send(ev) {
@@ -493,6 +502,30 @@ mod tests {
         assert_eq!(ids.len(), MAILBOX_CAPACITY);
         assert_eq!(ids.first().unwrap(), "10");
         assert_eq!(ids.last().unwrap(), &(MAILBOX_CAPACITY + 9).to_string());
+    }
+
+    /// A busy run reports faster than a window reads. What says that a step
+    /// ended must still arrive; a count of bytes is replaced by the next one.
+    #[test]
+    fn progress_never_pushes_out_a_change_of_state() {
+        let bus = EventBus::new();
+        let sub = bus.subscribe(&[topic::FLOW_EXECUTION, topic::SYNC_PROGRESS]);
+        bus.publish(BusEvent::flow_execution("f", "one", "completed", ""));
+        for i in 0..10_000 {
+            bus.publish(BusEvent::SyncProgress(SyncProgressEvent {
+                state: "running".into(),
+                transferred: i,
+                ..Default::default()
+            }));
+        }
+        bus.publish(BusEvent::SyncProgress(SyncProgressEvent {
+            state: "completed".into(),
+            ..Default::default()
+        }));
+        let got: Vec<BusEvent> = std::iter::from_fn(|| sub.try_recv()).collect();
+        assert!(matches!(&got[0], BusEvent::FlowExecution(e) if e.op_id == "one"));
+        assert!(matches!(got.last(), Some(BusEvent::SyncProgress(p)) if p.state == "completed"));
+        assert!(got.len() <= 66, "progress stays bounded: {}", got.len());
     }
 
     #[test]
