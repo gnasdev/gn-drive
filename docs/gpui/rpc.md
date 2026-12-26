@@ -2093,6 +2093,7 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2026-12-26 — No method or shape changes. `runtime.snapshot` holds every event published before the status it reports, so a run that ended no longer shows the previous run's `lastError`. A slow reader can miss `sync:progress` events of a running sync; state changes are kept. A board edge that reads a folder another edge writes now runs after it. A schedule for every hour also runs in the hour the clock repeats.
 - 2026-12-26 — `flows.execute` takes `allowEmptySource` (a list of operation ids); `sync.profile` and `boards.execute` take it as a boolean. Without it, a push or pull whose source holds no files, while its target does, fails with "The source folder is empty, …" and changes nothing. `stage` can be `waiting`. A board edge whose source was not filled fails with "skipped: …"; an unknown or empty edge action is refused instead of run as a push. A schedule with an unknown action is refused too (see [sync-safety.md](../sync-safety.md)).
 - 2026-12-26 — `profiles.save` no longer drops `maxDelete`, `maxDepth`, `multiThreadStreams`, `retries`, `lowLevelRetries` and `tpsLimit`. A profile saved with a delete limit ran without one. No shape changes.
 - 2026-12-26 — No method or shape changes. A file row's `status` can also be `deleted`, or in a dry run `would-copy` / `would-delete`; folders are no longer file rows. A run refuses a local path that is empty or `/`, and a flow reports `cancelled` only after rclone has exited.
