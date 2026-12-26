@@ -419,7 +419,7 @@ pub(crate) fn flow_rail(
                     t("Find a flow by name"),
                     Some("⌘F"),
                     IconTone::Quiet,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         this.search_open = !this.search_open;
                         this.search_job += 1;
                         // Reopening applies the field's text at once; closing
@@ -429,6 +429,12 @@ pub(crate) fn flow_rail(
                         } else {
                             String::new()
                         };
+                        if this.search_open {
+                            let input = this.search_input.clone();
+                            window.defer(cx, move |window, cx| {
+                                gpui::Focusable::focus_handle(input.read(cx), cx).focus(window, cx);
+                            });
+                        }
                         cx.notify();
                     }),
                 ))

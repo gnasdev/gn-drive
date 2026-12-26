@@ -1068,3 +1068,266 @@ fn a_failed_unlock_is_locked_again() {
     d.shutdown();
     container.close();
 }
+
+// MARK: - Bad input and refusals, per method
+
+fn flow_on(f: &Fixture, id: &str) {
+    f.ok(
+        "flows.save",
+        json!({"flow": {"id": id, "name": "n", "operations": [
+            {"id": "a", "sourcePath": "/tmp/a", "targetPath": "/tmp/b", "action": "push"},
+            {"id": "b", "sourcePath": "/tmp/c", "targetPath": "/tmp/d", "action": "push"},
+        ]}}),
+    );
+}
+
+#[test]
+fn every_method_refuses_bad_input_with_its_own_code_and_changes_nothing() {
+    let f = fixture();
+    flow_on(&f, "F");
+    let before = f.ok("flows.get", json!({"id": "F"}));
+    let cases: &[(&str, Value, &str)] = &[
+        ("flows.get", json!({}), "invalid_params"),
+        ("flows.get", json!({"id": "nope"}), "flow_not_found"),
+        ("flows.get", json!({"id": 7}), "invalid_params"),
+        ("flows.create", json!({"name": 7}), "invalid_params"),
+        ("flows.create", json!({"id": "F"}), "flow_exists"),
+        ("flows.save", json!({}), "invalid_params"),
+        ("flows.save", json!({"flow": "x"}), "invalid_params"),
+        (
+            "flows.save",
+            json!({"flow": {"id": "F", "operations": [1]}}),
+            "invalid_params",
+        ),
+        ("flows.delete", json!({}), "invalid_params"),
+        ("flows.delete", json!({"id": "nope"}), "flow_not_found"),
+        ("flows.execute", json!({}), "invalid_params"),
+        ("flows.execute", json!({"id": "nope"}), "not_found"),
+        (
+            "flows.execute",
+            json!({"id": "F", "allowEmptySource": [1]}),
+            "invalid_params",
+        ),
+        ("flows.stop", json!({"id": "F"}), "not_running"),
+        (
+            "operations.create",
+            json!({"flowID": "F"}),
+            "invalid_params",
+        ),
+        (
+            "operations.create",
+            json!({"flowID": "nope", "operation": {}}),
+            "flow_not_found",
+        ),
+        (
+            "operations.update",
+            json!({"flowID": "F", "operationID": "a"}),
+            "invalid_params",
+        ),
+        (
+            "operations.update",
+            json!({"flowID": "F", "operationID": "zz", "patch": {}}),
+            "operation_not_found",
+        ),
+        (
+            "operations.delete",
+            json!({"flowID": "F"}),
+            "invalid_params",
+        ),
+        (
+            "operations.delete",
+            json!({"flowID": "F", "operationID": "zz"}),
+            "operation_not_found",
+        ),
+        (
+            "operations.reorder",
+            json!({"flowID": "F"}),
+            "invalid_params",
+        ),
+        (
+            "operations.reorder",
+            json!({"flowID": "F", "operationIDs": ["a"]}),
+            "invalid_params",
+        ),
+        (
+            "operations.reorder",
+            json!({"flowID": "F", "operationIDs": ["a", "a"]}),
+            "invalid_params",
+        ),
+        (
+            "operations.reorder",
+            json!({"flowID": "F", "operationIDs": ["a", "zz"]}),
+            "invalid_params",
+        ),
+        ("profiles.get", json!({}), "invalid_params"),
+        ("profiles.get", json!({"name": "nope"}), "profile_not_found"),
+        ("profiles.save", json!({}), "invalid_params"),
+        (
+            "profiles.delete",
+            json!({"name": "nope"}),
+            "profile_not_found",
+        ),
+        ("sync.profile", json!({}), "invalid_params"),
+        (
+            "sync.profile",
+            json!({"profile": "nope"}),
+            "profile_not_found",
+        ),
+        ("sync.stop", json!({}), "invalid_params"),
+        ("sync.stop", json!({"taskID": "nope"}), "task_not_found"),
+        ("boards.get", json!({"id": "nope"}), "board_not_found"),
+        ("boards.save", json!({}), "invalid_params"),
+        (
+            "boards.save",
+            json!({"board": {"name": "n"}}),
+            "invalid_params",
+        ),
+        (
+            "boards.save",
+            json!({"board": {"id": "b", "name": " "}}),
+            "invalid_params",
+        ),
+        (
+            "boards.save",
+            json!({"board": {"id": "b", "name": "n", "nodes": [{}]}}),
+            "invalid_params",
+        ),
+        (
+            "boards.save",
+            json!({"board": {"id": "b", "name": "n", "nodes": [1]}}),
+            "invalid_params",
+        ),
+        (
+            "boards.save",
+            json!({"board": {"id": "b", "name": "n", "edges": [1]}}),
+            "invalid_params",
+        ),
+        ("boards.delete", json!({"id": "nope"}), "board_not_found"),
+        ("boards.execute", json!({"id": "nope"}), "board_not_found"),
+        ("boards.stop", json!({"id": "nope"}), "board_not_found"),
+        ("boards.status", json!({"id": "nope"}), "board_not_found"),
+        ("history.list", json!({"limit": -1}), "invalid_params"),
+        ("history.list", json!({"offset": -1}), "invalid_params"),
+        ("history.list", json!({"limit": "many"}), "invalid_params"),
+        ("settings.set", json!({}), "invalid_params"),
+        (
+            "settings.set",
+            json!({"settings": {"debugMode": "x"}}),
+            "invalid_params",
+        ),
+        ("logs.read", json!({"since": "x"}), "invalid_params"),
+        ("doctor", json!({"includeDataFiles": "x"}), "invalid_params"),
+        ("auth.setup", json!({}), "invalid_params"),
+        ("auth.unlock", json!({}), "invalid_params"),
+        (
+            "auth.changePassword",
+            json!({"oldPassword": "x"}),
+            "invalid_params",
+        ),
+        ("auth.removePassword", json!({}), "invalid_params"),
+        ("remotes.add", json!({"name": "a"}), "invalid_params"),
+        ("remotes.test", json!({}), "invalid_params"),
+        ("remotes.delete", json!({}), "invalid_params"),
+        ("remotes.oauth.start", json!({}), "invalid_params"),
+        ("remotes.oauth.complete", json!({}), "invalid_params"),
+        ("remotes.oauth.cancel", json!({}), "invalid_params"),
+        ("fs.list", json!({}), "invalid_params"),
+        (
+            "fs.list",
+            json!({"path": "/", "limit": -1}),
+            "invalid_params",
+        ),
+        ("flows.list", json!([1]), "invalid_params"),
+        ("flows.rename", json!({}), "unknown_method"),
+    ];
+    let mut wrong = Vec::new();
+    for (method, params, code) in cases {
+        match f.d.handle(method, params.clone()) {
+            Ok(v) => wrong.push(format!("{method} {params}: accepted {v}")),
+            Err(e) if e.code != *code => {
+                wrong.push(format!("{method} {params}: {} {}", e.code, e.message))
+            }
+            Err(_) => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(f.ok("flows.get", json!({"id": "F"})), before);
+    assert_eq!(f.ok("boards.list", json!({}))["boards"], json!([]));
+    assert_eq!(f.ok("profiles.list", json!({}))["profiles"], json!([]));
+}
+
+#[test]
+fn operations_are_created_patched_reordered_and_deleted() {
+    let f = fixture();
+    flow_on(&f, "F");
+    let ids = |v: &Value| -> Vec<String> {
+        v["flow"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let added = f.ok(
+        "operations.create",
+        json!({"flowID": "F", "operation": {"sourcePath": "/tmp/e", "action": "pull",
+            "syncConfig": {"dryRun": true}}}),
+    );
+    let new = ids(&added)[2].clone();
+    assert!(!new.is_empty());
+    let patched = f.ok(
+        "operations.update",
+        json!({"flowID": "F", "operationID": "a",
+            "patch": {"targetPath": "/tmp/z", "id": "hijack", "flowID": "G", "sortOrder": 9}}),
+    );
+    let first = &patched["flow"]["operations"][0];
+    assert_eq!(first["id"], "a", "the id and place are not patched");
+    assert_eq!(first["sourcePath"], "/tmp/a", "what is not named is kept");
+    assert_eq!(first["targetPath"], "/tmp/z");
+    let moved = f.ok(
+        "operations.reorder",
+        json!({"flowID": "F", "operationIDs": [new, "b", "a"]}),
+    );
+    assert_eq!(ids(&moved), [new.as_str(), "b", "a"]);
+    let left = f.ok(
+        "operations.delete",
+        json!({"flowID": "F", "operationID": "b"}),
+    );
+    assert_eq!(ids(&left), [new.as_str(), "a"]);
+}
+
+#[test]
+fn a_board_is_saved_run_and_stopped_over_rpc() {
+    let f = fixture();
+    let src = std::path::Path::new(&f.dir).join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a"), "a").unwrap();
+    let dst = std::path::Path::new(&f.dir).join("dst");
+    f.ok(
+        "boards.save",
+        json!({"board": {"id": "B", "name": "n",
+            "nodes": [{"id": "1", "path": src}, {"id": "2", "path": dst}],
+            "edges": [{"sourceID": "1", "targetID": "2", "action": "push"}]}}),
+    );
+    let got = f.ok("boards.get", json!({"id": "B"}));
+    assert!(!got["board"]["edges"][0]["id"].as_str().unwrap().is_empty());
+    assert_eq!(
+        f.ok("boards.status", json!({"id": "B"}))["run"],
+        Value::Null
+    );
+    assert_eq!(
+        f.code("boards.stop", json!({"id": "B"})),
+        "board_not_running"
+    );
+    f.runner
+        .on_contains(&["sync"], Response::new().hang_until_cancelled());
+    let started = f.ok("boards.execute", json!({"id": "B"}));
+    assert_eq!(started["status"], "running");
+    assert_eq!(f.code("boards.execute", json!({"id": "B"})), "board_busy");
+    f.ok("boards.stop", json!({"id": "B"}));
+    poll(10_000, || {
+        let run = f.ok("boards.status", json!({"id": "B"}));
+        (run["run"]["status"] == "cancelled").then_some(())
+    })
+    .unwrap_or_else(|| panic!("{}", f.ok("boards.status", json!({"id": "B"}))));
+}

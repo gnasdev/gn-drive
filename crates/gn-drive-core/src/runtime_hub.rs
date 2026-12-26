@@ -12,7 +12,7 @@ use crate::event_bus::{
 use crate::flow_engine::FlowEngine;
 use crate::sync_engine::{SyncEngine, TaskSnapshot};
 use chrono::Utc;
-use crossbeam_channel::{Sender, select};
+use crossbeam_channel::{Receiver, Select, Sender, TryRecvError};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -43,6 +43,9 @@ struct State {
 
 pub struct RuntimeHub {
     state: Mutex<State>,
+    /// The hub's mailbox. Read only while `state` is locked, so that events
+    /// are applied in order by whoever needs them first.
+    events: Receiver<BusEvent>,
     flows_source: Option<Weak<FlowEngine>>,
     tasks_source: Option<Weak<SyncEngine>>,
     closer: Mutex<Option<(Sender<()>, JoinHandle<()>)>>,
@@ -54,12 +57,6 @@ impl RuntimeHub {
         flows: Option<Arc<FlowEngine>>,
         tasks: Option<Arc<SyncEngine>>,
     ) -> Arc<RuntimeHub> {
-        let hub = Arc::new(RuntimeHub {
-            state: Mutex::new(State::default()),
-            flows_source: flows.as_ref().map(Arc::downgrade),
-            tasks_source: tasks.as_ref().map(Arc::downgrade),
-            closer: Mutex::new(None),
-        });
         let sub = bus.subscribe(&[
             topic::FLOW_EXECUTION,
             topic::SYNC_STARTED,
@@ -67,22 +64,29 @@ impl RuntimeHub {
             topic::SYNC_COMPLETED,
             topic::SYNC_FAILED,
         ]);
+        let hub = Arc::new(RuntimeHub {
+            state: Mutex::new(State::default()),
+            events: sub.receiver().clone(),
+            flows_source: flows.as_ref().map(Arc::downgrade),
+            tasks_source: tasks.as_ref().map(Arc::downgrade),
+            closer: Mutex::new(None),
+        });
         let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(0);
         let weak = Arc::downgrade(&hub);
         let handle = std::thread::Builder::new()
             .name("runtime-hub".into())
             .spawn(move || {
+                let mut ready = Select::new();
+                let stop = ready.recv(&stop_rx);
+                ready.recv(sub.receiver());
                 loop {
-                    select! {
-                        // Closed (sender dropped) → exit.
-                        recv(stop_rx) -> _ => break,
-                        recv(sub.receiver()) -> ev => match ev {
-                            Ok(ev) => match weak.upgrade() {
-                                Some(h) => h.on_event(&ev),
-                                None => break,
-                            },
-                            Err(_) => break, // bus closed
-                        },
+                    // Closed (sender dropped) → exit.
+                    if ready.ready() == stop {
+                        break;
+                    }
+                    let Some(h) = weak.upgrade() else { break };
+                    if !h.apply_queued(&mut h.state.lock()) {
+                        break; // bus closed
                     }
                 }
             })
@@ -105,6 +109,7 @@ impl RuntimeHub {
     /// Clear the projection (lock / data-plane teardown).
     pub fn reset(&self) {
         let mut st = self.state.lock();
+        self.apply_queued(&mut st);
         st.flows.clear();
         st.rev += 1;
     }
@@ -114,18 +119,24 @@ impl RuntimeHub {
             return;
         }
         let mut st = self.state.lock();
+        self.apply_queued(&mut st);
         st.flows.remove(flow_id);
         st.rev += 1;
     }
 
     /// Snapshot with engine statuses and active tasks overlaid.
     pub fn snapshot(&self) -> RuntimeSnapshotEvent {
+        // Statuses first: a flow reports its end after the events of its
+        // steps, so those are all queued or applied by now.
+        let statuses = self.flows_source.as_ref().and_then(Weak::upgrade);
+        let statuses = statuses.map(|fe| fe.statuses());
         let (rev, mut merged) = {
-            let st = self.state.lock();
+            let mut st = self.state.lock();
+            self.apply_queued(&mut st);
             (st.rev, st.flows.clone())
         };
-        if let Some(fe) = self.flows_source.as_ref().and_then(Weak::upgrade) {
-            for (id, status) in fe.statuses() {
+        if let Some(statuses) = statuses {
+            for (id, status) in statuses {
                 let fr = merged.entry(id).or_default();
                 if !status.is_empty() {
                     fr.status = status;
@@ -149,8 +160,22 @@ impl RuntimeHub {
         }
     }
 
+    /// Apply everything waiting in the mailbox. `false` once the bus is gone.
+    fn apply_queued(&self, st: &mut State) -> bool {
+        loop {
+            match self.events.try_recv() {
+                Ok(ev) => Self::apply(st, &ev),
+                Err(e) => return e == TryRecvError::Empty,
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn on_event(&self, ev: &BusEvent) {
-        let mut st = self.state.lock();
+        Self::apply(&mut self.state.lock(), ev);
+    }
+
+    fn apply(st: &mut State, ev: &BusEvent) {
         match ev {
             BusEvent::FlowExecution(fe) => {
                 if fe.flow_id.is_empty() {
@@ -698,6 +723,25 @@ mod tests {
         let snap = h.snapshot();
         let f9 = snap.flows.iter().find(|f| f.id == "f9").unwrap();
         assert_eq!(f9.status, "completed");
+        h.close();
+    }
+
+    /// What was published before `snapshot` is in it. The run status comes
+    /// from the engine at once; an error text that lags it would be read as a
+    /// failed run without a reason.
+    #[test]
+    fn a_snapshot_holds_every_event_published_before_it() {
+        let (bus, h) = hub_with_bus();
+        for i in 0..500 {
+            let reason = format!("boom {i}");
+            bus.publish(BusEvent::flow_execution("f", "o", "failed", &reason));
+            assert_eq!(h.snapshot().flows[0].ops[0].last_error, reason);
+        }
+        // Nor does an event still queued bring back a flow that was removed.
+        bus.publish(BusEvent::flow_execution("f", "o", "failed", "late"));
+        h.forget("f");
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(h.snapshot().flows.is_empty());
         h.close();
     }
 
