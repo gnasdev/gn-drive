@@ -260,12 +260,21 @@ impl BoardEngine {
         let mut base = 0usize;
         let mut first_err: Option<String> = None;
 
-        for (layer_i, layer) in layers.iter().enumerate() {
+        // Within a layer the graph gives no order, but the folders may.
+        let waves = layers
+            .iter()
+            .enumerate()
+            .flat_map(|(layer_i, layer)| {
+                by_folder(layer, &node_by_id)
+                    .into_iter()
+                    .map(move |wave| (layer_i, wave))
+            });
+        for (layer_i, layer) in waves {
             if token.is_cancelled() {
                 return Err(BoardEngineError::Cancelled);
             }
             let mut resolved = Vec::with_capacity(layer.len());
-            for edge in layer {
+            for edge in &layer {
                 match (
                     node_by_id.get(edge.source_id.as_str()),
                     node_by_id.get(edge.target_id.as_str()),
@@ -451,6 +460,51 @@ struct Options {
     allow_empty_source: bool,
 }
 
+/// Split a layer so that an edge which reads what another one writes runs
+/// after it: nodes are told apart by id, so the graph does not see that two of
+/// them are one folder, or one inside the other. Edges that fill each other's
+/// source, directly or in a ring, keep running together.
+fn by_folder(layer: &[BoardEdge], nodes: &HashMap<&str, &BoardNode>) -> Vec<Vec<BoardEdge>> {
+    let flows: Vec<_> = layer
+        .iter()
+        .map(|e| {
+            match (
+                nodes.get(e.source_id.as_str()),
+                nodes.get(e.target_id.as_str()),
+            ) {
+                (Some(s), Some(d)) => flow_of(e, s, d),
+                // Reported when its turn comes.
+                _ => Default::default(),
+            }
+        })
+        .collect();
+    let fills = |w: usize, r: usize| {
+        flows[w]
+            .1
+            .iter()
+            .any(|w| flows[r].0.iter().any(|r| nested_by_name(w, r)))
+    };
+    let mut left: Vec<usize> = (0..layer.len()).collect();
+    let mut waves = Vec::new();
+    while !left.is_empty() {
+        let mut now: Vec<usize> = left
+            .iter()
+            .copied()
+            .filter(|&r| {
+                !left
+                    .iter()
+                    .any(|&w| w != r && fills(w, r) && !fills(r, w))
+            })
+            .collect();
+        if now.is_empty() {
+            now = left.clone();
+        }
+        left.retain(|i| !now.contains(i));
+        waves.push(now.into_iter().map(|i| layer[i].clone()).collect());
+    }
+    waves
+}
+
 /// The start of what is said about an edge that was left out.
 const EDGE_SKIPPED: &str =
     "skipped: an edge that fills its source did not finish, so nothing was copied or deleted";
@@ -607,6 +661,8 @@ mod tests {
     struct StubSync {
         calls: Mutex<Vec<SyncConfig>>,
         fail_sources: Vec<String>,
+        /// Edges to fail, told apart by their `parallel` setting.
+        fail_edges: Vec<i64>,
         block_until_cancel: bool,
     }
 
@@ -631,7 +687,8 @@ mod tests {
                     cancelled: true,
                 });
             }
-            if self.fail_sources.contains(&cfg.source) {
+            let edge = cfg.profile.as_ref().map_or(0, |p| p.transfers);
+            if self.fail_sources.contains(&cfg.source) || self.fail_edges.contains(&edge) {
                 return Err(SyncFailedError {
                     result: SyncResult::default(),
                     message: format!("boom {}", cfg.source),
@@ -915,5 +972,160 @@ mod tests {
         let evs = drain(&fx);
         assert_eq!(evs.last().unwrap().1, "cancelled");
         assert_eq!(fx.eng.stop("b1"), Err(BoardEngineError::NotRunning));
+    }
+
+    // --- order between folders ------------------------------------------
+
+    /// Nodes are told apart by id, folders are not: two nodes can be the same
+    /// folder, or one inside another. An edge that reads what another of the
+    /// same layer writes waits for it, and is left out when it failed.
+    #[test]
+    fn an_edge_waits_for_the_one_that_fills_the_folder_it_reads() {
+        let nodes = [
+            at("x", "/x"),
+            at("y_in", "/y/in"),
+            at("y", "/y"),
+            at("z", "/z"),
+        ];
+        // By id, "a" would start no later than "b".
+        let edges = [edge("a", "y", "z"), edge("b", "x", "y_in")];
+        let stub = StubSync {
+            fail_sources: vec!["/x".into()],
+            ..Default::default()
+        };
+        for stop_on_error in [true, false] {
+            stub.calls.lock().clear();
+            assert!(run(&nodes, &edges, &stub, stop_on_error).is_err());
+            let ran: Vec<String> = stub.calls.lock().iter().map(|c| c.source.clone()).collect();
+            assert_eq!(ran, ["/x"], "stop on error: {stop_on_error}");
+        }
+    }
+
+    fn at(id: &str, path: &str) -> BoardNode {
+        BoardNode {
+            path: path.into(),
+            ..node(id)
+        }
+    }
+
+    fn run(
+        nodes: &[BoardNode],
+        edges: &[BoardEdge],
+        sync: &StubSync,
+        stop_on_error: bool,
+    ) -> Result<(), BoardEngineError> {
+        let engine = BoardEngine::new(Logger::quiet(), EventBus::new());
+        let board = Board {
+            id: "b".into(),
+            nodes: nodes.to_vec(),
+            edges: edges.to_vec(),
+            ..Default::default()
+        };
+        engine.run_board(
+            &board,
+            sync,
+            &CancellationToken::new(),
+            Options {
+                stop_on_error,
+                allow_empty_source: false,
+            },
+            None,
+        )
+    }
+
+    /// Any board whose edges can be ordered, any folders, any of them failing:
+    /// every edge runs at most once, after the edges the graph puts before it,
+    /// and never while a folder it reads is only half filled.
+    #[test]
+    fn no_edge_runs_from_a_folder_that_was_left_half_filled() {
+        use proptest::prelude::*;
+        const PATHS: [&str; 6] = ["/a", "/a/in", "/b", "/b/in", "/c", "/d"];
+        let case = (
+            prop::collection::vec(0..PATHS.len(), 2..6),
+            prop::collection::vec((0usize..8, 0usize..8, any::<bool>(), 0..3usize), 1..7),
+            any::<bool>(),
+        );
+        proptest!(|((paths, picks, stop_on_error) in case)| {
+            let nodes: Vec<BoardNode> = paths
+                .iter()
+                .enumerate()
+                .map(|(i, &p)| at(&format!("n{i}"), PATHS[p]))
+                .collect();
+            let mut edges = Vec::new();
+            let mut failing = Vec::new();
+            for (i, &(a, b, fails, action)) in picks.iter().enumerate() {
+                // From a lower node to a higher one: no cycle.
+                let a = a % (nodes.len() - 1);
+                let b = a + 1 + b % (nodes.len() - 1 - a);
+                let mut e = edge(&format!("e{i}"), &nodes[a].id, &nodes[b].id);
+                e.action = ["push", "pull", "bi"][action].into();
+                if fails {
+                    failing.push(e.id.clone());
+                }
+                edges.push(e);
+            }
+            // The stub tells edges apart by their settings.
+            for (i, e) in edges.iter_mut().enumerate() {
+                e.sync_config = format!("{{\"parallel\": {}}}", i + 1);
+            }
+            let stub = StubSync {
+                fail_edges: edges
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| failing.contains(&e.id))
+                    .map(|(i, _)| i as i64 + 1)
+                    .collect(),
+                ..Default::default()
+            };
+            let result = run(&nodes, &edges, &stub, stop_on_error);
+            let ran: Vec<usize> = stub
+                .calls
+                .lock()
+                .iter()
+                .map(|c| c.profile.as_ref().unwrap().transfers as usize - 1)
+                .collect();
+            let node = |id: &str| nodes.iter().find(|n| n.id == id).unwrap();
+            let flow = |i: usize| flow_of(&edges[i], node(&edges[i].source_id), node(&edges[i].target_id));
+            let fills = |w: usize, r: usize| {
+                flow(w).1.iter().any(|w| flow(r).0.iter().any(|r| nested_by_name(w, r)))
+            };
+            let layers = BoardEngine::topo_layers(&nodes, &edges).unwrap();
+            let layer = |i: usize| layers.iter().position(|l| l.iter().any(|e| e.id == edges[i].id)).unwrap();
+            let failed = |i: usize| failing.contains(&edges[i].id);
+            for (n, &r) in ran.iter().enumerate() {
+                prop_assert_eq!(ran.iter().filter(|&&x| x == r).count(), 1);
+                for w in (0..edges.len()).filter(|&w| w != r && fills(w, r)) {
+                    // Each fills what the other reads: no order can serve both.
+                    if fills(r, w) || layer(w) > layer(r) {
+                        continue;
+                    }
+                    // Three or more in a ring cannot be ordered either.
+                    if layer(w) == layer(r) && in_a_ring(edges.len(), r, |a, b| layer(a) == layer(b) && fills(a, b) && !fills(b, a)) {
+                        continue;
+                    }
+                    let before = ran[..n].contains(&w);
+                    prop_assert!(before && !failed(w), "{} ran, but {} had not filled its source: {:?}", edges[r].id, edges[w].id, ran);
+                }
+            }
+            if failing.is_empty() {
+                prop_assert!(result.is_ok());
+                prop_assert_eq!(ran.len(), edges.len());
+            }
+        });
+    }
+
+    /// Whether something `r` waits for is, through others, waiting for itself.
+    fn in_a_ring(n: usize, r: usize, waits: impl Fn(usize, usize) -> bool) -> bool {
+        let mut reach: Vec<Vec<bool>> = (0..n)
+            .map(|a| (0..n).map(|b| a != b && waits(a, b)).collect())
+            .collect();
+        for k in 0..n {
+            for a in 0..n {
+                for b in 0..n {
+                    reach[a][b] |= reach[a][k] && reach[k][b];
+                }
+            }
+        }
+        (0..n).any(|x| (x == r || reach[x][r]) && reach[x][x])
     }
 }
