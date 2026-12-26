@@ -26,5 +26,8 @@ frontend/tsconfig.tsbuildinfo
 .DS_Store
 dist/
 
+# Python
+__pycache__/
+
 # Rust
 /target/
