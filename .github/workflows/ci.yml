@@ -43,6 +43,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Release script
+        run: scripts/release-test.sh
+
       - name: Compare
         id: parts
         env:

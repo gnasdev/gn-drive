@@ -37,8 +37,10 @@ releases="$(gh api --paginate "repos/$slug/releases" --jq '.[].tag_name')"
 ! grep -qxF "$tag" <<<"$releases" || die "$tag has a release or a draft already"
 [ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ] || die "the tag $tag exists already"
 
+# The release workflow's own job says nothing about the commit: one that was
+# cancelled for want of a runner must not block the next try.
 checks="$(gh api --paginate "repos/$slug/commits/$commit/check-runs" \
-    --jq '.check_runs[] | "\(.conclusion // .status) \(.name)"')"
+    --jq '.check_runs[] | select(.name != "Build GNDrive.app + CLI (Rust)") | "\(.conclusion // .status) \(.name)"')"
 [ -n "$checks" ] || die "no checks ran on $commit"
 bad="$(grep -v '^\(success\|skipped\|neutral\) ' <<<"$checks" || true)"
 [ -z "$bad" ] || die "not every check on $commit passed:"$'\n'"$bad"
