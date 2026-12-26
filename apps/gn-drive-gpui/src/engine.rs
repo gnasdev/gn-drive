@@ -738,6 +738,8 @@ mod stdio;
 
 #[cfg(feature = "core")]
 mod core;
+#[cfg(all(test, feature = "core"))]
+pub(crate) use core::{CoreBackend, CoreConfig};
 
 /// Which transport `Engine::start` picked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

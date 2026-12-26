@@ -849,6 +849,74 @@ mod tests {
         assert!(verify_digest(b"abc", &hex::encode(Sha256::digest(b"abc")).to_uppercase()).is_ok());
         assert!(verify_digest(b"abc", "  ").is_err());
     }
+
+    /// A web server on this machine: it answers each path with a canned reply
+    /// and records the request heads.
+    fn local_server() -> (u16, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let heads = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                while reader.read_line(&mut head).unwrap() > 2 {}
+                let path = head.split(' ').nth(1).unwrap_or("").to_string();
+                heads.lock().push(head);
+                let to = |loc: String| format!("302 Found\r\nLocation: {loc}");
+                let status = match path.as_str() {
+                    "/same" => to("/file".into()),
+                    "/away" => to(format!("http://localhost:{port}/file")),
+                    "/loop" => to("/loop".into()),
+                    "/relative" => to("file".into()),
+                    "/lost" => "302 Found".into(),
+                    "/file" => "200 OK".into(),
+                    _ => "500 Broken".into(),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                );
+            }
+        });
+        (port, seen)
+    }
+
+    #[test]
+    fn a_token_never_follows_a_redirect_to_another_host() {
+        let (port, seen) = local_server();
+        let auth = [("Authorization".to_string(), "Bearer secret".to_string())];
+        let get = |path: &str| {
+            let url = format!("http://127.0.0.1:{port}{path}");
+            UreqFetcher.get(&url, &auth, Duration::from_secs(10))
+        };
+        let tokens = || {
+            let heads = std::mem::take(&mut *seen.lock());
+            heads
+                .iter()
+                .map(|h| {
+                    h.to_ascii_lowercase()
+                        .contains("authorization: bearer secret")
+                })
+                .collect::<Vec<_>>()
+        };
+        let ok = get("/same").unwrap();
+        assert_eq!((ok.status, ok.body.as_slice()), (200, &b"ok"[..]));
+        assert_eq!(tokens(), [true, true]);
+        assert_eq!(get("/away").unwrap().status, 200);
+        assert_eq!(tokens(), [true, false]);
+
+        assert_eq!(get("/broken").unwrap().status, 500);
+        let failed = |path: &str| get(path).err().expect(path);
+        assert_eq!(failed("/loop"), "too many redirects");
+        assert_eq!(tokens().len(), 11);
+        assert!(failed("/relative").contains("unsupported redirect"));
+        assert!(failed("/lost").contains("without Location"));
+    }
+
     /// The service and a shell start the binary by its path at any moment, and
     /// an update can be killed at any moment: the path is never empty, and
     /// always holds a whole binary.

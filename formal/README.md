@@ -30,7 +30,7 @@ only: no model and no random exploration.
 | Folder overlap: same, inside, through links, accounts, capitals | `core/rclone/places.rs` `resolve`, `overlaps` | `places.rs` `overlap_is_what_the_disk_says_…` (against the real disk), unit tests |
 | No two runs, in any process, that write what the other uses | `places.rs` `hold`, `try_hold` | `Holds`; `places.rs` `no_two_conflicting_runs_…` (threads, real locks) |
 | A source without files never empties its target unasked; delete limit; preview changes nothing; same or nested sides and the whole disk refused | `client.rs` `refuse_empty_source`, `folders` | `tests/real_rclone_rpc.rs` (real rclone), unit |
-| A schedule never confirms an empty source | `core/sync_engine.rs` `trigger_schedule`, `flow_engine.rs` `execute` | Unit (the confirmation is a parameter only the RPC calls set) |
+| A schedule never confirms an empty source | `core/sync_engine.rs` `trigger_schedule`, `flow_engine.rs` `start_scheduled` | Unit (the confirmation is a parameter only the RPC calls set) |
 | A save that fails halfway changes nothing | `core/store.rs` `save_flow`, `save_board_graph`; `database.rs` `transaction` | `tests/order_props.rs` |
 | Every flag of a profile or step reaches rclone as saved | `flow_engine.rs` `profile_from_sync_config`, `sync_engine.rs` `profile_flags`, `client.rs` `build_args` | Unit. Not random: the test would repeat the table |
 
@@ -58,6 +58,7 @@ only: no model and no random exploration.
 | Service install, start, confirm | `core/launchd.rs` | Unit with a fake `launchctl`. The real one would change this Mac |
 | Sign-in: one at a time, cancel, never started by adding an account | `rpc/oauth.rs`, `rpc/handlers_remotes.rs` | Unit with a fake rclone. A real sign-in needs an account |
 | Sync task: start, stop, busy, engine stop | `core/sync_engine.rs` | Unit, `tests/rpc_dispatcher.rs` |
+| A scheduled flow does not hold the timer; a flow whose task is stopped from outside ends | `sync_engine.rs` `FlowExecutor`, `flow_engine.rs` `run_ops` | `sync_engine.rs` `a_scheduled_flow_does_not_hold_…`, `a_flow_ends_when_its_task_is_stopped_…` |
 | File rows of a run: states only go forward, failures stay, at most 150 others | `core/rclone/stats.rs` `FileTransferTracker` | `stats.rs` `a_file_that_ended_never_goes_back_…` |
 | Window: events and snapshots into what is drawn | `window/cache.rs`, `window/main.rs` | Unit in the window. No model: see Limits |
 

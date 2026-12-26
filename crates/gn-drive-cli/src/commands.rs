@@ -645,7 +645,23 @@ pub fn doctor(a: DoctorArgs) -> CliResult {
         p!("  [INFO] Database not yet created (first run)");
     }
 
-    let app = App::new()?;
+    let app = match App::new() {
+        Ok(app) => app,
+        // A locked app cannot be opened; that is a finding, not a failure.
+        Err(e) => {
+            let password = std::env::var("GN_DRIVE_PASSWORD").unwrap_or_default();
+            if !password.is_empty() || !password_set(&cfg.config_dir)? {
+                return Err(e);
+            }
+            p!("Auth config: {}/auth.json", cfg.config_dir);
+            p!("  configured: yes, unlocked: no  [LOCKED]");
+            p!("");
+            p!("Platform:     darwin ({})", arch_name());
+            p!("");
+            p!("Set GN_DRIVE_PASSWORD to check accounts and profiles too.");
+            return Ok(());
+        }
+    };
     let status = app.auth.status();
     p!("Auth config: {}/auth.json", cfg.config_dir);
     if status.setup {

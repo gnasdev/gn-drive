@@ -227,7 +227,9 @@ struct Inner {
 /// Something that can run a flow when its cron fires. [`crate::flow_engine::FlowEngine`]
 /// implements this.
 pub trait FlowExecutor: Send + Sync {
-    fn execute(&self, flow_id: &str) -> Result<(), String>;
+    /// Start a run and return. It is called on the timer thread, which every
+    /// schedule shares and which [`SyncEngine::stop`] waits for.
+    fn start_scheduled(self: Arc<Self>, flow_id: &str) -> Result<(), String>;
 }
 
 /// Schedule id prefix for flow cron jobs (`flow:<flow id>`).
@@ -922,7 +924,7 @@ impl Inner {
         let Some(exec) = exec else {
             return;
         };
-        if let Err(e) = exec.execute(flow_id) {
+        if let Err(e) = exec.start_scheduled(flow_id) {
             self.log
                 .warn("cron: flow execute", &[("flow", flow_id), ("err", &e)]);
         }
@@ -1416,7 +1418,7 @@ mod tests {
         let fired = Arc::new(Mutex::new(Vec::new()));
         struct Rec(Arc<Mutex<Vec<String>>>);
         impl FlowExecutor for Rec {
-            fn execute(&self, flow_id: &str) -> Result<(), String> {
+            fn start_scheduled(self: Arc<Self>, flow_id: &str) -> Result<(), String> {
                 self.0.lock().push(flow_id.to_string());
                 Ok(())
             }
@@ -1438,6 +1440,99 @@ mod tests {
         flow.schedule_enabled = false;
         sync.sync_flow_schedule(&flow);
         assert!(!sync.inner.cron.contains("flow:f1"));
+        sync.stop();
+    }
+
+    /// Every schedule shares one timer thread. A flow that is run on it would
+    /// hold back the others, and quitting would wait until the flow is done.
+    #[test]
+    fn a_scheduled_flow_does_not_hold_the_timer_or_the_quit() {
+        let (d, store, fake, sync, bus) = engine();
+        fake.on_contains(&["sync"], Response::new().hang_until_cancelled());
+        let flows = crate::flow_engine::FlowEngine::new(Logger::quiet(), bus);
+        flows.attach(store.clone(), sync.clone());
+        sync.set_flow_executor(flows.clone());
+        let source = d.path().join("src");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("a"), "a").unwrap();
+        let mut flow = Flow {
+            id: "f1".into(),
+            name: "F".into(),
+            schedule_enabled: true,
+            schedule_cron: "* * * * *".into(),
+            operations: vec![crate::models::FlowOperation {
+                id: "o1".into(),
+                source_path: source.to_string_lossy().into_owned(),
+                target_path: d.path().join("dst").to_string_lossy().into_owned(),
+                action: "push".into(),
+                ..Default::default()
+            }],
+            ..Flow::default()
+        };
+        store.save_flow(&mut flow).unwrap();
+        sync.start();
+        sync.sync_flow_schedule(&flow);
+
+        let due = |minutes| chrono::Local::now() + chrono::Duration::minutes(minutes);
+        let started = Instant::now();
+        assert_eq!(sync.inner.cron.tick_at(due(2)), 1);
+        assert!(flows.is_running("f1"), "the flow was started");
+        // Due again while it runs: no second run beside the first.
+        assert_eq!(sync.inner.cron.tick_at(due(4)), 1);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the timer waited for the run: {:?}",
+            started.elapsed()
+        );
+        let end = Instant::now() + std::time::Duration::from_secs(10);
+        while fake.calls_for("sync").is_empty() {
+            assert!(Instant::now() < end, "rclone was not started");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        sync.stop();
+        while flows.is_running("f1") {
+            assert!(Instant::now() < end, "the run outlived the engine");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(fake.calls_for("sync").len(), 1);
+    }
+
+    /// `sync.stop` cancels the task, not the flow: the flow must still end.
+    #[test]
+    fn a_flow_ends_when_its_task_is_stopped_from_outside() {
+        let (d, store, fake, sync, bus) = engine();
+        fake.on_contains(&["sync"], Response::new().hang_until_cancelled());
+        let flows = crate::flow_engine::FlowEngine::new(Logger::quiet(), bus);
+        flows.attach(store.clone(), sync.clone());
+        let source = d.path().join("src");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("a"), "a").unwrap();
+        let mut flow = Flow {
+            id: "f1".into(),
+            name: "F".into(),
+            operations: vec![crate::models::FlowOperation {
+                id: "o1".into(),
+                source_path: source.to_string_lossy().into_owned(),
+                target_path: d.path().join("dst").to_string_lossy().into_owned(),
+                action: "push".into(),
+                ..Default::default()
+            }],
+            ..Flow::default()
+        };
+        store.save_flow(&mut flow).unwrap();
+        sync.start();
+        flows.start("f1").unwrap();
+        let end = Instant::now() + std::time::Duration::from_secs(10);
+        while fake.calls_for("sync").is_empty() {
+            assert!(Instant::now() < end, "rclone was not started");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        sync.stop_sync(&sync.active_tasks()[0].id).unwrap();
+        while flows.is_running("f1") {
+            assert!(Instant::now() < end, "the flow waits for ever");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(flows.status("f1"), "cancelled");
         sync.stop();
     }
 

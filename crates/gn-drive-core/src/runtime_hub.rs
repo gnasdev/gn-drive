@@ -43,8 +43,8 @@ struct State {
 
 pub struct RuntimeHub {
     state: Mutex<State>,
-    /// What the engines have said. Taken only while `state` is held, so that
-    /// whoever reads the projection can first bring it up to date.
+    /// The hub's mailbox. Read only while `state` is locked, so that events
+    /// are applied in order by whoever needs them first.
     events: Receiver<BusEvent>,
     flows_source: Option<Weak<FlowEngine>>,
     tasks_source: Option<Weak<SyncEngine>>,
@@ -79,12 +79,14 @@ impl RuntimeHub {
                 let mut ready = Select::new();
                 let stop = ready.recv(&stop_rx);
                 ready.recv(sub.receiver());
-                // Closed (sender dropped) → exit.
-                while ready.ready() != stop {
-                    // Gone or bus closed → exit.
-                    let Some(h) = weak.upgrade() else { break };
-                    if !h.apply_pending(&mut h.state.lock()) {
+                loop {
+                    // Closed (sender dropped) → exit.
+                    if ready.ready() == stop {
                         break;
+                    }
+                    let Some(h) = weak.upgrade() else { break };
+                    if !h.apply_queued(&mut h.state.lock()) {
+                        break; // bus closed
                     }
                 }
             })
@@ -107,8 +109,7 @@ impl RuntimeHub {
     /// Clear the projection (lock / data-plane teardown).
     pub fn reset(&self) {
         let mut st = self.state.lock();
-        // What is still waiting belongs to what is being cleared.
-        self.apply_pending(&mut st);
+        self.apply_queued(&mut st);
         st.flows.clear();
         st.rev += 1;
     }
@@ -118,41 +119,34 @@ impl RuntimeHub {
             return;
         }
         let mut st = self.state.lock();
-        self.apply_pending(&mut st);
+        self.apply_queued(&mut st);
         st.flows.remove(flow_id);
         st.rev += 1;
     }
 
     /// Snapshot with engine statuses and active tasks overlaid.
     pub fn snapshot(&self) -> RuntimeSnapshotEvent {
-        // The engines first, then the events: an engine says what happened
-        // before it changes its status, so the projection is then at least as
-        // new as the status, and a run that ended never shows an older error.
-        let statuses = self
-            .flows_source
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .map(|fe| fe.statuses())
-            .unwrap_or_default();
-        let tasks = self
-            .tasks_source
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .map(|se| se.active_tasks())
-            .unwrap_or_default();
+        // Statuses first: a flow reports its end after the events of its
+        // steps, so those are all queued or applied by now.
+        let statuses = self.flows_source.as_ref().and_then(Weak::upgrade);
+        let statuses = statuses.map(|fe| fe.statuses());
         let (rev, mut merged) = {
             let mut st = self.state.lock();
-            self.apply_pending(&mut st);
+            self.apply_queued(&mut st);
             (st.rev, st.flows.clone())
         };
-        for (id, status) in statuses {
-            let fr = merged.entry(id).or_default();
-            if !status.is_empty() {
-                fr.status = status;
+        if let Some(statuses) = statuses {
+            for (id, status) in statuses {
+                let fr = merged.entry(id).or_default();
+                if !status.is_empty() {
+                    fr.status = status;
+                }
             }
         }
-        for t in &tasks {
-            apply_task(&mut merged, t);
+        if let Some(se) = self.tasks_source.as_ref().and_then(Weak::upgrade) {
+            for t in se.active_tasks() {
+                apply_task(&mut merged, &t);
+            }
         }
         let mut flows: Vec<RuntimeFlowState> = merged
             .into_iter()
@@ -166,9 +160,8 @@ impl RuntimeHub {
         }
     }
 
-    /// Take every waiting event into the projection. False when no more can
-    /// come.
-    fn apply_pending(&self, st: &mut State) -> bool {
+    /// Apply everything waiting in the mailbox. `false` once the bus is gone.
+    fn apply_queued(&self, st: &mut State) -> bool {
         loop {
             match self.events.try_recv() {
                 Ok(ev) => Self::apply(st, &ev),
@@ -440,49 +433,6 @@ mod tests {
                 h.snapshot().revision
             );
             std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    /// The engine's status is known at once, the errors arrive as events.
-    #[test]
-    fn a_snapshot_is_never_older_than_the_status_it_reports() {
-        let bus = EventBus::new();
-        let flows = FlowEngine::new(Logger::quiet(), bus.clone());
-        let hub = RuntimeHub::new(&bus, Some(flows.clone()), None);
-        let say = |op: &str, status: &str, error: &str| {
-            bus.publish(BusEvent::flow_execution("F", op, status, error));
-        };
-        for round in 0..500 {
-            say("", "running", "");
-            say("O", "failed", "source folder is empty");
-            say("", "failed", "");
-            // The next run of the same flow, which goes well.
-            say("", "running", "");
-            say("O", "completed", "");
-            flows.set_last_status_for_test("F", "completed");
-            let snap = hub.snapshot();
-            let flow = &snap.flows[0];
-            assert_eq!(flow.status, "completed", "round {round}");
-            assert_eq!(flow.ops[0].last_error, "", "round {round}");
-            assert_eq!(flow.ops[0].status, "completed", "round {round}");
-        }
-    }
-
-    #[test]
-    fn what_happened_before_a_lock_does_not_come_back_after_it() {
-        let bus = EventBus::new();
-        let hub = RuntimeHub::new(&bus, None, None);
-        // Time for the hub's own thread to take what is left.
-        let settle = || std::thread::sleep(Duration::from_millis(1));
-        for round in 0..200 {
-            bus.publish(BusEvent::flow_execution("F", "O", "failed", "x"));
-            hub.reset();
-            settle();
-            assert!(hub.snapshot().flows.is_empty(), "round {round}");
-            bus.publish(BusEvent::flow_execution("F", "O", "failed", "x"));
-            hub.forget("F");
-            settle();
-            assert!(hub.snapshot().flows.is_empty(), "round {round}");
         }
     }
 
@@ -774,6 +724,68 @@ mod tests {
         let f9 = snap.flows.iter().find(|f| f.id == "f9").unwrap();
         assert_eq!(f9.status, "completed");
         h.close();
+    }
+
+    /// What was published before `snapshot` is in it. The run status comes
+    /// from the engine at once; an error text that lags it would be read as a
+    /// failed run without a reason.
+    #[test]
+    fn a_snapshot_holds_every_event_published_before_it() {
+        let (bus, h) = hub_with_bus();
+        for i in 0..500 {
+            let reason = format!("boom {i}");
+            bus.publish(BusEvent::flow_execution("f", "o", "failed", &reason));
+            assert_eq!(h.snapshot().flows[0].ops[0].last_error, reason);
+        }
+        // Nor does an event still queued bring back a flow that was removed.
+        bus.publish(BusEvent::flow_execution("f", "o", "failed", "late"));
+        h.forget("f");
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(h.snapshot().flows.is_empty());
+        h.close();
+    }
+
+    /// The engine's status is known at once, the errors arrive as events.
+    #[test]
+    fn a_snapshot_is_never_older_than_the_status_it_reports() {
+        let bus = EventBus::new();
+        let flows = FlowEngine::new(Logger::quiet(), bus.clone());
+        let hub = RuntimeHub::new(&bus, Some(flows.clone()), None);
+        let say = |op: &str, status: &str, error: &str| {
+            bus.publish(BusEvent::flow_execution("F", op, status, error));
+        };
+        for round in 0..500 {
+            say("", "running", "");
+            say("O", "failed", "source folder is empty");
+            say("", "failed", "");
+            // The next run of the same flow, which goes well.
+            say("", "running", "");
+            say("O", "completed", "");
+            flows.set_last_status_for_test("F", "completed");
+            let snap = hub.snapshot();
+            let flow = &snap.flows[0];
+            assert_eq!(flow.status, "completed", "round {round}");
+            assert_eq!(flow.ops[0].last_error, "", "round {round}");
+            assert_eq!(flow.ops[0].status, "completed", "round {round}");
+        }
+    }
+
+    #[test]
+    fn what_happened_before_a_lock_does_not_come_back_after_it() {
+        let bus = EventBus::new();
+        let hub = RuntimeHub::new(&bus, None, None);
+        // Time for the hub's own thread to take what is left.
+        let settle = || std::thread::sleep(Duration::from_millis(1));
+        for round in 0..200 {
+            bus.publish(BusEvent::flow_execution("F", "O", "failed", "x"));
+            hub.reset();
+            settle();
+            assert!(hub.snapshot().flows.is_empty(), "round {round}");
+            bus.publish(BusEvent::flow_execution("F", "O", "failed", "x"));
+            hub.forget("F");
+            settle();
+            assert!(hub.snapshot().flows.is_empty(), "round {round}");
+        }
     }
 
     #[test]
