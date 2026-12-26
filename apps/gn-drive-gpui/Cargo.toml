@@ -25,7 +25,8 @@ core-foundation-sys = "0.8"
 gn-drive-core = { path = "../../crates/gn-drive-core", optional = true }
 gpui = "=0.3.0"
 gpui-kit = "=1.1.0"
-ns-ui = { git = "https://github.com/ngosangns/ns-gpui", rev = "53356c7e71e8e7d8d877ec345a70b47a5fc99ea4" }
+jiff = "0.2"
+ns-ui = { git = "https://github.com/ngosangns/ns-gpui", rev = "6e6d2e3dacd3a211c9468c987788eaefb85581b0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

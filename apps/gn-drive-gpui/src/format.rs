@@ -2,6 +2,7 @@
 
 use crate::i18n::{t, tf};
 use gpui::Rgba;
+use jiff::{Timestamp, Unit, Zoned, civil::DateTime, tz::TimeZone};
 
 use crate::engine::{FileTransfer, SyncProgress};
 
@@ -626,55 +627,38 @@ pub fn is_cancellation(message: &str) -> bool {
 }
 // i18n:on
 
-/// A civil minute, used to phrase a history time without a timestamp crate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Civil {
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-}
-
 /// History time in the same short style as the other formatters.
 ///
 /// Today and yesterday use the local day. Older runs read `21 Oct 2026, 18:20`.
 /// An unreadable value is an em dash, never a raw `T…Z` string.
 pub fn friendly_time(iso: &str) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|dur| i64::try_from(dur.as_secs()).ok())
-        .unwrap_or(0);
-    friendly_time_in(iso, now, local_offset_secs(now))
+    friendly_time_at(iso, Timestamp::now(), &TimeZone::system())
 }
 
-/// [`friendly_time`] with the clock and the UTC offset supplied, so tests
-/// do not depend on the machine's zone.
-pub fn friendly_time_in(iso: &str, now_unix: i64, offset_secs: i32) -> String {
-    let Some(unix) = parse_iso(iso) else {
-        return "—".into();
-    };
-    let shift = i64::from(offset_secs);
-    friendly_when(
-        civil_from_unix(unix.saturating_add(shift)),
-        civil_from_unix(now_unix.saturating_add(shift)),
-    )
+/// [`friendly_time`] with the clock and the zone supplied, so tests do not
+/// depend on the machine's.
+fn friendly_time_at(iso: &str, now: Timestamp, zone: &TimeZone) -> String {
+    match parse_iso(iso) {
+        Some(at) => friendly_when(at.to_zoned(zone.clone()), now.to_zoned(zone.clone())),
+        None => "—".into(),
+    }
 }
 
-fn friendly_when(at: Civil, today: Civil) -> String {
-    let clock = format!("{:02}:{:02}", at.hour, at.minute);
-    let at_day = days_from_civil(at.year, at.month, at.day);
-    let today_day = days_from_civil(today.year, today.month, today.day);
-    match today_day.checked_sub(at_day) {
-        Some(0) => tf("Today {clock}", &[("clock", &clock)]),
-        Some(1) => tf("Yesterday {clock}", &[("clock", &clock)]),
+fn friendly_when(at: Zoned, now: Zoned) -> String {
+    let clock = at.strftime("%H:%M").to_string();
+    let days_ago = at
+        .date()
+        .until((Unit::Day, now.date()))
+        .map(|span| span.get_days());
+    match days_ago {
+        Ok(0) => tf("Today {clock}", &[("clock", &clock)]),
+        Ok(1) => tf("Yesterday {clock}", &[("clock", &clock)]),
         _ => tf(
             "{1} {2} {3}, {clock}",
             &[
-                ("1", &at.day),
-                ("2", &month_name(at.month)),
-                ("3", &at.year),
+                ("1", &at.day()),
+                ("2", &month_name(at.month())),
+                ("3", &at.year()),
                 ("clock", &clock),
             ],
         ),
@@ -702,7 +686,7 @@ pub fn history_title(profile_name: &str, entry_id: &str, flows: &[(&str, &str)])
     token.to_string()
 }
 
-fn month_name(month: u32) -> &'static str {
+fn month_name(month: i8) -> &'static str {
     match month {
         1 => t("Jan"),
         2 => t("Feb"),
@@ -719,153 +703,18 @@ fn month_name(month: u32) -> &'static str {
     }
 }
 
-fn is_leap(year: i32) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-}
-
-fn month_len(year: i32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap(year) => 29,
-        2 => 28,
-        _ => 0,
-    }
-}
-
-/// Days since the Unix epoch. Howard Hinnant's civil-from-days algorithm.
-fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
-    let y = i64::from(year) - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = (y - era * 400) as u64;
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * mp as u64 + 2) / 5 + u64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe as i64 - 719468
-}
-
-fn civil_from_days(days: i64) -> (i32, u32, u32) {
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = (z - era * 146097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-    (
-        i32::try_from(year).unwrap_or(0),
-        u32::try_from(month).unwrap_or(1),
-        u32::try_from(day).unwrap_or(1),
-    )
-}
-
-fn civil_from_unix(unix: i64) -> Civil {
-    let days = unix.div_euclid(86_400);
-    let secs = u32::try_from(unix.rem_euclid(86_400)).unwrap_or(0);
-    let (year, month, day) = civil_from_days(days);
-    Civil {
-        year,
-        month,
-        day,
-        hour: secs / 3600,
-        minute: (secs % 3600) / 60,
-    }
-}
-
-/// `2026-10-21T18:20:00Z`, with optional fraction and a numeric offset.
-/// Seconds since the Unix epoch, or nothing when the text is not a timestamp.
-fn parse_iso(text: &str) -> Option<i64> {
+/// `2026-10-21T18:20:00Z`, with optional fraction and a numeric offset. A time
+/// without an offset is UTC. Nothing when the text is not a timestamp.
+fn parse_iso(text: &str) -> Option<Timestamp> {
     let text = text.trim();
-    let (date, rest) = text.split_once(['T', 't', ' '])?;
-    let mut date_parts = date.split('-');
-    let year: i32 = date_parts.next()?.parse().ok()?;
-    let month: u32 = date_parts.next()?.parse().ok()?;
-    let day: u32 = date_parts.next()?.parse().ok()?;
-    if date_parts.next().is_some() || month_len(year, month) < day {
+    // A date alone is not a time of day.
+    if !text.contains(['T', 't', ' ']) {
         return None;
     }
-    let (time, offset) = split_zone(rest)?;
-    let mut time_parts = time.split(':');
-    let hour: u32 = time_parts.next()?.parse().ok()?;
-    let minute: u32 = time_parts.next()?.parse().ok()?;
-    let sec_raw = time_parts.next().unwrap_or("0");
-    if time_parts.next().is_some() {
-        return None;
-    }
-    let sec: u32 = sec_raw.split('.').next()?.parse().ok()?;
-    if hour > 23 || minute > 59 || sec > 60 {
-        return None;
-    }
-    let days = days_from_civil(year, month, day);
-    Some(
-        days.saturating_mul(86_400)
-            .saturating_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(sec))
-            .saturating_sub(offset),
-    )
-}
-
-fn split_zone(rest: &str) -> Option<(&str, i64)> {
-    let rest = rest.trim();
-    if let Some(time) = rest.strip_suffix(['Z', 'z']) {
-        return Some((time, 0));
-    }
-    let Some(idx) = rest.rfind(['+', '-']) else {
-        return Some((rest, 0));
-    };
-    if idx == 0 {
-        return None;
-    }
-    let time = &rest[..idx];
-    let zone = &rest[idx..];
-    let sign = if zone.starts_with('+') { 1 } else { -1 };
-    let zone = &zone[1..];
-    let (hour, minute) = if let Some((hour, minute)) = zone.split_once(':') {
-        (hour.parse::<i64>().ok()?, minute.parse::<i64>().ok()?)
-    } else if zone.len() == 4 {
-        (zone[..2].parse().ok()?, zone[2..].parse().ok()?)
-    } else if zone.len() == 2 {
-        (zone.parse().ok()?, 0)
-    } else {
-        return None;
-    };
-    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) {
-        return None;
-    }
-    Some((time, sign * (hour * 3600 + minute * 60)))
-}
-
-/// Seconds east of UTC for `unix`, from the process zone. `0` if that fails.
-fn local_offset_secs(unix: i64) -> i32 {
-    #[repr(C)]
-    struct LibcTm {
-        tm_sec: i32,
-        tm_min: i32,
-        tm_hour: i32,
-        tm_mday: i32,
-        tm_mon: i32,
-        tm_year: i32,
-        tm_wday: i32,
-        tm_yday: i32,
-        tm_isdst: i32,
-        tm_gmtoff: i64,
-        tm_zone: *const std::ffi::c_char,
-    }
-    unsafe extern "C" {
-        fn localtime_r(clock: *const i64, result: *mut LibcTm) -> *mut LibcTm;
-    }
-    // SAFETY: `out` is a zeroed `repr(C)` `tm`. `localtime_r` writes it before
-    // we read `tm_gmtoff`, and we never dereference `tm_zone`. A null result
-    // means the conversion failed, so the offset stays 0 (UTC).
-    unsafe {
-        let mut out = std::mem::zeroed::<LibcTm>();
-        if localtime_r(&unix, &mut out).is_null() {
-            return 0;
-        }
-        i32::try_from(out.tm_gmtoff).unwrap_or(0)
-    }
+    text.parse().ok().or_else(|| {
+        let local: DateTime = text.parse().ok()?;
+        Some(local.to_zoned(TimeZone::UTC).ok()?.timestamp())
+    })
 }
 
 #[cfg(test)]
@@ -901,6 +750,12 @@ mod tests {
     }
 
     use super::*;
+
+    /// [`friendly_time_at`] with the zone as seconds east of UTC.
+    fn friendly_time_in(iso: &str, now: Timestamp, offset_secs: i32) -> String {
+        let offset = jiff::tz::Offset::from_seconds(offset_secs).unwrap();
+        friendly_time_at(iso, now, &TimeZone::fixed(offset))
+    }
 
     /// The window's sentences for the service are the engine's own.
     #[test]
@@ -1138,6 +993,16 @@ mod tests {
         );
         assert_eq!(friendly_time_in("not a time", today, 0), "—");
         assert_eq!(friendly_time_in("", today, 0), "—");
+        assert_eq!(friendly_time_in("2026-10-22", today, 0), "—");
+        assert_eq!(friendly_time_in("2026-02-30T10:00:00Z", today, 0), "—");
+        // The shapes the store and rclone write.
+        for iso in [
+            "2026-10-22 03:00:00",
+            "2026-10-22T10:00:00+0700",
+            "2026-10-22T10:00:00+07:00",
+        ] {
+            assert_eq!(friendly_time_in(iso, today, 0), "Today 03:00", "{iso}");
+        }
     }
 
     #[test]

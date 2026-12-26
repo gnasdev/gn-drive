@@ -267,7 +267,6 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Copy the sign-in link to the clipboard",
         "Chép link đăng nhập vào clipboard",
     ),
-    ("Could not copy the log", "Không chép được nhật ký"),
     (
         "Could not load run history.",
         "Không tải được lịch sử chạy.",

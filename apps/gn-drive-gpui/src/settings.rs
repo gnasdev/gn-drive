@@ -8,7 +8,9 @@ use crate::tip::tip_select;
 use ns_ui::SelectOption;
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, HighlightStyle, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClipboardItem, Context, HighlightStyle, SharedString, Window, div, prelude::*, px,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     group_box::{GroupBox, GroupBoxVariants as _},
@@ -1108,21 +1110,9 @@ fn logs(
             None,
             IconTone::Quiet,
             move |_, _, cx| {
-                let copied = ns_ui::copy_text(&text);
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 entity.update(cx, |this, cx| {
-                    this.notice(
-                        if copied {
-                            Severity::Success
-                        } else {
-                            Severity::Warning
-                        },
-                        if copied {
-                            t("Log copied")
-                        } else {
-                            t("Could not copy the log")
-                        },
-                        cx,
-                    );
+                    this.notice(Severity::Success, t("Log copied"), cx);
                 });
             },
         ));
@@ -1339,8 +1329,8 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
                         t("Copy the download link for this release to the clipboard"),
                         None,
                         Look::Quiet,
-                        move |_, _, _| {
-                            ns_ui::copy_text(&copy);
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                         },
                     )),
             );
