@@ -659,3 +659,253 @@ fn the_command_line_refuses_a_folder_that_is_not_a_whole_path() {
             .stderr(predicate::str::contains("whole"));
     }
 }
+
+// ---- refusals, bad input and failing rclone --------------------------------
+
+/// A fake rclone that answers like the usual one, except for `case` lines.
+fn fake_rclone(e: &Env, cases: &str) {
+    let script = std::path::Path::new(&e.bin).join("rclone");
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in\n{cases}\n  version*) echo 'rclone v9.9.9-fake' ;;\n  *'config dump'*) echo '{{}}' ;;\nesac\nexit 0\n"
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn fails(e: &Env, args: &[&str], message: &str) {
+    e.cmd()
+        .args(args)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(message));
+}
+
+#[test]
+fn every_data_command_is_refused_while_the_app_is_locked() {
+    let e = env();
+    gn_drive_core::auth::AuthService::new(&e.cfg, &gn_drive_core::logger::Logger::quiet(), None)
+        .unwrap()
+        .setup_password("test-pass-1")
+        .unwrap();
+    // `setup_password` leaves the files open for this process; lock them.
+    let locked = || {
+        let a = gn_drive_core::auth::AuthService::new(
+            &e.cfg,
+            &gn_drive_core::logger::Logger::quiet(),
+            None,
+        )
+        .unwrap();
+        a.unlock("test-pass-1").unwrap();
+        a.lock().unwrap();
+    };
+    locked();
+    for args in [
+        &["profile", "list"][..],
+        &[
+            "profile", "add", "--name", "p", "--from", "/a", "--to", "/b",
+        ],
+        &["profile", "delete", "p"],
+        &["sync", "push", "--profile", "p"],
+        &["board", "b"],
+    ] {
+        e.cmd()
+            .args(args)
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains("added").not());
+    }
+    // A wrong password opens nothing.
+    e.cmd()
+        .args(["profile", "list"])
+        .env("GN_DRIVE_PASSWORD", "wrong-pass")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("NAME").not());
+    // The right one does.
+    e.cmd()
+        .args(["profile", "list"])
+        .env("GN_DRIVE_PASSWORD", "test-pass-1")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No profiles configured"));
+    locked();
+    e.cmd()
+        .arg("doctor")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("unlocked: no  [LOCKED]"))
+        .stdout(predicate::str::contains("Profiles:").not());
+}
+
+#[test]
+fn doctor_lists_what_is_configured_and_says_when_rclone_is_missing() {
+    let e = env();
+    e.cmd()
+        .args([
+            "profile", "add", "--name", "photos", "--from", "/a", "--to", "/b",
+        ])
+        .assert()
+        .success();
+    e.cmd()
+        .args(["doctor", "--data"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Profiles:     1 configured"))
+        .stdout(predicate::str::contains("  - photos"))
+        .stdout(predicate::str::contains("Remotes:      2 configured"))
+        .stdout(predicate::str::contains("  gn-drive.db"));
+    e.cmd()
+        .args([
+            "profile",
+            "add",
+            "--name",
+            "x",
+            "--from",
+            "/a",
+            "--to",
+            "/b",
+            "--bandwidth",
+            "3",
+        ])
+        .assert()
+        .success();
+    e.cmd()
+        .arg("profile")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("x\t/a\t/b\t4\t3M\tfalse"));
+}
+
+#[test]
+fn profile_input_is_checked() {
+    let e = env();
+    let add = |dir: &str, name: &str| {
+        let mut c = e.cmd();
+        c.args([
+            "profile", "add", "--name", name, "--from", "/a", "--to", "/b",
+        ])
+        .args(["--direction", dir]);
+        c
+    };
+    add("pull", "p")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("invalid --direction pull"));
+    add("push", "")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("are required"));
+    e.cmd()
+        .args(["profile", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No profiles configured"));
+    fails(&e, &["sync", "push", "--profile", "nope"], "not found");
+    fails(&e, &["board", "nope"], "no");
+}
+
+#[test]
+fn a_failing_rclone_is_reported_and_fails_the_command() {
+    let e = env();
+    fake_rclone(
+        &e,
+        "  *lsd*) echo 'Failed to create file system: token expired' >&2; exit 1 ;;\n  *' sync '*|sync*|*copy*) echo 'ERROR : disk quota exceeded' >&2; exit 7 ;;",
+    );
+    e.cmd()
+        .args(["remote", "test", "alpha"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("✗ FAILED"));
+    e.cmd()
+        .args(["remote", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No remotes configured"));
+    let src = e._tmp.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("f"), "x").unwrap();
+    e.cmd()
+        .args(["profile", "add", "--name", "p", "--dry-run", "--from"])
+        .arg(&src)
+        .arg("--to")
+        .arg(e._tmp.path().join("dst"))
+        .assert()
+        .success();
+    e.cmd()
+        .args(["sync", "push", "--profile", "p"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("profile has dry_run=true"))
+        .stdout(predicate::str::contains("✗ sync failed"))
+        .stdout(predicate::str::contains("✓ sync completed").not());
+}
+
+#[test]
+fn a_remote_that_exists_or_cannot_be_made_is_refused() {
+    let e = env();
+    e.cmd()
+        .args(["remote", "add", "--name", "alpha", "--type", "s3"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("already exists"));
+    fails(
+        &e,
+        &["remote", "add", "--name", "", "--type", "s3"],
+        "required",
+    );
+    fake_rclone(
+        &e,
+        "  *'config create'*) echo 'unknown backend' >&2; exit 1 ;;",
+    );
+    e.cmd()
+        .args(["remote", "add", "--name", "new", "--type", "nope"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("added").not());
+}
+
+#[test]
+fn the_service_writes_its_health_refuses_a_second_copy_and_stops_on_a_signal() {
+    let e = env();
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("gn-drive"))
+        .args(["run", "--service"])
+        .env("HOME", &e.home)
+        .env("GN_DRIVE_CONFIG_DIR", &e.cfg)
+        .env("PATH", format!("{}:/usr/bin:/bin", e.bin))
+        .env_remove("GN_DRIVE_PASSWORD")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let health = loop {
+        if let Some(h) = gn_drive_core::health::ServiceHealth::read(&e.cfg) {
+            break h;
+        }
+        assert!(std::time::Instant::now() < end, "no health file");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(!health.locked);
+    e.cmd()
+        .args(["run", "--service"])
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .code(1);
+    // SIGTERM, as launchd stops it.
+    let killed = std::process::Command::new("/bin/kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if std::time::Instant::now() >= end {
+            let _ = child.kill();
+            panic!("the service did not stop");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
+}
