@@ -129,6 +129,7 @@ fn unlocked(cx: &mut TestAppContext) -> Screen<'_> {
     let mut screen = window(cx, |_| {});
     screen.unlock("drive1234");
     assert!(!screen.read(|w| w.locked()), "unlocked");
+    screen.quiet();
     screen.forget_calls();
     screen
 }
@@ -138,6 +139,17 @@ impl Screen<'_> {
         for _ in 0..6 {
             self.cx.executor().advance_clock(Duration::from_millis(80));
             self.cx.run_until_parked();
+        }
+    }
+
+    /// The window puts off reloads by wall-clock time. One still waiting would
+    /// land later, on a busy machine, over state the test has set since.
+    fn quiet(&mut self) {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while self.read(|w| w.reload_at.is_some() || w.snapshot_pending || !w.pending.is_empty()) {
+            assert!(std::time::Instant::now() < end, "the window never settled");
+            std::thread::sleep(Duration::from_millis(20));
+            self.settle();
         }
     }
 
@@ -865,4 +877,368 @@ fn long_names_and_vietnamese_light_draw_on_every_page(cx: &mut TestAppContext) {
         cx.notify();
     });
     s.act(|w, _, cx| w.pick_language(prefs::Language::English, cx));
+}
+
+/// What a run reports, live and after a reload: the files it will move stay
+/// listed while pending, and the busy connection's card opens by itself.
+#[gpui::test]
+fn a_live_run_and_a_reload_both_show_the_busy_connection(cx: &mut TestAppContext) {
+    let mut s = unlocked(cx);
+    let flow = s.read(|w| w.selected_flow.clone().unwrap());
+    let edge = s.read(|w| w.graph.as_ref().unwrap().edges[1].id.clone());
+    s.act(|w, _, _| w.selection = Selection::Flow);
+    let progress = json!({
+        "taskID": "t1", "profileID": format!("{flow}:{edge}"), "action": "push",
+        "state": "running", "totalFiles": 2,
+        "transfers": [
+            {"name": "waiting.txt", "status": "pending", "size": 4},
+            {"name": "moving.bin", "status": "transferring", "size": 10, "progress": 40.0},
+        ],
+    });
+    s.event("sync:progress", progress.clone());
+    let e = edge.clone();
+    assert_eq!(s.read(|w| w.selection.clone()), Selection::Edge(e));
+    let (f, e) = (flow.clone(), edge.clone());
+    let names = s.read(move |w| {
+        let sync = w.op_sync(&f, &e).expect("sync of the edge");
+        sync.transfers
+            .iter()
+            .map(|t| t.name.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["waiting.txt", "moving.bin"]);
+    // Another connection of the same flow does not borrow these files.
+    let (f, other) = (
+        flow.clone(),
+        s.read(|w| w.graph.as_ref().unwrap().edges[0].id.clone()),
+    );
+    assert!(s.read(move |w| w.op_sync(&f, &other).is_none()));
+
+    // A reload brings the same state back as a snapshot.
+    s.act(|w, _, _| {
+        w.runtime = Default::default();
+        w.selection = Selection::Flow;
+        w.auto_opened = None;
+    });
+    s.event(
+        "runtime:snapshot",
+        json!({"revision": 9, "flows": [{"id": flow, "status": "running",
+            "ops": [{"id": edge, "status": "running"}], "sync": progress}]}),
+    );
+    let (f, e) = (flow.clone(), edge.clone());
+    assert!(s.read(move |w| w.flow_running(&f) && w.op_sync(&f, &e).is_some()));
+    s.act(|w, _, _| w.follow_edge_for_test());
+    let e = edge.clone();
+    assert_eq!(s.read(|w| w.selection.clone()), Selection::Edge(e));
+    // An older snapshot does not undo a newer one.
+    s.event("runtime:snapshot", json!({"revision": 2, "flows": []}));
+    assert!(s.read(|w| !w.runtime.flows.is_empty()));
+    // A failure is shown with its reason, and the flow is free again.
+    s.event(
+        "sync:failed",
+        json!({"taskID": "t1", "profileID": format!("{flow}:{edge}"), "state": "failed",
+            "errorMessage": "quota exceeded"}),
+    );
+    let f = flow.clone();
+    assert!(s.read(move |w| !w.flow_running(&f)));
+    let f = flow.clone();
+    assert!(s.read(move |w| !w.runtime_flow(&f).unwrap().last_error.is_empty()));
+}
+
+/// The window on the real engine and the installed rclone, over folders in a
+/// temp dir: what the screens send is what the engine takes.
+#[cfg(feature = "core")]
+mod real_engine {
+    use super::*;
+    use crate::engine::{CoreBackend, CoreConfig};
+    use gn_drive_core::keychain::MemorySecureStore;
+    use gn_drive_core::launchd::{LaunchctlRunner, LaunchdService};
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    struct NoLaunchctl;
+
+    impl LaunchctlRunner for NoLaunchctl {
+        fn run(&self, _: &[String]) -> Result<String, String> {
+            Err("launchctl is not available in tests".into())
+        }
+    }
+
+    fn rclone() -> Option<String> {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|d| d.join("rclone"))
+            .find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "gnd-e2e-{tag}-{}-{}",
+                std::process::id(),
+                crate::engine::now_ms()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Temp(dir)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn open<'a>(cx: &'a mut TestAppContext, dir: &Path, rclone: &str) -> Screen<'a> {
+        let backend = CoreBackend::with_config(CoreConfig {
+            config_dir: dir.join("config").to_string_lossy().into_owned(),
+            rclone: rclone.to_string(),
+            key_store: Arc::new(MemorySecureStore::new()),
+            check_legacy_app: false,
+            launchd: LaunchdService::with_parts("/nonexistent", 501, Arc::new(NoLaunchctl)),
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ns_ui::apply_kit_theme(false, cx);
+        });
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let built = cx.new(|cx| {
+                let mut this = GnDriveWindow::new(window, cx);
+                this.engine = Engine::with_backend(Box::new(backend));
+                this
+            });
+            view = Some(built.clone());
+            gpui_kit::component::Root::new(built, window, cx)
+        });
+        let mut screen = Screen {
+            view: view.expect("view"),
+            cx,
+            script: Arc::default(),
+        };
+        screen.wait("the engine to answer", |w| w.snapshot.is_some());
+        screen
+    }
+
+    impl Screen<'_> {
+        fn node_at(&mut self, path: &str) -> String {
+            let path = path.to_string();
+            self.read(move |w| {
+                let nodes = &w.graph.as_ref().unwrap().nodes;
+                nodes.iter().find(|n| n.path == path).unwrap().id.clone()
+            })
+        }
+
+        fn wait(&mut self, what: &str, done: impl Fn(&GnDriveWindow) -> bool) {
+            let end = Instant::now() + Duration::from_secs(60);
+            loop {
+                self.settle();
+                if self.read(|w| done(w) && w.pending.is_empty()) {
+                    return;
+                }
+                assert!(Instant::now() < end, "waited for {what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[gpui::test]
+    fn a_flow_made_in_the_window_copies_files_and_is_there_after_a_restart(
+        cx: &mut TestAppContext,
+    ) {
+        let Some(rclone) = rclone() else {
+            eprintln!("skipping: rclone not on PATH");
+            return;
+        };
+        let tmp = Temp::new("flow");
+        let (from, to) = (tmp.0.join("from"), tmp.0.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(from.join("a.txt"), "a").unwrap();
+        std::fs::write(to.join("old.txt"), "old").unwrap();
+
+        let mut s = open(cx, &tmp.0, &rclone);
+        s.act(|w, _, cx| {
+            w.new_flow_input
+                .update(cx, |input, cx| input.set_text("Backup", cx));
+            w.submit_new_flow(cx);
+        });
+        s.wait("the new flow", |w| w.draft.is_some());
+        s.act(|w, _, cx| {
+            w.add_node(cx);
+            w.add_node(cx);
+        });
+        let ids: Vec<String> = s.read(|w| {
+            let nodes = &w.graph.as_ref().unwrap().nodes;
+            nodes.iter().map(|n| n.id.clone()).collect()
+        });
+        // Choosing a folder is one user action each, with a redraw in between.
+        for (id, path) in ids.into_iter().zip([from.clone(), to.clone()]) {
+            s.act(move |w, _, cx| w.pick_selection(Selection::Node(id), cx));
+            s.act(move |w, _, cx| {
+                let text = path.to_string_lossy().into_owned();
+                w.node_path_input
+                    .update(cx, |input, cx| input.set_text(text, cx));
+                w.pick_selection(Selection::Flow, cx);
+            });
+        }
+        let (a, b) = (
+            s.node_at(&from.to_string_lossy()),
+            s.node_at(&to.to_string_lossy()),
+        );
+        s.act(move |w, _, cx| w.connect_nodes(a, b, cx));
+        // Nothing below may run unless both sides are inside the temp dir.
+        let sides = s.read(|w| {
+            let ops = &w.draft.as_ref().unwrap().operations;
+            (ops[0].source_path.clone(), ops[0].target_path.clone())
+        });
+        assert_eq!(
+            sides,
+            (
+                from.to_string_lossy().into_owned(),
+                to.to_string_lossy().into_owned()
+            )
+        );
+        s.keys("cmd-r");
+        s.wait("the run to end", |w| {
+            !w.dirty && !w.busy && w.flow_status(&w.draft.as_ref().unwrap().id) == "completed"
+        });
+        assert_eq!(files(&to), ["a.txt"], "a mirror of the source");
+        assert_eq!(files(&from), ["a.txt"]);
+        s.act(|w, _, cx| {
+            w.set_panel(Panel::Settings, cx);
+            w.pick_settings_tab(SettingsTab::History, cx);
+        });
+        s.wait("history", |w| !w.history.is_empty());
+        for tab in [SettingsTab::Logs, SettingsTab::Service, SettingsTab::About] {
+            s.act(move |w, _, cx| w.pick_settings_tab(tab, cx));
+            s.wait("the tab", |_| true);
+        }
+        assert!(s.read(|w| w.logs_error.is_none() && w.settings_error.is_none()));
+        s.act(|w, _, cx| w.set_setting("notificationsEnabled", false, cx));
+        s.wait("the setting", |_| true);
+
+        // An emptied source asks; saying no keeps the target.
+        std::fs::remove_file(from.join("a.txt")).unwrap();
+        s.act(|w, _, cx| w.set_panel(Panel::Settings, cx));
+        s.keys("cmd-r");
+        s.wait("the question", |w| w.ask.is_some() && !w.busy);
+        s.keys("escape");
+        assert_eq!(files(&to), ["a.txt"]);
+        s.keys("cmd-r");
+        s.wait("the question again", |w| w.ask.is_some() && !w.busy);
+        s.act(|w, _, cx| w.confirm_ask(cx));
+        s.wait("the confirmed run", |w| {
+            !w.busy && w.flow_status(&w.draft.as_ref().unwrap().id) == "completed"
+        });
+        assert!(files(&to).is_empty());
+
+        // Quit, start again: the flow and the setting are there.
+        s.act(|w, _, _| w.engine.shutdown());
+        let mut s = open(cx, &tmp.0, &rclone);
+        s.wait("the flows", |w| !w.flows().is_empty());
+        assert_eq!(s.read(|w| w.flows()[0].name.clone()), "Backup");
+        assert_eq!(s.read(|w| w.flows()[0].operations.len()), 1);
+        assert!(s.read(|w| !w.app_settings().notifications_enabled));
+        s.act(|w, _, _| w.engine.shutdown());
+    }
+
+    #[gpui::test]
+    fn a_password_locks_the_data_and_an_account_is_added_tested_and_removed(
+        cx: &mut TestAppContext,
+    ) {
+        let Some(rclone) = rclone() else {
+            eprintln!("skipping: rclone not on PATH");
+            return;
+        };
+        let tmp = Temp::new("auth");
+        let shared = tmp.0.join("shared");
+        std::fs::create_dir_all(shared.join("sub")).unwrap();
+        let mut s = open(cx, &tmp.0, &rclone);
+
+        // An alias of a local folder: an account without any sign-in.
+        s.keys("cmd-shift-r");
+        s.wait("the services", |w| !w.providers.is_empty());
+        s.act(|w, _, cx| w.open_add_remote(cx));
+        s.wait("the dialog", |_| true);
+        let target = shared.to_string_lossy().into_owned();
+        s.act(move |w, window, cx| {
+            w.overlay = Overlay::AddRemote;
+            w.pick_provider("alias", window, cx);
+            w.add_name_input
+                .update(cx, |input, cx| input.set_text("disk", cx));
+            w.add_fields["remote"]
+                .clone()
+                .update(cx, |input, cx| input.set_text(target, cx));
+            w.submit_add_remote(cx);
+        });
+        s.wait("the account", |w| {
+            w.remotes().iter().any(|r| r.name == "disk")
+        });
+        assert!(s.read(|w| w.add_error.is_none()));
+        s.act(|w, _, cx| w.test_remote("disk".into(), cx));
+        s.wait("the test", |w| w.remote_ok.contains("disk"));
+
+        s.keys("cmd-shift-r");
+        s.act(|w, _, cx| w.open_set_password(cx));
+        s.act(|w, _, cx| {
+            for input in [&w.password_input, &w.confirm_input] {
+                input.update(cx, |input, cx| input.set_text("open sesame", cx));
+            }
+            w.submit_auth(cx);
+        });
+        s.wait("the password", |w| w.auth().setup);
+        s.keys("cmd-shift-l");
+        s.act(|w, _, cx| w.confirm_ask(cx));
+        s.wait("the lock", |w| w.locked());
+        assert!(s.read(|w| w.remotes().is_empty()));
+        s.unlock("not it");
+        s.wait("the refusal", |w| w.auth_error.is_some() && !w.auth_busy);
+        assert!(s.read(|w| w.locked()));
+        s.unlock("open sesame");
+        s.wait("unlocked", |w| !w.locked() && !w.remotes().is_empty());
+
+        s.act(|w, _, cx| {
+            w.old_password_input
+                .update(cx, |input, cx| input.set_text("open sesame", cx));
+            w.new_password_input
+                .update(cx, |input, cx| input.set_text("another one", cx));
+            w.submit_change_password(cx);
+        });
+        // A changed password locks the app; the new one opens it.
+        s.wait("the lock after the change", |w| w.locked());
+        assert!(s.read(|w| w.password_error.is_none()));
+        s.unlock("another one");
+        s.wait("unlocked again", |w| !w.locked() && !w.remotes().is_empty());
+        s.act(|w, _, cx| {
+            w.remove_password_input
+                .update(cx, |input, cx| input.set_text("another one", cx));
+            w.submit_remove_password(cx);
+        });
+        s.wait("no password", |w| !w.auth().setup);
+        assert!(s.read(|w| w.password_error.is_none()));
+
+        // Browse the account, then remove it.
+        s.act(|w, _, cx| w.load_folder("disk:".into(), cx));
+        s.wait("the folder", |w| !w.browse_loading);
+        assert!(s.read(|w| w.browse_error.is_none() && w.browse_entries.len() == 1));
+        s.act(|w, _, cx| w.delete_remote("disk".into(), cx));
+        s.act(|w, _, cx| w.confirm_ask(cx));
+        s.wait("removed", |w| w.remotes().is_empty());
+        s.act(|w, _, _| w.engine.shutdown());
+    }
 }

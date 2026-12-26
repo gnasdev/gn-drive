@@ -5,11 +5,31 @@
 //! Support so a restart keeps the choice, and they never touch rclone.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+#[cfg(not(test))]
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::inspector;
 
+#[cfg(not(test))]
 static LANGUAGE: AtomicU8 = AtomicU8::new(Language::System as u8);
+/// Tests run side by side: one that switches the language must not change the
+/// words another one reads.
+#[cfg(test)]
+static LANGUAGE: PerThread = PerThread;
+#[cfg(test)]
+struct PerThread;
+#[cfg(test)]
+thread_local!(static THREAD_LANGUAGE: std::cell::Cell<u8> = const { std::cell::Cell::new(Language::System as u8) });
+#[cfg(test)]
+impl PerThread {
+    fn load(&self, _: Ordering) -> u8 {
+        THREAD_LANGUAGE.get()
+    }
+    fn store(&self, value: u8, _: Ordering) {
+        THREAD_LANGUAGE.set(value);
+    }
+}
 /// Whether macOS prefers Vietnamese. Read once at start-up.
 static SYSTEM_VI: AtomicBool = AtomicBool::new(false);
 static LIGHT: AtomicBool = AtomicBool::new(false);

@@ -2522,6 +2522,11 @@ impl GnDriveWindow {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn follow_edge_for_test(&mut self) {
+        self.follow_edge();
+    }
+
     /// One edge opens its card. A live run opens its card when nothing else is selected.
     fn follow_edge(&mut self) {
         if !matches!(self.selection, Selection::Flow) {
