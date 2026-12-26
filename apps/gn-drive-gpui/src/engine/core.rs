@@ -580,7 +580,7 @@ mod tests {
 
     use super::*;
     use gn_drive_core::keychain::MemorySecureStore;
-    use gn_drive_core::launchd::LaunchctlRunner;
+    use gn_drive_core::launchd::{ExitGuard, LaunchctlRunner};
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -617,6 +617,11 @@ mod tests {
             }
             Ok(String::new())
         }
+
+        fn run_on_exit(&self, args: &[String]) -> Option<ExitGuard> {
+            self.calls.lock().unwrap().push(format!("on exit: {}", args[0]));
+            None
+        }
     }
 
     #[test]
@@ -640,7 +645,11 @@ mod tests {
             "{link:?}"
         );
         backend.shutdown();
-        assert_eq!(*fake.calls.lock().unwrap(), ["bootout", "kickstart"]);
+        // The helper that loads the service again is started before the stop,
+        // so no crash in between leaves the schedules off
+        // (formal/specs/Handover.tla).
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls, ["on exit: bootstrap", "bootout", "kickstart"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

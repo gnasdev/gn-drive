@@ -14,13 +14,15 @@ echo "$sum  $jar" | shasum -a 256 -c - >/dev/null
 
 status=0
 for cfg in specs/*.cfg; do
+  # *.deep.cfg: larger bounds, only with GN_DRIVE_TLC_DEEP=1.
+  case "$cfg" in *.deep.cfg) [ -n "${GN_DRIVE_TLC_DEEP:-}" ] || continue ;; esac
   name=$(basename "$cfg" .cfg)
   module=${name%%.*}
   log=".cache/$name.log"
   code=0
   (cd specs && java -XX:+UseParallelGC -cp "../$jar" tlc2.TLC -nowarning -metadir "../.cache/states/$name" \
     -config "$name.cfg" "$module.tla") >"$log" 2>&1 || code=$?
-  states=$(grep -E "distinct states found" "$log" | tail -1 | sed -E 's/.* ([0-9]+) distinct.*/\1/')
+  states=$(grep -E "distinct states found" "$log" | tail -1 | sed -E 's/.* ([0-9]+) distinct.*/\1/' || true)
   case "$name" in
     # 12: invariant violated. 13: temporal property violated.
     *.before*) [ "$code" -eq 12 ] || [ "$code" -eq 13 ] && ok=1 || ok=0; label="fix off, counterexample expected" ;;

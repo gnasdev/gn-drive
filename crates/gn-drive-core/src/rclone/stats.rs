@@ -876,4 +876,62 @@ mod tests {
             want.map(|(n, s)| (n.to_string(), s.to_string())).to_vec()
         );
     }
+
+    /// Any order of reports from rclone, more files than are kept: one row a
+    /// file, a file that ended never goes back to running, a failed one stays,
+    /// and the list stays bounded.
+    #[test]
+    fn a_file_that_ended_never_goes_back_and_a_failure_is_never_dropped() {
+        use proptest::prelude::*;
+        const STATES: [&str; 6] = ["pending", "transferring", "completed", "failed", "checked", "deleted"];
+        let report = (0usize..400, 0usize..STATES.len(), any::<bool>());
+        proptest!(|(reports in prop::collection::vec(report, 1..600))| {
+            let mut tracker = FileTransferTracker::new();
+            let mut failed: std::collections::BTreeSet<String> = Default::default();
+            for (file, state, listed) in reports {
+                let name = format!("f{file}");
+                let before = tracker.get(&name).map(|f| f.status.clone());
+                if listed {
+                    tracker.seed_pending(&[entry(&name, 1)]);
+                    // A listing never changes what is known.
+                    if before.is_some() {
+                        prop_assert_eq!(tracker.get(&name).map(|f| f.status.clone()), before);
+                    }
+                    continue;
+                }
+                tracker.upsert(FileTransfer::new(name.clone(), STATES[state]));
+                let now = tracker.get(&name).map(|f| f.status.clone());
+                if matches!(before.as_deref(), Some("completed" | "failed" | "checked")) {
+                    prop_assert_ne!(now.as_deref(), Some("transferring"));
+                }
+                if now.as_deref() == Some("failed") {
+                    failed.insert(name);
+                } else {
+                    failed.remove(&name);
+                }
+                let rows = tracker.snapshot(0);
+                let names: std::collections::BTreeSet<&String> = rows.iter().map(|r| &r.name).collect();
+                prop_assert_eq!(names.len(), rows.len(), "a row twice");
+                prop_assert!(failed.iter().all(|f| names.contains(f)), "a failure was dropped");
+                prop_assert!(rows.len() <= MAX_TRACKED_FILES + failed.len());
+            }
+        });
+    }
+
+    #[test]
+    fn a_line_of_any_text_is_read_without_a_panic() {
+        use proptest::prelude::*;
+        let label = prop::sample::select(vec!["INFO TRANSFER: ", "INFO CHECK: ", "INFO ERRORS: ", "INFO DELETED: ", "{", ""]);
+        proptest!(|(label in label, rest in "\\PC{0,40}", size in "[0-9.]{0,30}[kmgtKMGT]?[bB]?")| {
+            let mut stats = SyncStats::default();
+            let mut tracker = FileTransferTracker::new();
+            for line in [format!("{label}{rest}"), format!("{label}{size}/{size} {rest}")] {
+                parse_stats_line(&line, &mut stats);
+                update_stage(&line, &mut stats);
+                ingest_json_log_line(&line, &mut stats, &mut tracker);
+                parse_json_stats_line(&line, &mut stats);
+            }
+            prop_assert!(parse_size(&size) >= 0 && parse_size(&rest) >= 0);
+        });
+    }
 }
