@@ -331,6 +331,13 @@ fn store() {
 
 // i18n:off The preference file.
 fn path() -> PathBuf {
+    // Tests never read or write this Mac's window settings.
+    #[cfg(test)]
+    let home = std::env::temp_dir()
+        .join(format!("gnd-window-test-{}", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
+    #[cfg(not(test))]
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home)
         .join("Library/Application Support/gn-drive-gpui")

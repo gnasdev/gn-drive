@@ -276,7 +276,7 @@ impl SettingsTab {
 }
 
 /// The one modal the window owns. Confirmations live in `ask`.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Overlay {
     #[default]
     None,
@@ -1096,6 +1096,10 @@ impl GnDriveWindow {
     }
 
     fn start_engine() -> Engine {
+        // A test never opens the real engine, its config directory or keychain.
+        if cfg!(test) {
+            return Engine::start(true);
+        }
         #[cfg(any(feature = "devtools", test))]
         let mock = std::env::var("GN_DRIVE_MOCK")
             .map(|value| value == "1")
@@ -4072,6 +4076,9 @@ impl GnDriveWindow {
                 self.reload(cx);
             }
             AskAction::SwitchFlow { id } => {
+                // Discarded: what is still typed in a field must not count as
+                // a change, or the same question comes back.
+                self.selected_flow = None;
                 self.dirty = false;
                 self.pick_flow(id, cx);
             }
@@ -4193,6 +4200,14 @@ impl GnDriveWindow {
                 this.search_open = true;
                 this.search_job += 1;
                 this.rail_query = this.search_input.read(cx).text().trim().to_lowercase();
+                // Ready to type, once the field has been drawn.
+                let input = this.search_input.clone();
+                let window = this.window;
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        gpui::Focusable::focus_handle(input.read(cx), cx).focus(window, cx);
+                    });
+                });
                 cx.notify();
             });
         });
@@ -6644,3 +6659,7 @@ mod config_tests {
         assert_eq!(Value::Object(remote_config(typed)), before);
     }
 }
+
+// Declared last: a test reads this file up to its first test-only item.
+#[cfg(test)]
+mod screen_tests;
