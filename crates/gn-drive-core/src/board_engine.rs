@@ -261,14 +261,11 @@ impl BoardEngine {
         let mut first_err: Option<String> = None;
 
         // Within a layer the graph gives no order, but the folders may.
-        let waves = layers
-            .iter()
-            .enumerate()
-            .flat_map(|(layer_i, layer)| {
-                by_folder(layer, &node_by_id)
-                    .into_iter()
-                    .map(move |wave| (layer_i, wave))
-            });
+        let waves = layers.iter().enumerate().flat_map(|(layer_i, layer)| {
+            by_folder(layer, &node_by_id)
+                .into_iter()
+                .map(move |wave| (layer_i, wave))
+        });
         for (layer_i, layer) in waves {
             if token.is_cancelled() {
                 return Err(BoardEngineError::Cancelled);
@@ -490,11 +487,7 @@ fn by_folder(layer: &[BoardEdge], nodes: &HashMap<&str, &BoardNode>) -> Vec<Vec<
         let mut now: Vec<usize> = left
             .iter()
             .copied()
-            .filter(|&r| {
-                !left
-                    .iter()
-                    .any(|&w| w != r && fills(w, r) && !fills(r, w))
-            })
+            .filter(|&r| !left.iter().any(|&w| w != r && fills(w, r) && !fills(r, w)))
             .collect();
         if now.is_empty() {
             now = left.clone();

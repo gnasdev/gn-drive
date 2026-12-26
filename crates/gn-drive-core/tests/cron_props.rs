@@ -186,9 +186,7 @@ fn a_quarter_hourly_schedule_runs_every_quarter_hour_of_the_night_the_clock_chan
         || {
             let schedule = CronSchedule::parse("*/15 * * * *").unwrap();
             for day in [(2026, 3, 28), (2026, 4, 4), (2026, 10, 3), (2026, 10, 24)] {
-                let start = Utc
-                    .with_ymd_and_hms(day.0, day.1, day.2, 0, 0, 0)
-                    .unwrap();
+                let start = Utc.with_ymd_and_hms(day.0, day.1, day.2, 0, 0, 0).unwrap();
                 let mut at = start.with_timezone(&Local);
                 for _ in 0..192 {
                     let next = schedule.next_after(at).unwrap();

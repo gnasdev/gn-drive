@@ -619,7 +619,10 @@ mod tests {
         }
 
         fn run_on_exit(&self, args: &[String]) -> Option<ExitGuard> {
-            self.calls.lock().unwrap().push(format!("on exit: {}", args[0]));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("on exit: {}", args[0]));
             None
         }
     }

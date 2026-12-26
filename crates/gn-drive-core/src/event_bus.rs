@@ -445,8 +445,7 @@ impl EventBus {
             }
             st.topics.get(event.topic()).cloned().unwrap_or_default()
         };
-        let replaceable =
-            matches!(&event, BusEvent::SyncProgress(p) if p.state == "running");
+        let replaceable = matches!(&event, BusEvent::SyncProgress(p) if p.state == "running");
         for s in subs {
             if replaceable && s.tx.len() >= PROGRESS_LIMIT {
                 continue;

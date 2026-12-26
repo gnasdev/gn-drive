@@ -883,7 +883,14 @@ mod tests {
     #[test]
     fn a_file_that_ended_never_goes_back_and_a_failure_is_never_dropped() {
         use proptest::prelude::*;
-        const STATES: [&str; 6] = ["pending", "transferring", "completed", "failed", "checked", "deleted"];
+        const STATES: [&str; 6] = [
+            "pending",
+            "transferring",
+            "completed",
+            "failed",
+            "checked",
+            "deleted",
+        ];
         let report = (0usize..400, 0usize..STATES.len(), any::<bool>());
         proptest!(|(reports in prop::collection::vec(report, 1..600))| {
             let mut tracker = FileTransferTracker::new();
@@ -921,7 +928,14 @@ mod tests {
     #[test]
     fn a_line_of_any_text_is_read_without_a_panic() {
         use proptest::prelude::*;
-        let label = prop::sample::select(vec!["INFO TRANSFER: ", "INFO CHECK: ", "INFO ERRORS: ", "INFO DELETED: ", "{", ""]);
+        let label = prop::sample::select(vec![
+            "INFO TRANSFER: ",
+            "INFO CHECK: ",
+            "INFO ERRORS: ",
+            "INFO DELETED: ",
+            "{",
+            "",
+        ]);
         proptest!(|(label in label, rest in "\\PC{0,40}", size in "[0-9.]{0,30}[kmgtKMGT]?[bB]?")| {
             let mut stats = SyncStats::default();
             let mut tracker = FileTransferTracker::new();

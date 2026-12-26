@@ -610,7 +610,8 @@ mod tests {
             (":local:$T/c", "$T/c"),
         ];
         let written = || {
-            let part = prop::sample::select(vec!["a", "b", "c", "l3", "l1", "A", "x", ".", "..", ""]);
+            let part =
+                prop::sample::select(vec!["a", "b", "c", "l3", "l1", "A", "x", ".", "..", ""]);
             (0..bases.len(), prop::collection::vec(part, 0..4))
         };
         let spell = |(base, parts): &(usize, Vec<&str>)| {
