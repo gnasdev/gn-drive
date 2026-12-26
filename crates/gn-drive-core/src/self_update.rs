@@ -443,24 +443,24 @@ fn extract_binary(archive: &Path, dest: &Path) -> Result<PathBuf, SelfUpdateErro
 }
 
 /// Atomic binary replacement (POSIX rename; keeps `<bin>.bak`). The new binary is
-/// first copied next to the target so the final rename never crosses filesystems.
+/// first copied next to the target so the final rename never crosses filesystems,
+/// and the old one stays at its path until that rename.
 fn atomic_swap(new_bin: &Path, current: &Path) -> Result<(), SelfUpdateError> {
     let bak = with_suffix(current, ".bak");
     let staged = with_suffix(current, ".new");
     let _ = fs::remove_file(&staged);
-    fs::copy(new_bin, &staged)?;
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-    let _ = fs::remove_file(&bak);
-    if let Err(e) = fs::rename(current, &bak) {
+    let swap = || -> std::io::Result<()> {
+        fs::copy(new_bin, &staged)?;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+        let _ = fs::remove_file(&bak);
+        // A second name for the old binary; a copy where the disk has none.
+        fs::hard_link(current, &bak).or_else(|_| fs::copy(current, &bak).map(drop))?;
+        fs::rename(&staged, current)
+    };
+    swap().map_err(|e| {
         let _ = fs::remove_file(&staged);
-        return Err(e.into());
-    }
-    if let Err(e) = fs::rename(&staged, current) {
-        let _ = fs::rename(&bak, current);
-        let _ = fs::remove_file(&staged);
-        return Err(e.into());
-    }
-    Ok(())
+        e.into()
+    })
 }
 
 fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
@@ -848,5 +848,68 @@ mod tests {
     fn checksum_parsing_tolerates_whitespace_and_case() {
         assert!(verify_digest(b"abc", &hex::encode(Sha256::digest(b"abc")).to_uppercase()).is_ok());
         assert!(verify_digest(b"abc", "  ").is_err());
+    }
+    /// The service and a shell start the binary by its path at any moment, and
+    /// an update can be killed at any moment: the path is never empty, and
+    /// always holds a whole binary.
+    #[test]
+    fn the_binary_is_at_its_path_all_through_a_swap() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let (new, current) = (dir.path().join("new"), dir.path().join("gn-drive"));
+        fs::write(&new, "new binary").unwrap();
+        fs::write(&current, "old binary").unwrap();
+        let (done, path) = (Arc::new(AtomicBool::new(false)), current.clone());
+        let stop = done.clone();
+        let watcher = std::thread::spawn(move || {
+            let mut bad = 0;
+            while !stop.load(Ordering::Relaxed) {
+                match fs::read_to_string(&path) {
+                    Ok(text) if text == "old binary" || text == "new binary" => {}
+                    _ => bad += 1,
+                }
+            }
+            bad
+        });
+        for _ in 0..500 {
+            atomic_swap(&new, &current).unwrap();
+        }
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(watcher.join().unwrap(), 0);
+        assert_eq!(fs::read_to_string(&current).unwrap(), "new binary");
+        let bak = with_suffix(&current, ".bak");
+        assert_eq!(fs::read_to_string(bak).unwrap(), "new binary");
+    }
+
+    #[test]
+    fn a_swap_that_fails_leaves_the_old_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("gn-drive");
+        fs::write(&current, "old binary").unwrap();
+        assert!(atomic_swap(&dir.path().join("missing"), &current).is_err());
+        assert_eq!(fs::read_to_string(&current).unwrap(), "old binary");
+    }
+
+    /// Versions are in one order, so an update never goes back and forth.
+    #[test]
+    fn newer_is_a_strict_order_over_versions() {
+        use proptest::prelude::*;
+        let version = || {
+            (prop::collection::vec(0u64..12, 1..4), "(v)?", "(-rc[0-9])?").prop_map(
+                |(n, v, pre)| {
+                    let n: Vec<String> = n.iter().map(u64::to_string).collect();
+                    format!("{v}{}{pre}", n.join("."))
+                },
+            )
+        };
+        let numbers = |v: &str| {
+            let core = v.trim_start_matches('v').split('-').next().unwrap();
+            let mut n: Vec<u64> = core.split('.').map(|p| p.parse().unwrap()).collect();
+            n.resize(3, 0);
+            n
+        };
+        proptest!(|(a in version(), b in version())| {
+            prop_assert_eq!(is_newer(&a, &b), numbers(&a) > numbers(&b));
+        });
     }
 }

@@ -569,7 +569,7 @@ pub fn self_update(a: SelfUpdateArgs) -> CliResult {
     if a.check_only {
         let (cur, latest) = self_update::check(&opts)?;
         println!("current={cur} latest={latest}");
-        if cur == latest {
+        if !self_update::is_newer(&latest, &cur) {
             println!("✓ already on latest version");
         } else {
             println!("↑ update available — run 'gn-drive self-update' to apply");
