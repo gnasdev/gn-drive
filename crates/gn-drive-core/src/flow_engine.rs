@@ -12,6 +12,7 @@ use crate::store::{Store, StoreError};
 use crate::sync_engine::{FlowExecutor, SyncEngine, SyncEngineError};
 use parking_lot::Mutex;
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -249,13 +250,21 @@ impl FlowEngine {
             };
 
             // Wait for the task; on flow cancel, stop the task.
-            let waited = sync.wait_task(&task_id, &|| self.is_cancelled(&f.id));
+            // Set when the wait was left early, with the task still running.
+            let left = Cell::new(false);
+            let waited = sync.wait_task(&task_id, &|| {
+                left.set(self.is_cancelled(&f.id));
+                left.get()
+            });
             if let Err(err) = waited {
                 if self.is_cancelled(&f.id) || matches!(err, SyncEngineError::TaskCancelled) {
-                    let _ = sync.stop_sync(&task_id);
                     // "Cancelled" means rclone has exited: until then the pair
                     // is still being written and a new run would be refused.
-                    let _ = sync.wait_task(&task_id, &|| false);
+                    // A result already taken cannot be waited for twice.
+                    if left.get() {
+                        let _ = sync.stop_sync(&task_id);
+                        let _ = sync.wait_task(&task_id, &|| false);
+                    }
                     self.publish(&f.id, &op.id, "cancelled", "");
                     return "cancelled";
                 }
@@ -437,8 +446,11 @@ impl FlowEngine {
 }
 
 impl FlowExecutor for FlowEngine {
-    fn execute(&self, flow_id: &str) -> Result<(), String> {
-        FlowEngine::execute(self, flow_id).map_err(|e| e.to_string())
+    fn start_scheduled(self: Arc<Self>, flow_id: &str) -> Result<(), String> {
+        // The run reports on the event bus; nothing waits for it here.
+        FlowEngine::start(&self, flow_id)
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 }
 
