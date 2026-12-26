@@ -745,6 +745,49 @@ mod tests {
         h.close();
     }
 
+    /// The engine's status is known at once, the errors arrive as events.
+    #[test]
+    fn a_snapshot_is_never_older_than_the_status_it_reports() {
+        let bus = EventBus::new();
+        let flows = FlowEngine::new(Logger::quiet(), bus.clone());
+        let hub = RuntimeHub::new(&bus, Some(flows.clone()), None);
+        let say = |op: &str, status: &str, error: &str| {
+            bus.publish(BusEvent::flow_execution("F", op, status, error));
+        };
+        for round in 0..500 {
+            say("", "running", "");
+            say("O", "failed", "source folder is empty");
+            say("", "failed", "");
+            // The next run of the same flow, which goes well.
+            say("", "running", "");
+            say("O", "completed", "");
+            flows.set_last_status_for_test("F", "completed");
+            let snap = hub.snapshot();
+            let flow = &snap.flows[0];
+            assert_eq!(flow.status, "completed", "round {round}");
+            assert_eq!(flow.ops[0].last_error, "", "round {round}");
+            assert_eq!(flow.ops[0].status, "completed", "round {round}");
+        }
+    }
+
+    #[test]
+    fn what_happened_before_a_lock_does_not_come_back_after_it() {
+        let bus = EventBus::new();
+        let hub = RuntimeHub::new(&bus, None, None);
+        // Time for the hub's own thread to take what is left.
+        let settle = || std::thread::sleep(Duration::from_millis(1));
+        for round in 0..200 {
+            bus.publish(BusEvent::flow_execution("F", "O", "failed", "x"));
+            hub.reset();
+            settle();
+            assert!(hub.snapshot().flows.is_empty(), "round {round}");
+            bus.publish(BusEvent::flow_execution("F", "O", "failed", "x"));
+            hub.forget("F");
+            settle();
+            assert!(hub.snapshot().flows.is_empty(), "round {round}");
+        }
+    }
+
     #[test]
     fn close_stops_projection() {
         let (bus, h) = hub_with_bus();

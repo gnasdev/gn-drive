@@ -789,11 +789,12 @@ impl Inner {
     fn register_schedule(self: &Arc<Self>, sch: &Schedule) {
         let id = sch.id.clone();
         self.sched.lock().remove(&id);
-        self.cron.remove(&id);
         if !sch.enabled || sch.cron.is_empty() {
+            self.cron.remove(&id);
             return;
         }
         let Ok(expr) = CronSchedule::parse(&sch.cron) else {
+            self.cron.remove(&id);
             self.log.warn(
                 "cron: invalid expression",
                 &[("schedule", &id), ("cron", &sch.cron)],
@@ -881,14 +882,15 @@ impl Inner {
             return;
         }
         let id = SyncEngine::flow_schedule_id(&f.id);
-        self.cron.remove(&id);
         self.sched.lock().remove(&id);
         let enabled = f.schedule_enabled;
         let cron_expr = trim_ws(&f.schedule_cron).to_string();
         if !enabled || cron_expr.is_empty() || self.flow_exec.lock().is_none() {
+            self.cron.remove(&id);
             return;
         }
         let Ok(sched) = CronSchedule::parse(&cron_expr) else {
+            self.cron.remove(&id);
             self.log.warn(
                 "cron: flow schedule invalid",
                 &[("flow", &f.id), ("cron", &cron_expr)],

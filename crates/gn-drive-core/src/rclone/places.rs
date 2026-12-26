@@ -575,4 +575,123 @@ mod tests {
         assert!(hold(&used(&["$T/b"], &["$T/c"])).is_some());
         assert!(!dead.exists());
     }
+
+    fn cases(default: u32) -> proptest::test_runner::Config {
+        let set = std::env::var("GN_DRIVE_PROPTEST_CASES").ok();
+        proptest::test_runner::Config {
+            cases: set.and_then(|v| v.parse().ok()).unwrap_or(default),
+            ..Default::default()
+        }
+    }
+
+    /// Any two ways of writing a folder, through links, accounts, capitals,
+    /// `.` and `..`, overlap exactly when the disk says so.
+    #[test]
+    fn overlap_is_what_the_disk_says_for_any_two_ways_of_writing_a_folder() {
+        use proptest::prelude::*;
+        let w = World::new("[al]\ntype = alias\nremote = $T/a\n[lo]\ntype = local\n");
+        let root = w.dir.path().canonicalize().unwrap();
+        let root = root.to_str().unwrap();
+        std::fs::create_dir_all(w.dir.path().join("a/b")).unwrap();
+        std::fs::create_dir_all(w.dir.path().join("c")).unwrap();
+        for (link, to) in [("l1", "a"), ("l2", "a/b"), ("c/l3", "a")] {
+            std::os::unix::fs::symlink(format!("{root}/{to}"), w.dir.path().join(link)).unwrap();
+        }
+        // (as written, the path on disk it stands for before links)
+        let bases = [
+            ("$T", "$T"),
+            ("$T/a", "$T/a"),
+            ("$T/l1", "$T/l1"),
+            ("$T/l2", "$T/l2"),
+            ("$T/c", "$T/c"),
+            ("al:", "$T/a"),
+            ("al:b", "$T/a/b"),
+            ("lo:$T/", "$T"),
+            (":local:$T/c", "$T/c"),
+        ];
+        let written = || {
+            let part =
+                prop::sample::select(vec!["a", "b", "c", "l3", "l1", "A", "x", ".", "..", ""]);
+            (0..bases.len(), prop::collection::vec(part, 0..4))
+        };
+        let spell = |(base, parts): &(usize, Vec<&str>)| {
+            let (text, mut disk) = (bases[*base].0, bases[*base].1.to_string());
+            let mut text = text.to_string();
+            let account_alone = text.ends_with([':', '/']);
+            for (i, p) in parts.iter().enumerate() {
+                if i > 0 || !account_alone {
+                    text.push('/');
+                }
+                text.push_str(p);
+                disk.push('/');
+                disk.push_str(p);
+            }
+            // rclone cleans the names before it looks at the disk; an alias
+            // never goes above its own folder's text.
+            let disk = disk.replace("$T", root);
+            (text, format!("/{}", clean(&disk).join("/")))
+        };
+        proptest!(cases(300), |(a in written(), b in written())| {
+            let (a_text, a_disk) = spell(&a);
+            let (b_text, b_disk) = spell(&b);
+            // Stay inside the temporary folder.
+            prop_assume!(a_disk.starts_with(root) && b_disk.starts_with(root));
+            let real = |disk: &str| {
+                std::fs::create_dir_all(disk).unwrap();
+                PathBuf::from(std::fs::canonicalize(disk).unwrap().to_str().unwrap().to_lowercase())
+            };
+            let (x, y) = (real(&a_disk), real(&b_disk));
+            let want = x.starts_with(&y) || y.starts_with(&x);
+            prop_assert_eq!(w.overlap(&a_text, &b_text), want, "{} = {:?}, {} = {:?}", a_text, x, b_text, y);
+        });
+    }
+
+    /// Runs on several threads, each taking its folders: no two that conflict
+    /// are ever held at once, and every one gets its turn.
+    #[test]
+    fn no_two_conflicting_runs_ever_hold_their_folders_together() {
+        use proptest::prelude::*;
+        const FOLDERS: [&str; 5] = ["a", "a/x", "a/y", "b", "c"];
+        let run = || {
+            let some = || prop::collection::vec(0..FOLDERS.len(), 0..3);
+            (some(), some(), 0u64..3)
+        };
+        proptest!(cases(6), |(runs in prop::collection::vec(run(), 2..5))| {
+            let w = World::new("");
+            let held: std::sync::Mutex<Vec<usize>> = Default::default();
+            let nested = |a: &usize, b: &usize| {
+                let (a, b) = (Path::new(FOLDERS[*a]), Path::new(FOLDERS[*b]));
+                a.starts_with(b) || b.starts_with(a)
+            };
+            let any = |a: &[usize], b: &[usize]| a.iter().any(|x| b.iter().any(|y| nested(x, y)));
+            let conflict = |i: usize, j: usize| {
+                let ((r1, w1, _), (r2, w2, _)) = (&runs[i], &runs[j]);
+                any(w1, w2) || any(w1, r2) || any(r1, w2)
+            };
+            std::thread::scope(|scope| {
+                for (i, (reads, writes, ms)) in runs.iter().enumerate() {
+                    let (w, held, conflict) = (&w, &held, &conflict);
+                    let at = |list: &[usize]| {
+                        list.iter().flat_map(|&f| w.at(&format!("$T/{}", FOLDERS[f]))).collect()
+                    };
+                    let used = Use { reads: at(reads), writes: at(writes) };
+                    scope.spawn(move || {
+                        let end = std::time::Instant::now() + Duration::from_secs(30);
+                        let guard = super::hold(&w.conf, &used, || std::time::Instant::now() > end, || {});
+                        let guard = guard.expect("its turn comes").expect("the list is written");
+                        {
+                            let mut held = held.lock().unwrap();
+                            for &other in held.iter() {
+                                assert!(!conflict(i, other), "{i} and {other} are held together");
+                            }
+                            held.push(i);
+                        }
+                        std::thread::sleep(Duration::from_millis(*ms * 40));
+                        held.lock().unwrap().retain(|&x| x != i);
+                        drop(guard);
+                    });
+                }
+            });
+        });
+    }
 }

@@ -8,7 +8,9 @@
 //! restricted (neither starts with `*`/`?`) a day matches if **either**
 //! matches; otherwise both must match.
 
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, Offset, Timelike, Utc,
+};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -158,6 +160,14 @@ impl CronSchedule {
             let base = date.with_nanosecond(0).unwrap_or(date);
             return Some(base + Duration::seconds(every));
         }
+        // A schedule for every hour follows real time, also through the hour
+        // the clock repeats when summer time ends (as robfig does). One for
+        // chosen hours runs the first time only.
+        if self.hours.0 == mask_range(0, 23, 1)
+            && let Some(soon) = self.next_through_repeat(date)
+        {
+            return Some(soon);
+        }
         let mut cursor = date.naive_local();
         // Bounded: each iteration advances the cursor; DST gaps/folds are rare.
         for _ in 0..64 {
@@ -170,6 +180,39 @@ impl CronSchedule {
             }
         }
         None
+    }
+
+    /// [`next_after`](Self::next_after) while the clock is about to repeat
+    /// some time or is repeating it; `None` away from such a change.
+    fn next_through_repeat(&self, date: DateTime<Local>) -> Option<DateTime<Local>> {
+        let offset = |t: DateTime<Local>| t.offset().fix().local_minus_utc();
+        let ahead = offset(date + Duration::hours(3));
+        let behind = offset(date - Duration::hours(3));
+        let back = (offset(date) - ahead).max(behind - offset(date));
+        if back <= 0 {
+            return None;
+        }
+        // The wall clock as early as it can read from here on.
+        let mut cursor = date.naive_local() - Duration::seconds(i64::from(back) + 1);
+        let limit = date + Duration::hours(6);
+        let mut best: Option<DateTime<Local>> = None;
+        loop {
+            let cand = self.next_naive_after(cursor)?;
+            let times = instants(cand);
+            for &t in &times {
+                if t > date && best.is_none_or(|b| t < b) {
+                    best = Some(t);
+                }
+            }
+            // Every later wall time starts after this one first did.
+            if times
+                .first()
+                .is_some_and(|&t| best.is_some_and(|b| t >= b) || t > limit)
+            {
+                return best.filter(|b| *b <= limit);
+            }
+            cursor = cand;
+        }
     }
 
     /// UTC convenience wrapper over [`next_after`](Self::next_after).
@@ -247,10 +290,29 @@ impl CronSchedule {
     }
 }
 
-/// Map a naive local time to a real instant. Ambiguous (fold) → earliest;
-/// nonexistent (gap) → `None`.
+/// The instants at which the clock reads `n`, the first one first. Each is
+/// checked by converting it back: chrono gives the two of a repeated time in
+/// either order, and at a boundary one that does not exist.
+fn instants(n: NaiveDateTime) -> Vec<DateTime<Local>> {
+    let found = n.and_local_timezone(Local);
+    let mut real: Vec<_> = [found.earliest(), found.latest()]
+        .into_iter()
+        .flatten()
+        .filter(|t| t.with_timezone(&Utc).with_timezone(&Local).naive_local() == n)
+        .collect();
+    real.sort();
+    real.dedup();
+    real
+}
+
+/// Map a naive local time to a real instant. Repeated (fall-back) → the first;
+/// nonexistent (spring-forward gap) → `None`, except the very first moment of
+/// the gap, which chrono maps to the moment the clock jumps.
 fn resolve_local(n: NaiveDateTime) -> Option<DateTime<Local>> {
-    n.and_local_timezone(Local).earliest()
+    instants(n)
+        .first()
+        .copied()
+        .or_else(|| n.and_local_timezone(Local).earliest())
 }
 
 /// A field is "restricted" unless some comma-part's range starts with `*`/`?`.
@@ -471,6 +533,8 @@ impl CronRunner {
     }
 
     /// [`add`](Self::add) with an injected clock (tests).
+    ///
+    /// Registering the same schedule again keeps the time it is waiting for.
     pub fn add_at(
         &self,
         id: &str,
@@ -478,10 +542,15 @@ impl CronRunner {
         handler: impl Fn() + Send + Sync + 'static,
         now: DateTime<Local>,
     ) -> bool {
-        let Some(next_fire) = schedule.next_after(now) else {
+        let Some(next) = schedule.next_after(now) else {
             return false;
         };
-        self.inner.entries.lock().insert(
+        let mut entries = self.inner.entries.lock();
+        let next_fire = match entries.get(id) {
+            Some(e) if e.schedule == schedule => e.next_fire,
+            _ => next,
+        };
+        entries.insert(
             id.to_string(),
             Entry {
                 schedule,

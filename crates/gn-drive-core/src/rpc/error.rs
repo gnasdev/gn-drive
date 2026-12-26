@@ -182,7 +182,7 @@ fn match_flag(b: &[u8], i: usize) -> Option<(usize, usize)> {
     Some((e, k))
 }
 
-const SECRET_KEYS: [&str; 14] = [
+const SECRET_KEYS: [&str; 16] = [
     "authorization",
     "access_key",
     "access-key",
@@ -193,6 +193,8 @@ const SECRET_KEYS: [&str; 14] = [
     "passphrase",
     "passwd",
     "password",
+    "password2",
+    "key_pem",
     "signature",
     "secret",
     "token",
@@ -213,7 +215,10 @@ fn match_logged_secret(b: &[u8], i: usize) -> Option<(usize, usize)> {
     let word_start = i == 0 || !b[i - 1].is_ascii_alphanumeric();
     // `sig` is the signature of an Azure signed URL.
     let sig = ["sig"].iter().filter(|_| word_start);
-    for kw in SECRET_KEYS.iter().chain(sig) {
+    // `key` alone is too common a word, except as an option of a connection
+    // string (`:b2,account=x,key=…:`).
+    let option = ["key"].iter().filter(|_| i > 0 && b[i - 1] == b',');
+    for kw in SECRET_KEYS.iter().chain(sig).chain(option) {
         if !starts_with_ci(b, i, kw) {
             continue;
         }
@@ -649,5 +654,51 @@ mod tests {
         });
         assert_eq!(e.code, "rclone_failed");
         assert!(!e.message.contains("abc"));
+    }
+
+    /// Every option of a connection string that rclone's own documentation
+    /// marks as a secret, among whatever else a message says, and any text at
+    /// all without a panic.
+    #[test]
+    fn no_secret_of_a_connection_string_reaches_a_message() {
+        use proptest::prelude::*;
+        let option = prop::sample::select(vec![
+            "pass",
+            "password",
+            "password2",
+            "client_secret",
+            "token",
+            "secret_access_key",
+            "session_token",
+            "bearer_token",
+            "key_file_pass",
+            "key_pem",
+            "key",
+            "sas_url",
+        ]);
+        let around = "[a-zA-Z0-9 é✓./()-]{0,20}";
+        proptest!(|(
+            option in option,
+            secret in "[A-Za-z0-9+_~]{6,30}",
+            before in around,
+            after in around,
+            quote in prop::sample::select(vec!["", "\""]),
+            noise in "\\PC{0,60}",
+        )| {
+            // As rclone names a remote written out in full.
+            let secret = format!("Zq9{secret}");
+            let value = if option == "sas_url" {
+                format!("https://a.blob.core.windows.net/c?sv=1&sig={secret}")
+            } else {
+                secret.clone()
+            };
+            let text = format!(
+                "rclone sync :x,user=me,{option}={quote}{value}{quote}:dir /tmp/{before}: exit 1 {after}"
+            );
+            let shown = sanitize(&text);
+            prop_assert!(!shown.contains(&secret), "{text} -> {shown}");
+            sanitize(&format!("{noise}{option}={noise}"));
+            sanitize(&noise);
+        });
     }
 }
