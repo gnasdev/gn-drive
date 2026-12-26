@@ -7,6 +7,8 @@
 #   task build            — cargo build --workspace
 #   task test             — cargo test --workspace
 #   task check            — fmt --check + clippy -D warnings + tests
+#   task test:all         — check, RPC smoke and window tests
+#   task coverage         — coverage of both, failing under the floors
 #   task cli:install:dev  — release gn-drive → ~/.local/state/gn-drive/dev/bin
 #   task dev:install      — that CLI + apps/gn-drive-gpui via ns-gpui scripts/install-dev.sh
 #   task dev:run          — cargo run -p gn-drive-gpui (GN_DRIVE_MOCK=1 by default)
@@ -53,6 +55,11 @@ tasks:
       - task: check
       - scripts/rpc-smoke.sh
       - task: test:window
+
+  coverage:
+    summary: Line and branch coverage with floors (cargo-llvm-cov; engine, then window)
+    cmds:
+      - scripts/coverage.sh
 
   hooks:install:
     summary: Run the window tests before every push from this clone
