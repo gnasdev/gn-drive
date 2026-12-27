@@ -3496,7 +3496,13 @@ impl GnDriveWindow {
     }
 
     pub(crate) fn apply_browse(&mut self, cx: &mut Context<Self>) {
-        let path = split_location(&self.browse_path);
+        let typed = self.browse_input.read(cx).text().trim().to_string();
+        let source = if typed.is_empty() {
+            self.browse_path.clone()
+        } else {
+            expand_home(&typed)
+        };
+        let path = split_location(&source);
         match self.overlay.clone() {
             Overlay::Browse(BrowseTarget::NodePath(id)) => {
                 self.set_node_path(&id, &location_text(&path.0, &path.1), None);
