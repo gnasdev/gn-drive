@@ -1060,13 +1060,10 @@ fn logs(
         }
     }
 
-    let copy_text = this.logs.as_ref().map(|page| {
-        page.lines
-            .iter()
-            .map(|line| format!("{} {} {}", line.time, line.level, line.msg))
-            .collect::<Vec<_>>()
-            .join("\n")
-    });
+    let has_log_text = this
+        .logs
+        .as_ref()
+        .is_some_and(|page| !page.lines.is_empty());
     body = body.child(tip_button(
         "logs-filter",
         "alert",
@@ -1101,7 +1098,7 @@ fn logs(
             cx.notify();
         }),
     ));
-    if let Some(text) = copy_text.clone().filter(|text| !text.is_empty()) {
+    if has_log_text {
         let entity = cx.entity();
         header = header.child(tip_icon(
             "logs-copy",
@@ -1110,7 +1107,19 @@ fn logs(
             None,
             IconTone::Quiet,
             move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                let text = entity
+                    .read(cx)
+                    .logs
+                    .as_ref()
+                    .map(|page| {
+                        page.lines
+                            .iter()
+                            .map(|line| format!("{} {} {}", line.time, line.level, line.msg))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
                 entity.update(cx, |this, cx| {
                     this.notice(Severity::Success, t("Log copied"), cx);
                 });
