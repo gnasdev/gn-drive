@@ -757,6 +757,22 @@ fn choosing_a_folder_lists_it_and_sets_the_node(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_typed_folder_path_is_chosen_without_pressing_go(cx: &mut TestAppContext) {
+    let mut s = unlocked(cx);
+    let node = s.read(|w| w.graph.as_ref().unwrap().nodes[0].id.clone());
+    let opened = node.clone();
+    s.act(move |w, _, cx| w.open_browse(BrowseTarget::NodePath(opened), "gdrive:/Photos".into(), cx));
+    s.act(|w, _, cx| {
+        w.browse_input
+            .update(cx, |input, cx| input.set_text("gdrive:/Typed", cx));
+    });
+    s.act(|w, _, cx| w.apply_browse(cx));
+    assert!(s.read(|w| w.overlay == Overlay::None && w.dirty));
+    let id = node.clone();
+    assert!(s.read(move |w| w.node(&id).unwrap().path.contains("Typed")));
+}
+
+#[gpui::test]
 fn folders_and_connections_are_edited_on_the_canvas(cx: &mut TestAppContext) {
     let mut s = unlocked(cx);
     let count = |s: &mut Screen| {

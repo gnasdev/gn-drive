@@ -2,7 +2,22 @@
 
 All notable changes to GN Drive will be documented in this file.
 
-## [v0.7.1] - unreleased
+## [v0.7.2] - unreleased
+
+For users: [docs/releases/0.7.2.md](docs/releases/0.7.2.md).
+
+- A schedule now runs through the repeated hour when the clocks go back, and saving a flow no longer restarts its `@every` interval.
+- A flow stopped with `sync.stop` or when the engine stops no longer stays running; a scheduled flow no longer holds the timer and delays other schedules or quit.
+- A run that ended no longer shows the previous run's error, and a burst of progress lines no longer drops the step that ended.
+- A status snapshot can no longer miss an error that was already published.
+- A kill during `gn-drive self-update` no longer leaves no program at its path.
+- A board no longer runs an edge on a folder that another edge is still filling.
+- A connection string's `password2`, `key_pem` or `key=` is hidden in history, logs and errors.
+- `gn-drive doctor` reports a locked app instead of failing.
+- In the window, discarding typed text when switching flows now switches the flow, Find puts the cursor in its field, and history times show each run's own clock offset instead of today's.
+- **Changed:** the window's icons now come from Lucide.
+
+## [v0.7.1] - 2026-12-26
 
 For users: [docs/releases/0.7.1.md](docs/releases/0.7.1.md). What a run refuses and why: [docs/sync-safety.md](docs/sync-safety.md).
 
