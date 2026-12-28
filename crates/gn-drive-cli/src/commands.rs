@@ -578,7 +578,11 @@ pub fn self_update(a: SelfUpdateArgs) -> CliResult {
     }
 
     println!("gn-drive self-update (current={VERSION})");
-    match self_update::update(&opts) {
+    let result = match self_update::current_app_bundle() {
+        Some(bundle) => self_update::update_app(&opts, &bundle),
+        None => self_update::update(&opts),
+    };
+    match result {
         Ok(res) => {
             println!("✓ updated {} → {}", res.old_version, res.new_version);
             println!("  binary: {}", res.binary_path);

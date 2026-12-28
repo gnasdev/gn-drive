@@ -28,6 +28,9 @@ pub const API_BASE: &str = "https://api.github.com";
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 pub const RESTART_HINT: &str = "Restart gn-drive to use the new binary. Foreground: Ctrl+C and re-run. Service: 'gn-drive service restart'.";
+pub const APP_BUNDLE_ID: &str = "com.gndrive.app";
+pub const APP_BUNDLE_NAME: &str = "GNDrive.app";
+pub const APP_RESTART_HINT: &str = "Quit and reopen GN Drive to use the new version.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SelfUpdateError {
@@ -286,6 +289,193 @@ pub fn update(opts: &UpdateOptions) -> Result<UpdateResult, SelfUpdateError> {
     })
 }
 
+/// The `.app` bundle containing `exe`, when the executable runs from a bundle.
+pub fn app_bundle_from_exe(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .find(|a| a.extension().is_some_and(|e| e == "app"))
+        .map(Path::to_path_buf)
+}
+
+/// The bundle of the running executable, if this process is inside a `.app`.
+pub fn current_app_bundle() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| app_bundle_from_exe(&exe))
+}
+
+fn plist_string(raw: &str, key: &str) -> Option<String> {
+    let marker = format!("<key>{key}</key>");
+    let rest = &raw[raw.find(&marker)? + marker.len()..];
+    let start = rest.find("<string>")?;
+    let after = &rest[start + "<string>".len()..];
+    let end = after.find("</string>")?;
+    Some(after[..end].trim().to_string())
+}
+
+fn app_bundle_identity(bundle: &Path) -> Result<(String, String), SelfUpdateError> {
+    let plist = bundle.join("Contents/Info.plist");
+    let raw = fs::read_to_string(&plist).map_err(|e| {
+        SelfUpdateError::ExtractFailed(format!("cannot read {}: {e}", plist.display()))
+    })?;
+    let id = plist_string(&raw, "CFBundleIdentifier").unwrap_or_default();
+    let version = plist_string(&raw, "CFBundleShortVersionString").unwrap_or_default();
+    Ok((id, version))
+}
+
+fn check_app_bundle(bundle: &Path, expected_version: &str) -> Result<(), SelfUpdateError> {
+    let (id, version) = app_bundle_identity(bundle)?;
+    if id != APP_BUNDLE_ID {
+        return Err(SelfUpdateError::ExtractFailed(format!(
+            "{} is not the GN Drive app (bundle id {id})",
+            bundle.display()
+        )));
+    }
+    if version != expected_version {
+        return Err(SelfUpdateError::ExtractFailed(format!(
+            "app bundle is version {version}, expected {expected_version}"
+        )));
+    }
+    Ok(())
+}
+
+fn run_tool(tool: &str, args: &[&str]) -> Result<(), String> {
+    let out = Command::new(tool)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{tool}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let base = tool.rsplit('/').next().unwrap_or(tool);
+    let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if detail.is_empty() {
+        format!("{base} exit {}", out.status.code().unwrap_or(-1))
+    } else {
+        format!(
+            "{base} exit {}: {}",
+            out.status.code().unwrap_or(-1),
+            detail
+        )
+    })
+}
+
+fn pick_app_assets(
+    r: &GitHubRelease,
+    version: &str,
+) -> Result<(GitHubAsset, GitHubAsset), SelfUpdateError> {
+    let name = format!("GNDrive-{version}-macos.zip");
+    let Some(bin) = r.assets.iter().find(|a| a.name == name) else {
+        return Err(SelfUpdateError::NoMatchingAsset(name));
+    };
+    let sum_name = format!("{name}.sha256");
+    let Some(sum) = r.assets.iter().find(|a| a.name == sum_name) else {
+        return Err(SelfUpdateError::MissingChecksum(sum_name));
+    };
+    Ok((bin.clone(), sum.clone()))
+}
+
+#[cfg(target_os = "macos")]
+fn swap_app_bundle(fresh: &Path, bundle: &Path) -> Result<(), SelfUpdateError> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let fresh_c = CString::new(fresh.as_os_str().as_bytes())
+        .map_err(|_| SelfUpdateError::ExtractFailed("invalid fresh app path".into()))?;
+    let bundle_c = CString::new(bundle.as_os_str().as_bytes())
+        .map_err(|_| SelfUpdateError::ExtractFailed("invalid app path".into()))?;
+    // SAFETY: both paths are valid NUL-terminated strings for the call.
+    let rc = unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            fresh_c.as_ptr(),
+            libc::AT_FDCWD,
+            bundle_c.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(SelfUpdateError::ExtractFailed(format!(
+            "cannot install {}: {}",
+            bundle.display(),
+            std::io::Error::last_os_error()
+        )))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn swap_app_bundle(_fresh: &Path, bundle: &Path) -> Result<(), SelfUpdateError> {
+    Err(SelfUpdateError::ExtractFailed(format!(
+        "cannot install {}: app updates need macOS",
+        bundle.display()
+    )))
+}
+
+/// Update a macOS `.app` bundle from the release's `GNDrive-<version>-macos.zip`.
+/// The bundle is swapped in one step, so a failed update leaves the old app.
+pub fn update_app(opts: &UpdateOptions, bundle: &Path) -> Result<UpdateResult, SelfUpdateError> {
+    let rel = fetch_release(opts)?;
+    let new_version = trim_v(&rel.tag_name).to_string();
+    if !opts.force
+        && !opts.current_version.is_empty()
+        && !is_newer(&new_version, &opts.current_version)
+    {
+        return Err(SelfUpdateError::AlreadyUpToDate);
+    }
+    if !bundle.is_dir() {
+        return Err(SelfUpdateError::ExtractFailed(format!(
+            "app bundle not found at {}",
+            bundle.display()
+        )));
+    }
+    let (id, _) = app_bundle_identity(bundle)?;
+    if id != APP_BUNDLE_ID {
+        return Err(SelfUpdateError::ExtractFailed(format!(
+            "{} is not the GN Drive app",
+            bundle.display()
+        )));
+    }
+    let (asset, sum_asset) = pick_app_assets(&rel, &new_version)?;
+    let parent = bundle.parent().ok_or_else(|| {
+        SelfUpdateError::ExtractFailed(format!("{} has no parent folder", bundle.display()))
+    })?;
+    let stage = StageDir::create_in(parent, ".GNDrive-update-")?;
+    let archive_path = stage.path.join(&asset.name);
+    (opts.log)(&format!("↓ downloading {}", asset.name));
+    let body = download(opts, &asset.browser_download_url, DOWNLOAD_TIMEOUT)?;
+    fs::write(&archive_path, &body)?;
+    let expected = fetch_checksum(opts, &sum_asset)?;
+    verify_digest(&body, &expected)?;
+    let unpack = stage.path.join("unpacked");
+    fs::create_dir_all(&unpack)?;
+    let archive_s = archive_path.to_string_lossy().into_owned();
+    let unpack_s = unpack.to_string_lossy().into_owned();
+    run_tool("/usr/bin/ditto", &["-x", "-k", &archive_s, &unpack_s])
+        .map_err(SelfUpdateError::ExtractFailed)?;
+    let fresh = unpack.join(APP_BUNDLE_NAME);
+    if !fresh.is_dir() {
+        return Err(SelfUpdateError::ExtractFailed(format!(
+            "{} does not hold {APP_BUNDLE_NAME}",
+            asset.name
+        )));
+    }
+    check_app_bundle(&fresh, &new_version)?;
+    let fresh_s = fresh.to_string_lossy().into_owned();
+    run_tool(
+        "/usr/bin/codesign",
+        &["--verify", "--deep", "--strict", &fresh_s],
+    )
+    .map_err(|m| SelfUpdateError::ExtractFailed(format!("signature check failed: {m}")))?;
+    swap_app_bundle(&fresh, bundle)?;
+    Ok(UpdateResult {
+        updated: true,
+        old_version: opts.current_version.clone(),
+        new_version,
+        binary_path: bundle.to_string_lossy().into_owned(),
+        restart_hint: APP_RESTART_HINT.into(),
+    })
+}
+
 fn auth_headers(opts: &UpdateOptions, accept: Option<&str>) -> Vec<(String, String)> {
     let mut h = Vec::new();
     if let Some(a) = accept {
@@ -479,6 +669,12 @@ impl StageDir {
         fs::create_dir_all(&path)?;
         Ok(StageDir { path })
     }
+
+    fn create_in(parent: &Path, prefix: &str) -> std::io::Result<StageDir> {
+        let path = parent.join(format!("{prefix}{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path)?;
+        Ok(StageDir { path })
+    }
 }
 
 impl Drop for StageDir {
@@ -555,6 +751,192 @@ mod tests {
             .unwrap();
         assert!(st.success());
         fs::read(out).unwrap()
+    }
+
+    fn make_app_bundle(dir: &Path, version: &str, bundle_id: &str) -> PathBuf {
+        let app = dir.join(APP_BUNDLE_NAME);
+        let macos = app.join("Contents/MacOS");
+        let resources = app.join("Contents/Resources");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(&resources).unwrap();
+        fs::copy("/usr/bin/true", macos.join("GNDrive")).unwrap();
+        fs::write(resources.join("build"), version).unwrap();
+        fs::write(
+            app.join("Contents/Info.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{bundle_id}</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
+</dict></plist>
+"#
+            ),
+        )
+        .unwrap();
+        let out = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", app.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "codesign failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        app
+    }
+
+    fn zip_app(app: &Path, zip: &Path) -> Vec<u8> {
+        let out = Command::new("/usr/bin/ditto")
+            .args([
+                "-c",
+                "-k",
+                "--sequesterRsrc",
+                "--keepParent",
+                app.to_str().unwrap(),
+                zip.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "ditto failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        fs::read(zip).unwrap()
+    }
+
+    fn app_env(version: &str) -> (UpdateOptions, Arc<FakeHttp>) {
+        let http = Arc::new(FakeHttp::default());
+        let zip = format!("GNDrive-{version}-macos.zip");
+        let sum = format!("{zip}.sha256");
+        let cli = format!("gn-drive-{version}-macos-arm64.tar.gz");
+        http.route(
+            REL_URL,
+            200,
+            release_json(&format!("v{version}"), &[&zip, &sum, &cli]),
+        );
+        let opts = UpdateOptions {
+            current_version: "1.0.0".into(),
+            token: None,
+            log: Arc::new(|_| {}),
+            fetcher: http.clone(),
+            arch: "arm64".into(),
+            ..Default::default()
+        };
+        (opts, http)
+    }
+
+    #[test]
+    fn app_bundle_from_exe_finds_the_bundle_root() {
+        assert_eq!(
+            app_bundle_from_exe(Path::new(
+                "/Applications/GNDrive.app/Contents/MacOS/GNDrive"
+            )),
+            Some(PathBuf::from("/Applications/GNDrive.app"))
+        );
+        assert_eq!(
+            app_bundle_from_exe(Path::new("/usr/local/bin/gn-drive")),
+            None
+        );
+        assert_eq!(
+            plist_string(
+                "<key>CFBundleShortVersionString</key>\n<string>0.7.3</string>",
+                "CFBundleShortVersionString"
+            )
+            .as_deref(),
+            Some("0.7.3")
+        );
+    }
+
+    #[test]
+    fn update_app_swaps_the_whole_bundle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let apps = tmp.path().join("Applications");
+        fs::create_dir_all(&apps).unwrap();
+        let installed = make_app_bundle(&apps, "1.0.0", APP_BUNDLE_ID);
+        let build = tmp.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        let fresh = make_app_bundle(&build, "2.0.0", APP_BUNDLE_ID);
+        let zip = tmp.path().join("GNDrive-2.0.0-macos.zip");
+        let bytes = zip_app(&fresh, &zip);
+        let sum = hex::encode(Sha256::digest(&bytes));
+
+        let (opts, http) = app_env("2.0.0");
+        http.route("https://dl.test/GNDrive-2.0.0-macos.zip", 200, bytes);
+        http.route(
+            "https://dl.test/GNDrive-2.0.0-macos.zip.sha256",
+            200,
+            format!("{sum}  GNDrive-2.0.0-macos.zip\n"),
+        );
+
+        let r = update_app(&opts, &installed).unwrap();
+        assert!(r.updated);
+        assert_eq!(
+            (r.old_version.as_str(), r.new_version.as_str()),
+            ("1.0.0", "2.0.0")
+        );
+        assert_eq!(r.binary_path, installed.to_string_lossy());
+        assert_eq!(r.restart_hint, APP_RESTART_HINT);
+        assert_eq!(
+            fs::read_to_string(installed.join("Contents/Resources/build")).unwrap(),
+            "2.0.0"
+        );
+        assert!(fs::read_dir(&apps).unwrap().all(|e| {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            !name.starts_with(".GNDrive-update-")
+        }));
+    }
+
+    #[test]
+    fn update_app_refuses_a_bad_checksum_or_another_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let apps = tmp.path().join("Applications");
+        fs::create_dir_all(&apps).unwrap();
+        let installed = make_app_bundle(&apps, "1.0.0", APP_BUNDLE_ID);
+        let build = tmp.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        let fresh = make_app_bundle(&build, "2.0.0", APP_BUNDLE_ID);
+        let zip = tmp.path().join("GNDrive-2.0.0-macos.zip");
+        let bytes = zip_app(&fresh, &zip);
+
+        let (opts, http) = app_env("2.0.0");
+        http.route("https://dl.test/GNDrive-2.0.0-macos.zip", 200, bytes);
+        http.route(
+            "https://dl.test/GNDrive-2.0.0-macos.zip.sha256",
+            200,
+            format!("{}  GNDrive-2.0.0-macos.zip\n", "0".repeat(64)),
+        );
+        assert!(matches!(
+            update_app(&opts, &installed),
+            Err(SelfUpdateError::ChecksumMismatch)
+        ));
+        assert_eq!(
+            fs::read_to_string(installed.join("Contents/Resources/build")).unwrap(),
+            "1.0.0"
+        );
+
+        let build2 = tmp.path().join("build2");
+        fs::create_dir_all(&build2).unwrap();
+        let other = make_app_bundle(&build2, "2.0.0", "com.example.other");
+        let zip2 = tmp.path().join("other.zip");
+        let bytes2 = zip_app(&other, &zip2);
+        let sum2 = hex::encode(Sha256::digest(&bytes2));
+        http.route("https://dl.test/GNDrive-2.0.0-macos.zip", 200, bytes2);
+        http.route(
+            "https://dl.test/GNDrive-2.0.0-macos.zip.sha256",
+            200,
+            format!("{sum2}  GNDrive-2.0.0-macos.zip\n"),
+        );
+        let e = update_app(&opts, &installed).unwrap_err();
+        assert!(e.to_string().contains("not the GN Drive app"), "{e}");
+        assert_eq!(
+            fs::read_to_string(installed.join("Contents/Resources/build")).unwrap(),
+            "1.0.0"
+        );
+        assert!(fs::read_dir(&apps).unwrap().all(|e| {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            !name.starts_with(".GNDrive-update-")
+        }));
     }
 
     struct Env {

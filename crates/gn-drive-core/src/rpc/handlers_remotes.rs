@@ -589,15 +589,12 @@ impl Dispatcher {
     }
 
     pub(crate) fn update_apply(&self, p: &Params) -> Result<Value, RpcError> {
-        if self.bundled_app() {
-            return Err(RpcError::new(
-                "unsupported",
-                "self-update is not supported inside the app bundle",
-            )
-            .with_data(json!({"reason": "bundled_app"})));
-        }
         let opts = self.update_options(p, true)?;
-        let r = self_update::update(&opts).map_err(|e| map_error(&e))?;
+        let r = match self.bundled_app() {
+            Some(bundle) => self_update::update_app(&opts, &bundle),
+            None => self_update::update(&opts),
+        }
+        .map_err(|e| map_error(&e))?;
         Ok(json!({
             "updated": r.updated,
             "oldVersion": r.old_version,
@@ -620,6 +617,12 @@ mod tests {
     use crate::rpc::oauth::testing::{FakeSpawner, Script, TOKEN_OUTPUT, URL_OUTPUT};
     use crate::self_update::{HttpFetcher, HttpResponse};
     use parking_lot::Mutex;
+    #[cfg(target_os = "macos")]
+    use sha2::{Digest, Sha256};
+    #[cfg(target_os = "macos")]
+    use std::collections::HashMap;
+    #[cfg(target_os = "macos")]
+    use std::process::Command;
     use std::time::Duration;
 
     struct Fx {
@@ -1523,7 +1526,7 @@ mod tests {
         assert_eq!(e.code, "update_failed");
         assert!(e.message.contains("500"));
         let (f, _) = update_fx(200, r#"{"tag_name":"v1.0.0","assets":[]}"#);
-        if !f.d.bundled_app() {
+        if f.d.bundled_app().is_none() {
             assert_eq!(
                 err(f.d.handle("update.apply", json!({}))).code,
                 "already_up_to_date"
@@ -1534,5 +1537,140 @@ mod tests {
                 "no_matching_asset"
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    struct RouteHttp {
+        routes: Mutex<HashMap<String, (i32, Vec<u8>)>>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl RouteHttp {
+        fn route(&self, url: &str, status: i32, body: impl Into<Vec<u8>>) {
+            self.routes.lock().insert(url.into(), (status, body.into()));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl HttpFetcher for RouteHttp {
+        fn get(
+            &self,
+            url: &str,
+            _h: &[(String, String)],
+            _t: Duration,
+        ) -> Result<HttpResponse, String> {
+            match self.routes.lock().get(url) {
+                Some((status, body)) => Ok(HttpResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                None => Err(format!("no route {url}")),
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn signed_app(dir: &std::path::Path, version: &str) -> std::path::PathBuf {
+        let app = dir.join("GNDrive.app");
+        let macos = app.join("Contents/MacOS");
+        let resources = app.join("Contents/Resources");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::copy("/usr/bin/true", macos.join("GNDrive")).unwrap();
+        std::fs::write(resources.join("build"), version).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.gndrive.app</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
+</dict></plist>
+"#
+            ),
+        )
+        .unwrap();
+        let out = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", app.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "codesign failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        app
+    }
+
+    /// Regression: update.apply inside a `.app` bundle used to answer
+    /// `unsupported`; it now downloads and swaps the whole bundle.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn update_apply_inside_app_bundle_installs_the_new_bundle() {
+        let f = fx();
+        let root = tempfile::tempdir().unwrap();
+        let apps = root.path().join("Applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let installed = signed_app(&apps, "1.0.0");
+        let build = root.path().join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        let fresh = signed_app(&build, "2.0.0");
+        let zip_path = root.path().join("GNDrive-2.0.0-macos.zip");
+        let out = Command::new("/usr/bin/ditto")
+            .args([
+                "-c",
+                "-k",
+                "--sequesterRsrc",
+                "--keepParent",
+                fresh.to_str().unwrap(),
+                zip_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let bytes = std::fs::read(&zip_path).unwrap();
+        let sum = hex::encode(Sha256::digest(&bytes));
+
+        let http = Arc::new(RouteHttp {
+            routes: Mutex::new(HashMap::new()),
+        });
+        http.route(
+            "https://api.test/repos/gnasdev/gn-drive/releases/latest",
+            200,
+            json!({
+                "tag_name": "v2.0.0",
+                "assets": [
+                    {"name":"GNDrive-2.0.0-macos.zip",
+                     "browser_download_url":"https://dl.test/GNDrive-2.0.0-macos.zip"},
+                    {"name":"GNDrive-2.0.0-macos.zip.sha256",
+                     "browser_download_url":"https://dl.test/GNDrive-2.0.0-macos.zip.sha256"}
+                ]
+            })
+            .to_string(),
+        );
+        http.route("https://dl.test/GNDrive-2.0.0-macos.zip", 200, bytes);
+        http.route(
+            "https://dl.test/GNDrive-2.0.0-macos.zip.sha256",
+            200,
+            format!("{sum}  GNDrive-2.0.0-macos.zip\n"),
+        );
+        f.d.set_update_fetcher(http);
+        f.d.set_update_api_base(Some("https://api.test".into()));
+        f.d.set_update_app_bundle(Some(installed.clone()));
+
+        let r = f.d.handle("update.apply", json!({})).unwrap();
+        assert_eq!(r["updated"], true);
+        assert_eq!(r["oldVersion"], "1.0.0");
+        assert_eq!(r["newVersion"], "2.0.0");
+        assert_eq!(r["binaryPath"], installed.to_string_lossy().as_ref());
+        assert_eq!(r["restartHint"], crate::self_update::APP_RESTART_HINT);
+        assert_eq!(
+            std::fs::read_to_string(installed.join("Contents/Resources/build")).unwrap(),
+            "2.0.0"
+        );
+        assert!(std::fs::read_dir(&apps).unwrap().all(|e| {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            !name.starts_with(".GNDrive-update-")
+        }));
     }
 }

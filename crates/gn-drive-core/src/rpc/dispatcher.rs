@@ -24,7 +24,7 @@ use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 type Res = Result<Value, RpcError>;
@@ -131,6 +131,7 @@ pub struct Dispatcher {
     launchd: Mutex<Arc<LaunchdService>>,
     update_fetcher: Mutex<Arc<dyn HttpFetcher>>,
     update_api_base: Mutex<Option<String>>,
+    update_app_bundle: Mutex<Option<PathBuf>>,
 }
 
 impl Dispatcher {
@@ -151,6 +152,7 @@ impl Dispatcher {
             launchd: Mutex::new(Arc::new(LaunchdService::new())),
             update_fetcher: Mutex::new(Arc::new(UreqFetcher)),
             update_api_base: Mutex::new(None),
+            update_app_bundle: Mutex::new(None),
         }
     }
 
@@ -203,6 +205,9 @@ impl Dispatcher {
     }
     pub fn set_update_api_base(&self, base: Option<String>) {
         *self.update_api_base.lock() = base;
+    }
+    pub fn set_update_app_bundle(&self, path: Option<PathBuf>) {
+        *self.update_app_bundle.lock() = path;
     }
     pub fn set_oauth_spawner(&self, s: Arc<dyn OAuthSpawner>) {
         *self.oauth_spawner.lock() = Some(s);
@@ -1385,14 +1390,12 @@ impl Dispatcher {
         self.update_api_base.lock().clone()
     }
 
-    /// True when running from inside a macOS `.app` bundle.
-    pub(crate) fn bundled_app(&self) -> bool {
-        std::env::current_exe()
-            .map(|p| {
-                p.ancestors()
-                    .any(|a| a.extension().is_some_and(|e| e == "app"))
-            })
-            .unwrap_or(false)
+    /// The `.app` bundle being updated, when an update runs inside one.
+    pub(crate) fn bundled_app(&self) -> Option<PathBuf> {
+        if let Some(path) = self.update_app_bundle.lock().clone() {
+            return Some(path);
+        }
+        crate::self_update::current_app_bundle()
     }
 
     // ---- parsing -------------------------------------------------------

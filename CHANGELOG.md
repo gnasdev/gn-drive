@@ -2,6 +2,14 @@
 
 All notable changes to GN Drive will be documented in this file.
 
+## [v0.7.4] - 2026-12-28
+
+For users: [docs/releases/0.7.4.md](docs/releases/0.7.4.md).
+
+- In the macOS app, Apply update now downloads, verifies and swaps the whole `GNDrive.app` bundle instead of answering "unsupported"; quit and reopen GN Drive to use the new version.
+- `gn-drive self-update` inside the app bundle updates the app the same way.
+- People on 0.7.3 or older must download 0.7.4 by hand once, because those builds do not contain the fix.
+
 ## [v0.7.3] - 2026-12-28
 
 For users: [docs/releases/0.7.3.md](docs/releases/0.7.3.md).
