@@ -2,6 +2,12 @@
 
 All notable changes to GN Drive will be documented in this file.
 
+## [v0.7.3] - 2026-12-28
+
+For users: [docs/releases/0.7.3.md](docs/releases/0.7.3.md).
+
+- In the window, the Logs tab no longer builds the clipboard text on every frame; it does so only when Copy is clicked, keeping the window lighter while logs are shown.
+
 ## [v0.7.2] - unreleased
 
 For users: [docs/releases/0.7.2.md](docs/releases/0.7.2.md).
