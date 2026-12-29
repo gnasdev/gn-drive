@@ -359,6 +359,7 @@ pub(crate) fn flow_rail(
                 });
             let entity = cx.entity();
             let menu_id = flow.id.clone();
+            let row_label = tip.clone();
             let host = tip_on(
                 div().id(SharedString::from(format!("flow-tip-{}", flow.id))),
                 tip,
@@ -369,6 +370,8 @@ pub(crate) fn flow_rail(
                 .rounded(theme.radius)
                 .tab_index(0)
                 .focus_visible(|style| style.bg(theme.selected))
+                .role(gpui::Role::Button)
+                .accessibility_label(row_label)
                 .child(content)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick_flow(id.clone(), cx);
@@ -1178,6 +1181,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         let progress = progresses.get(&edge.id).map(|item| item.as_ref());
         let ranked = ranked_map.get(&edge.id).map(|order| order.as_slice());
         let id = edge.id.clone();
+        let edge_name = connection_sentence(this, edge);
         let card = edge_card(edge, progress, selected, mode);
         stacked.push((
             CanvasLayer::EdgeLabels,
@@ -1193,6 +1197,8 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                 .child(card)
                 .map(|chip| tip_on(chip, chip_tip(&edge.action), None))
                 .tab_index(0)
+                .role(gpui::Role::Button)
+                .aria_label(edge_name)
                 .rounded(theme.radius_lg)
                 .focus_visible(|style| style.bg(theme.selected))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -1266,6 +1272,7 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         );
         // The card may shorten the path. The tooltip keeps every line whole.
         let tip = format!("{}\n{}\n{full_path}", copy.title, copy.place);
+        let node_label = format!("{} — {}", copy.title, full_path);
         let selected = *selected;
         let mode = *mode;
         let rect = *rect;
@@ -1284,6 +1291,8 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
             .cursor_pointer()
             .hover(|style| style.border_color(theme.accent_hover))
             .tab_index(0)
+            .role(gpui::Role::Button)
+            .aria_label(node_label)
             .focus_visible(|style| style.border_color(theme.accent).border_2())
             .on_mouse_down(MouseButton::Left, {
                 let id = id.clone();
@@ -1336,6 +1345,9 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
         if !this.selected_running() {
             let from = node.id.clone();
             let handle = graph::NODE_HANDLE;
+            let connect_tip = t(
+                "Drag onto another folder to connect, or click here and then click the other folder",
+            );
             card = card.child(
                 div()
                     .id(SharedString::from(format!("connect-{}", node.id)))
@@ -1350,13 +1362,10 @@ fn canvas_pane(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Any
                     .border_color(theme.border)
                     .cursor_pointer()
                     .tab_index(0)
+                    .role(gpui::Role::Button)
+                    .aria_label(connect_tip)
                     .focus_visible(|style| style.border_color(theme.accent).bg(theme.accent))
-                    .tooltip(|window, cx| {
-                        Tooltip::new(
-                            t("Drag onto another folder to connect, or click here and then click the other folder"),
-                        )
-                        .build(window, cx)
-                    })
+                    .tooltip(move |window, cx| Tooltip::new(connect_tip).build(window, cx))
                     .hover(|style| style.border_color(theme.accent).bg(theme.accent))
                     .on_mouse_down(MouseButton::Left, {
                         let from = from.clone();
@@ -2198,38 +2207,26 @@ fn empty_inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) ->
             cx.listener(|this, _, _, cx| this.add_node(cx)),
         )
     };
-    div()
-        .w_full()
+    let detail = format!(
+        "{hint} {}", // i18n:off Layout only; both sentences are translated.
+        t("Flow settings holds the name and the schedule.")
+    );
+    let actions = div()
         .flex()
-        .flex_col()
-        .gap_3()
-        .py_2()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(prose(hint))
-        .child(prose(t("Flow settings holds the name and the schedule.")))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(add)
-                .child(tip_button(
-                    "ins-flow-settings",
-                    "settings",
-                    t("Flow settings"),
-                    t("Edit this flow's name, schedule, and delete action"),
-                    None,
-                    Look::Quiet,
-                    cx.listener(|this, _, _, cx| this.pick_selection(Selection::Flow, cx)),
-                )),
-        )
-        .into_any_element()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(add)
+        .child(tip_button(
+            "ins-flow-settings",
+            "settings",
+            t("Flow settings"),
+            t("Edit this flow's name, schedule, and delete action"),
+            None,
+            Look::Quiet,
+            cx.listener(|this, _, _, cx| this.pick_selection(Selection::Flow, cx)),
+        ));
+    states::empty_block(title, detail, actions.into_any_element())
 }
 
 fn flow_inspector(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElement {
@@ -2655,12 +2652,17 @@ fn edge_link(
         .unwrap_or_default();
     let id = edge_id.to_string();
     let help = action_help(&action);
+    let link_label = format!("{label}. {help}"); // i18n:off Layout only.
     tip_on(
         div().id(SharedString::from(format!("edge-link-{edge_id}"))),
         format!("{label}\n{help}"),
         None,
     )
     .on_click(cx.listener(move |this, _, _, cx| this.select_edge(id.clone(), cx)))
+    .tab_index(0)
+    .role(gpui::Role::Button)
+    .aria_label(link_label)
+    .focus_visible(|style| style.bg(theme.selected))
     .flex()
     .items_center()
     .gap_2()

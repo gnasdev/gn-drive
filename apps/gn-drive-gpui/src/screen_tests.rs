@@ -14,7 +14,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext, prelude::*};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Script {
@@ -223,6 +223,17 @@ impl Screen<'_> {
         self.script.lock().unwrap().queued.push_back(frame);
         self.settle();
     }
+
+    /// The accessibility tree of the last drawn frame, after screen-reader activation.
+    fn a11y_tree(&mut self) -> Value {
+        self.cx.simulate_accessibility_activation();
+        self.cx.update(|window, cx| window.draw(cx).clear(cx));
+        let json = self
+            .cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("accessibility tree");
+        serde_json::from_str(&json).expect("valid accessibility tree")
+    }
 }
 
 #[gpui::test]
@@ -277,6 +288,151 @@ fn a_failed_first_load_says_so_and_retry_recovers(cx: &mut TestAppContext) {
         w.reload(cx);
     });
     assert!(s.read(|w| w.snapshot.is_some() && w.load_error.is_none()));
+}
+
+#[gpui::test]
+fn a_failed_service_catalog_is_retryable(cx: &mut TestAppContext) {
+    let mut s = window(cx, |script| {
+        script.fail.insert(
+            "remotes.providers".into(),
+            json!({"code": "internal", "message": "catalog failed"}),
+        );
+    });
+    s.unlock("drive1234");
+    s.quiet();
+    assert!(s.read(|w| w.providers_error.is_some() && !w.providers_loaded));
+    assert!(s.read(|w| w.providers.is_empty()));
+
+    s.heal("remotes.providers");
+    s.act(|w, _, cx| {
+        w.open_add_remote(cx);
+        w.retry_providers(cx);
+    });
+    s.quiet();
+    assert!(s.read(|w| w.providers_error.is_none() && w.providers_loaded));
+    assert!(s.read(|w| !w.providers.is_empty()));
+}
+
+#[gpui::test]
+fn an_empty_service_catalog_finishes_loading(cx: &mut TestAppContext) {
+    let mut s = window(cx, |script| {
+        script
+            .answer
+            .insert("remotes.providers".into(), json!({"providers": []}));
+    });
+    s.unlock("drive1234");
+    s.quiet();
+    assert!(s.read(|w| w.providers_error.is_none() && w.providers_loaded));
+    assert!(s.read(|w| w.providers.is_empty()));
+}
+
+#[gpui::test]
+fn silent_reads_become_retryable_errors_instead_of_endless_skeletons(cx: &mut TestAppContext) {
+    let mut s = window(cx, |script| {
+        script.silent.insert("state.snapshot".into());
+    });
+    assert!(s.read(|w| w.snapshot_pending));
+    s.act(|w, _, cx| {
+        for (sent, _) in w.pending.values_mut() {
+            *sent = Instant::now() - crate::REQUEST_TIMEOUT - Duration::from_secs(1);
+        }
+        w.pump(cx);
+    });
+    assert!(s.read(|w| !w.snapshot_pending && w.load_error.is_some()));
+    s.script.lock().unwrap().silent.clear();
+    s.act(|w, _, cx| {
+        w.load_error = None;
+        w.reload(cx);
+    });
+    s.quiet();
+    assert!(s.read(|w| w.snapshot.is_some() && w.load_error.is_none()));
+
+    // The same timeout path clears every other outstanding loading flag.
+    s.script.lock().unwrap().silent.insert("fs.list".into());
+    s.script
+        .lock()
+        .unwrap()
+        .silent
+        .insert("remotes.providers".into());
+    s.script.lock().unwrap().silent.insert("doctor".into());
+    s.act(|w, _, cx| {
+        w.providers.clear();
+        w.providers_loaded = false;
+        w.providers_error = None;
+        w.browse_loading = true;
+        w.browse_error = None;
+        w.settings_error = None;
+        let old = Instant::now() - crate::REQUEST_TIMEOUT - Duration::from_secs(1);
+        w.pending.insert(9001, (old, crate::Pending::FsList));
+        w.pending.insert(9002, (old, crate::Pending::Providers));
+        w.pending.insert(9003, (old, crate::Pending::Doctor));
+        w.pump(cx);
+    });
+    assert!(s.read(|w| !w.browse_loading && w.browse_error.is_some()));
+    assert!(s.read(|w| w.providers_error.is_some()));
+    assert!(s.read(|w| w.settings_error.is_some()));
+}
+
+#[gpui::test]
+fn reduced_motion_rests_the_loading_marks(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let s = window(cx, |script| {
+        script.silent.insert("state.snapshot".into());
+    });
+    // The starting screen shows a spinner and skeleton rows; neither may
+    // schedule animation frames when reduce motion is on.
+    s.cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(
+        s.cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "the loading placeholders stay still under reduced motion"
+    );
+}
+
+#[gpui::test]
+fn assistive_tech_can_name_the_workspace_controls(cx: &mut TestAppContext) {
+    let mut s = unlocked(cx);
+    let flow_title = s.read(|w| w.flows()[0].title());
+    let node = s.read(|w| {
+        let node = &w.graph.as_ref().unwrap().nodes[0];
+        (node.title(), node.path.clone())
+    });
+    let tree = s.a11y_tree();
+    let nodes = tree["nodes"].as_object().expect("nodes");
+    let mut buttons = Vec::new();
+    let mut labels = Vec::new();
+    for node in nodes.values() {
+        let aria = &node["aria"];
+        let Some(label) = aria["label"].as_str() else {
+            continue;
+        };
+        labels.push(label.to_string());
+        if aria["role"] == "Button" {
+            assert!(
+                !label.trim().is_empty(),
+                "every button needs a name: {node}"
+            );
+            buttons.push(label.to_string());
+        }
+    }
+    assert!(
+        labels.iter().any(|label| label.contains(&flow_title)),
+        "flow row is named: {labels:?}"
+    );
+    assert!(
+        buttons
+            .iter()
+            .any(|label| label.contains(&node.0) && label.contains(&node.1)),
+        "node card is named: {buttons:?}"
+    );
+    assert!(
+        buttons
+            .iter()
+            .any(|label| label.contains("another folder to connect")),
+        "connect handle is named: {buttons:?}"
+    );
 }
 
 #[gpui::test]
@@ -761,7 +917,9 @@ fn a_typed_folder_path_is_chosen_without_pressing_go(cx: &mut TestAppContext) {
     let mut s = unlocked(cx);
     let node = s.read(|w| w.graph.as_ref().unwrap().nodes[0].id.clone());
     let opened = node.clone();
-    s.act(move |w, _, cx| w.open_browse(BrowseTarget::NodePath(opened), "gdrive:/Photos".into(), cx));
+    s.act(move |w, _, cx| {
+        w.open_browse(BrowseTarget::NodePath(opened), "gdrive:/Photos".into(), cx)
+    });
     s.act(|w, _, cx| {
         w.browse_input
             .update(cx, |input, cx| input.set_text("gdrive:/Typed", cx));

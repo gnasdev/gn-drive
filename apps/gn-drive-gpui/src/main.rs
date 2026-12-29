@@ -527,6 +527,10 @@ pub(crate) struct GnDriveWindow {
     pub(crate) new_flow_input: Entity<TextInput>,
 
     pub(crate) providers: Vec<Provider>,
+    /// True after the service catalog has answered, even with no entries.
+    pub(crate) providers_loaded: bool,
+    /// The failure that kept the service catalog from loading, as display text.
+    pub(crate) providers_error: Option<String>,
     pub(crate) provider_rclone: String,
     pub(crate) add_name_input: Entity<TextInput>,
     pub(crate) add_provider: Option<String>,
@@ -998,6 +1002,8 @@ impl GnDriveWindow {
             started_run: None,
             new_flow_input,
             providers: Vec::new(),
+            providers_loaded: false,
+            providers_error: None,
             provider_rclone: String::new(),
             add_name_input,
             add_provider: None,
@@ -1350,9 +1356,17 @@ impl GnDriveWindow {
     }
 
     pub(crate) fn load_providers(&mut self, cx: &mut Context<Self>) {
-        if self.providers.is_empty() {
+        if !self.providers_loaded && self.providers_error.is_none() {
             self.send("remotes.providers", json!({}), Pending::Providers, cx);
         }
+    }
+
+    /// Ask for the service catalog again after a failure.
+    pub(crate) fn retry_providers(&mut self, cx: &mut Context<Self>) {
+        self.providers_loaded = false;
+        self.providers_error = None;
+        self.send("remotes.providers", json!({}), Pending::Providers, cx);
+        cx.notify();
     }
 
     pub(crate) fn notice(&self, severity: Severity, text: &str, cx: &mut Context<Self>) {
@@ -1505,6 +1519,21 @@ impl GnDriveWindow {
                     Pending::Logs => {
                         self.logs_error = Some(t("Loading the log timed out.").into());
                         self.logs_error_code = Some("timeout".into());
+                    }
+                    Pending::Snapshot => {
+                        self.snapshot_pending = false;
+                        self.load_error = Some(t("Loading your flows timed out.").into());
+                    }
+                    Pending::Providers => {
+                        self.providers_error =
+                            Some(t("Loading the list of cloud services timed out.").into());
+                    }
+                    Pending::FsList => {
+                        self.browse_loading = false;
+                        self.browse_error = Some(t("Opening the folder timed out.").into());
+                    }
+                    Pending::Doctor | Pending::Health | Pending::ServiceStatus => {
+                        self.settings_error = Some(t("Loading this information timed out.").into());
                     }
                     Pending::SaveFlow { .. } => self.layout_saving = false,
                     _ => {}
@@ -1989,11 +2018,11 @@ impl GnDriveWindow {
                 self.settings_error = Some(format::explain(&error.code, &error.message).display());
             }
             Pending::Providers => {
-                self.notice(
-                    Severity::Warning,
-                    &format::explain(&error.code, &error.message).display(),
-                    cx,
-                );
+                let text = format::explain(&error.code, &error.message).display();
+                self.providers_error = Some(text.clone());
+                if self.overlay != Overlay::AddRemote {
+                    self.notice(Severity::Warning, &text, cx);
+                }
             }
             Pending::FsList => {
                 self.browse_loading = false;
@@ -2021,9 +2050,17 @@ impl GnDriveWindow {
                 }
             }
             Pending::Providers => {
-                if let Ok(response) = serde_json::from_value::<ProvidersResponse>(result.clone()) {
-                    self.provider_rclone = response.rclone_version;
-                    self.providers = response.providers;
+                self.providers_loaded = true;
+                match serde_json::from_value::<ProvidersResponse>(result.clone()) {
+                    Ok(response) => {
+                        self.provider_rclone = response.rclone_version;
+                        self.providers = response.providers;
+                        self.providers_error = None;
+                    }
+                    Err(_) => {
+                        self.providers_error =
+                            Some(t("The list of cloud services could not be read.").into());
+                    }
                 }
             }
             Pending::SaveFlow { then_run, quiet } => {

@@ -662,6 +662,10 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("Light / Dark", "Sáng / Tối"),
     ("Listing the folder", "Đang liệt kê thư mục"),
     ("Load run history again", "Tải lại lịch sử chạy"),
+    (
+        "Load the cloud services again",
+        "Tải lại danh sách dịch vụ đám mây",
+    ),
     ("Load the log again", "Tải lại nhật ký"),
     ("Load the newest log lines", "Tải các dòng nhật ký mới nhất"),
     ("Load this information again", "Tải lại thông tin này"),
@@ -681,8 +685,20 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Đang tải danh sách dịch vụ đám mây…",
     ),
     (
+        "Loading the list of cloud services timed out.",
+        "Tải danh sách dịch vụ đám mây quá thời gian chờ.",
+    ),
+    (
         "Loading the log timed out.",
         "Tải nhật ký quá thời gian chờ.",
+    ),
+    (
+        "Loading this information timed out.",
+        "Tải thông tin này quá thời gian chờ.",
+    ),
+    (
+        "Loading your flows timed out.",
+        "Tải danh sách flow quá thời gian chờ.",
     ),
     (
         "Local only. Nothing is sent anywhere.",
@@ -828,6 +844,7 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Open the folder “{label_text}”",
         "Mở thư mục “{label_text}”",
     ),
+    ("Open this folder again", "Mở lại thư mục này"),
     (
         "Open the link, sign in with your account in the browser, and approve access. GN Drive never sees your password. This window updates when you are done.",
         "Mở link, đăng nhập tài khoản trong trình duyệt và cho phép truy cập. GN Drive không bao giờ thấy mật khẩu của bạn. Cửa sổ này tự cập nhật khi xong.",
@@ -849,6 +866,10 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Mở {title}. {subtitle}. Bấm chuột phải để Chạy, Dừng và Xoá.",
     ),
     ("Opening folder…", "Đang mở thư mục…"),
+    (
+        "Opening the folder timed out.",
+        "Mở thư mục quá thời gian chờ.",
+    ),
     ("Order by", "Thứ tự chép"),
     ("Parallel transfers", "Số file song song"),
     ("Passed", "Đạt"),
@@ -1354,6 +1375,10 @@ pub(crate) const VI: &[(&str, &str)] = &[
     (
         "The history reply could not be read.",
         "Không đọc được lịch sử.",
+    ),
+    (
+        "The list of cloud services could not be read.",
+        "Không đọc được danh sách dịch vụ đám mây.",
     ),
     (
         "The log reply could not be read.",

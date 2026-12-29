@@ -308,10 +308,31 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
         )))
         .child(label(t("Service")));
 
-    if this.providers.is_empty() {
+    if this.providers.is_empty() && this.providers_error.is_some() {
+        let error = this.providers_error.clone().unwrap_or_default();
+        let (sentence, code) = states::error_parts(&error);
+        body = body.child(states::error_block(
+            "add-remote-error",
+            sentence,
+            states::details_tip(&code, &error),
+            tip_button(
+                "add-remote-retry",
+                "refresh",
+                t("Retry"),
+                t("Load the cloud services again"),
+                None,
+                Look::Primary,
+                cx.listener(|this, _, _, cx| this.retry_providers(cx)),
+            ),
+        ));
+    } else if this.providers.is_empty() && !this.providers_loaded {
         body = body
             .child(working(t("Loading the list of cloud services…")))
             .child(states::loading_block("add-remote-skeleton", 5));
+    } else if this.providers.is_empty() {
+        body = body.child(note(t(
+            "No cloud services are available right now. Close this window and try again.",
+        )));
     } else {
         body = body.child(
             div()
@@ -386,6 +407,8 @@ fn add_remote(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Cont
             );
             let item = ListItem::new(SharedString::from(format!("provider-{}", provider.name)))
                 .selected(selected)
+                .role(gpui::Role::Button)
+                .accessibility_label(tip.clone())
                 .child(row)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.pick_provider(&kind, window, cx);
@@ -678,7 +701,22 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
                 .child(states::loading_block("browse-skeleton", 6)),
         );
     } else if let Some(error) = this.browse_error.clone() {
-        list = list.child(div().p_2().child(error_line(error)));
+        let (sentence, code) = states::error_parts(&error);
+        let path = this.browse_path.clone();
+        list = list.child(div().p_2().child(states::error_block(
+            "browse-error",
+            sentence,
+            states::details_tip(&code, &error),
+            tip_button(
+                "browse-retry",
+                "refresh",
+                t("Retry"),
+                t("Open this folder again"),
+                None,
+                Look::Primary,
+                cx.listener(move |this, _, _, cx| this.load_folder(path.clone(), cx)),
+            ),
+        )));
     } else if this.browse_entries.is_empty() {
         list = list.child(note(t(
             "This folder is empty. Press “Choose this folder” to use it, or go up to pick another.",
@@ -706,6 +744,8 @@ fn browse(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Content 
             if entry.is_dir {
                 let target = this.browse_dir(entry);
                 let item = ListItem::new(("browse-entry", index))
+                    .role(gpui::Role::Button)
+                    .accessibility_label(label_text.clone())
                     .child(row)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.load_folder(target.clone(), cx);
