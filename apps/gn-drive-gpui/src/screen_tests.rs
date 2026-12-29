@@ -676,18 +676,19 @@ fn another_machine_gets_a_view_of_its_own(cx: &mut TestAppContext) {
     assert!(s.read(|w| matches!(w.ask, Some((_, AskAction::RunThere { .. })))));
     assert!(s.read(|w| w.ask.as_ref().unwrap().0.message.contains("box")));
     assert!(s.read(|w| !w.any_running()));
-    // The flow it named is deleted there and another one takes its place: the
-    // yes is not for that one.
-    s.act(|w, _, _| {
-        let draft = w.draft.as_mut().unwrap();
-        draft.id = format!("not-{}", draft.id);
+    // The flow it named is deleted there and another one opens in its place:
+    // the yes is not for that one.
+    let asked = s.read(|w| w.selected_flow.clone().unwrap());
+    s.act(|w, _, cx| {
+        let mut without = w.snapshot.clone().unwrap();
+        without
+            .flows
+            .retain(|flow| Some(&flow.id) != w.selected_flow.as_ref());
+        w.apply_snapshot(without, cx);
     });
+    assert!(s.read(|w| w.draft.as_ref().is_some_and(|flow| flow.id != asked)));
     s.act(|w, _, cx| w.confirm_ask(cx));
     assert!(s.read(|w| !w.any_running()));
-    s.act(|w, _, _| {
-        let draft = w.draft.as_mut().unwrap();
-        draft.id = draft.id.trim_start_matches("not-").to_string();
-    });
     s.keys("cmd-r");
     s.act(|w, _, cx| w.confirm_ask(cx));
     assert!(s.read(|w| w.any_running()));
