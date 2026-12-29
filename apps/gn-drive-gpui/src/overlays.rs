@@ -181,7 +181,13 @@ fn confirm(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> Option<
     let glyph = ask.confirm_icon;
     let label = ask.confirm.clone();
     let destructive = ask.destructive;
-    let title = ask.title.clone();
+    let title = match &this.machine {
+        // Nothing is confirmed without naming where it happens.
+        // i18n:off A name before a translated title.
+        Some(machine) => format!("{machine}: {}", ask.title).into(),
+        // i18n:on
+        None => ask.title.clone(),
+    };
     let body = crate::text::wrap(ask.message.clone())
         .text_sm()
         .into_any_element();

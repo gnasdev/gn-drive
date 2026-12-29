@@ -451,6 +451,12 @@ pub(crate) fn flow_rail(
                 )),
         );
 
+    let machines = div()
+        .px_2()
+        .pt_2()
+        .flex_shrink_0()
+        .child(this.machines.clone());
+
     let account_count = this.remotes().len();
     let accounts_open = this.panel == crate::Panel::Remotes;
     let settings_open = this.panel == crate::Panel::Settings;
@@ -518,6 +524,7 @@ pub(crate) fn flow_rail(
                 .font_weight(gpui::FontWeight::BOLD)
                 .child("GN Drive"),
         )
+        .child(machines)
         .child(header);
     if this.search_open {
         column = column.child(
@@ -3871,7 +3878,8 @@ mod inspector_layout_tests {
         let main = include_str!("main.rs");
         let prod = main.split("#[cfg(test)]").next().unwrap();
         assert!(prod.contains("on_window_should_close"));
-        assert!(prod.contains("minimize_to_tray"));
+        assert!(prod.contains("hides_on_close(cx)"));
+        assert!(main.contains("app_settings().minimize_to_tray"));
         assert!(prod.contains("cx.hide()"));
         assert_eq!(crate::TOAST_STAY, std::time::Duration::from_secs(4));
         assert!(prod.contains("push_notification("));

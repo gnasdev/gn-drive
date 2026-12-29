@@ -1786,4 +1786,61 @@ pub(crate) const VI: &[(&str, &str)] = &[
         "Cài đặt của bạn chưa được mã hoá: lần khoá trước chưa hoàn tất. Hãy mở khoá rồi khoá lại.",
     ),
     ("Version {version} is out", "Đã có bản {version}"),
+    (
+        "Choose the machine this window works on",
+        "Chọn máy mà cửa sổ này làm việc",
+    ),
+    ("Add Machine…", "Thêm máy…"),
+    ("Forget {machine}", "Quên {machine}"),
+    ("Add Machine", "Thêm máy"),
+    ("SSH alias or user@host", "Alias SSH hoặc user@host"),
+    (
+        "Uses your own SSH setup: config, keys, agent and known hosts. {tool} must already be installed there. Nothing is installed or copied.",
+        "Dùng đúng cấu hình SSH của bạn: config, khóa, agent và known hosts. {tool} phải có sẵn trên máy đó. Không cài hay chép gì sang.",
+    ),
+    ("Connect", "Kết nối"),
+    ("Run \"{name}\"?", "Chạy \"{name}\"?"),
+    (
+        "It syncs the folders and accounts of {machine}. The run stops if the connection does.",
+        "Flow đồng bộ thư mục và tài khoản của {machine}. Mất kết nối thì lần chạy dừng.",
+    ),
+    (
+        "Restart the background service?",
+        "Khởi động lại dịch vụ nền?",
+    ),
+    ("Stop the background service?", "Dừng dịch vụ nền?"),
+    (
+        "A scheduled run in progress is cancelled.",
+        "Lần chạy theo lịch đang dở sẽ bị hủy.",
+    ),
+    (
+        "This service signs in through the browser of {machine}. Add it in GN Drive there.",
+        "Dịch vụ này đăng nhập qua trình duyệt của {machine}. Hãy thêm nó trong GN Drive trên máy đó.",
+    ),
+    (
+        "If the connection drops, the service starts again by itself.",
+        "Nếu mất kết nối, dịch vụ tự chạy lại.",
+    ),
+    (
+        "Nothing on that machine was changed.",
+        "Không có gì trên máy đó bị thay đổi.",
+    ),
+    (
+        "A run in progress there is cancelled. The service starts again when you leave this machine.",
+        "Lần chạy đang dở trên máy đó sẽ bị hủy. Dịch vụ chạy lại khi bạn rời máy này.",
+    ),
+    (
+        "The run in progress on {machine} is cancelled, and unsaved changes are lost.",
+        "Lần chạy đang dở trên {machine} sẽ bị hủy và thay đổi chưa lưu sẽ mất.",
+    ),
+    (
+        "The unsaved changes on {machine} are lost.",
+        "Thay đổi chưa lưu trên {machine} sẽ mất.",
+    ),
+    ("Leave this machine?", "Rời máy này?"),
+    ("Leave", "Rời"),
+    (
+        "Update GN Drive on {machine} itself.",
+        "Hãy cập nhật GN Drive ngay trên {machine}.",
+    ),
 ];

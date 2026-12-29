@@ -784,9 +784,14 @@ impl Engine {
             BackendKind::Mock => Box::new(crate::mock::MockBackend::new()),
             #[cfg(feature = "core")]
             BackendKind::InProcess => Box::new(core::CoreBackend::new()),
-            BackendKind::Stdio => Box::new(stdio::StdioBackend::new()),
+            BackendKind::Stdio => Box::new(stdio::StdioBackend::new(None)),
         };
         Self::with_backend(backend)
+    }
+
+    /// The engine of another machine, over the user's own SSH.
+    pub(crate) fn on(machine: ns_ui::Machine) -> Self {
+        Self::with_backend(Box::new(stdio::StdioBackend::new(Some(machine))))
     }
 
     pub(crate) fn with_backend(backend: Box<dyn Backend>) -> Self {
