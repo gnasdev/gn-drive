@@ -673,9 +673,22 @@ fn another_machine_gets_a_view_of_its_own(cx: &mut TestAppContext) {
     s.quiet();
     // ⌘R goes to the machine on screen, and asks.
     s.keys("cmd-r");
-    assert!(s.read(|w| matches!(w.ask, Some((_, AskAction::RunThere)))));
+    assert!(s.read(|w| matches!(w.ask, Some((_, AskAction::RunThere { .. })))));
     assert!(s.read(|w| w.ask.as_ref().unwrap().0.message.contains("box")));
     assert!(s.read(|w| !w.any_running()));
+    // The flow it named is deleted there and another one takes its place: the
+    // yes is not for that one.
+    s.act(|w, _, _| {
+        let draft = w.draft.as_mut().unwrap();
+        draft.id = format!("not-{}", draft.id);
+    });
+    s.act(|w, _, cx| w.confirm_ask(cx));
+    assert!(s.read(|w| !w.any_running()));
+    s.act(|w, _, _| {
+        let draft = w.draft.as_mut().unwrap();
+        draft.id = draft.id.trim_start_matches("not-").to_string();
+    });
+    s.keys("cmd-r");
     s.act(|w, _, cx| w.confirm_ask(cx));
     assert!(s.read(|w| w.any_running()));
     assert!(here.read_with(s.cx, |w, _| !w.any_running() && w.ask.is_none()));

@@ -314,8 +314,10 @@ pub(crate) enum AskAction {
     Lock,
     /// Run a flow whose source has no files, though that empties the target.
     RunEmptySource(StartedRun),
-    /// Run the open flow on another machine.
-    RunThere,
+    /// Run this flow on another machine.
+    RunThere {
+        id: String,
+    },
     /// Stop or restart the background service of another machine.
     Service {
         method: &'static str,
@@ -2736,7 +2738,7 @@ impl GnDriveWindow {
                     confirm_icon: "play",
                     destructive: false,
                 },
-                AskAction::RunThere,
+                AskAction::RunThere { id: flow.id },
             ));
             cx.notify();
             return;
@@ -4261,11 +4263,12 @@ impl GnDriveWindow {
             }
             AskAction::Lock => self.lock_now(cx),
             AskAction::RunEmptySource(run) => self.execute_flow(run, cx),
-            AskAction::RunThere => {
-                if let Some(flow) = self.draft.clone() {
-                    self.run_flow_now(flow, cx);
-                }
-            }
+            // The open flow can change behind the question, such as when the
+            // asked one is deleted there. Only the flow that was named runs.
+            AskAction::RunThere { id } => match self.draft.clone() {
+                Some(flow) if flow.id == id => self.run_flow_now(flow, cx),
+                _ => self.notice(Severity::Warning, t("That flow is no longer there."), cx),
+            },
             AskAction::Service { method, label } => {
                 self.send(method, json!({}), Pending::ServiceAction { label }, cx);
             }

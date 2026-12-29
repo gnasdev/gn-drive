@@ -25,6 +25,9 @@ use super::{Backend, Frame, Inbox, LinkStatus, home};
 /// More than any reply. Another machine must not fill this one's memory.
 const MAX_LINE: u64 = 64 * 1024 * 1024;
 
+/// Characters kept of one line of stderr.
+const MAX_NOTE: usize = 4096;
+
 /// How long the service of another machine gets to let go of its engine.
 const SERVICE_WAIT: Duration = Duration::from_secs(20);
 
@@ -143,6 +146,10 @@ impl Backend for StdioBackend {
                     ),
                     holder: Some("service".into()),
                 });
+                return;
+            }
+            // Left meanwhile: an engine started now would belong to no window.
+            if shared.stopped.load(Ordering::SeqCst) {
                 return;
             }
             *shared.service_stops.lock().unwrap() = Some(Instant::now() + SERVICE_WAIT);
@@ -363,6 +370,7 @@ fn spawn_supervisor(shared: Arc<Shared>) {
                             continue;
                         }
                         // Keep the tail; the window can show it when startup fails.
+                        let line = line.chars().take(MAX_NOTE).collect();
                         let mut tail = shared.stderr.lock().unwrap();
                         tail.push_back(line);
                         while tail.len() > 40 {
@@ -460,7 +468,7 @@ PATH="$here:$PATH" HOME="$here" exec /bin/sh -c "$last"
 here=$(dirname "$0")
 echo "$*" >>"$here/calls"
 case "$1 $2" in
-"service stop") rm "$here/service" ;;
+"service stop") sleep 0.5; rm "$here/service" ;;
 "serve --stdio")
   if [ -f "$here/service" ]; then
     echo '{"event":"fatal","data":{"code":"instance_busy","message":"busy","holder":"service"}}'
@@ -483,7 +491,14 @@ esac
     fn an_engine_on_another_machine_says_what_is_wrong_and_ends_with_the_window() {
         let dir = std::env::temp_dir().join(format!("gnd-ssh-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, text) in [("ssh", FAKE_SSH), ("gn-drive", FAKE_ENGINE)] {
+        // The later start outlives this folder, and would then find the real
+        // `gn-drive` of whoever runs the test.
+        let nohup = "#!/bin/sh\nexit 0\n";
+        for (name, text) in [
+            ("ssh", FAKE_SSH),
+            ("gn-drive", FAKE_ENGINE),
+            ("nohup", nohup),
+        ] {
             std::fs::write(dir.join(name), text).unwrap();
             let mode = std::fs::Permissions::from_mode(0o755);
             std::fs::set_permissions(dir.join(name), mode).unwrap();
@@ -521,6 +536,22 @@ esac
         until("the goodbye", || calls().contains("app.quit"));
         assert!(calls().contains("it's $(odd)"));
         assert_eq!(there.status(), LinkStatus::Stopped);
+
+        // Leaving while the service is still being stopped: no engine is
+        // started there for a window that is gone.
+        std::fs::write(dir.join("service"), "").unwrap();
+        let left = StdioBackend::new(machine("box"));
+        until("the busy engine", || {
+            matches!(left.status(), LinkStatus::Fatal { .. })
+        });
+        let serves = || calls().matches("serve --stdio").count();
+        let before = serves();
+        left.stop_service();
+        left.shutdown();
+        until("the service", || !dir.join("service").exists());
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(serves(), before);
+        assert_eq!(left.status(), LinkStatus::Stopped);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

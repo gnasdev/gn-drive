@@ -5636,7 +5636,7 @@ dependencies = [
 [[package]]
 name = "ns-ui"
 version = "0.1.0"
-source = "git+https://github.com/ngosangns/ns-gpui?rev=766c24170771b35f02c36377e02f19bb5837774d#766c24170771b35f02c36377e02f19bb5837774d"
+source = "git+https://github.com/ngosangns/ns-gpui?rev=2abd7e3943c35407523506cfc1436db4c3811c3c#2abd7e3943c35407523506cfc1436db4c3811c3c"
 dependencies = [
  "anstream",
  "anyhow",
