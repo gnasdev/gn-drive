@@ -5,7 +5,7 @@
 //! as the Swift implementation.
 
 use parking_lot::Mutex;
-use rusqlite::types::{ToSqlOutput, Value, ValueRef};
+use rusqlite::types::{Assign, Null, ValueRef};
 use rusqlite::{Connection, ToSql, params_from_iter};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -108,14 +108,14 @@ impl From<bool> for SqlValue {
 }
 
 impl ToSql for SqlValue {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(match self {
-            SqlValue::Null => ToSqlOutput::Owned(Value::Null),
-            SqlValue::Int(i) => ToSqlOutput::Owned(Value::Integer(*i)),
-            SqlValue::Double(d) => ToSqlOutput::Owned(Value::Real(*d)),
-            SqlValue::Text(s) => ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes())),
-            SqlValue::Blob(b) => ToSqlOutput::Borrowed(ValueRef::Blob(b)),
-        })
+    fn to_sql(&self, a: Assign<'_>) -> rusqlite::Result<()> {
+        match self {
+            SqlValue::Null => Null.to_sql(a),
+            SqlValue::Int(i) => i.to_sql(a),
+            SqlValue::Double(d) => d.to_sql(a),
+            SqlValue::Text(s) => s.to_sql(a),
+            SqlValue::Blob(b) => b.to_sql(a),
+        }
     }
 }
 
@@ -335,6 +335,21 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn empty_text_and_blob_stay_distinct_from_null() {
+        let (_d, db) = open_tmp();
+        db.exec("CREATE TABLE t (a TEXT NOT NULL, b BLOB NOT NULL)", &[])
+            .unwrap();
+        db.exec(
+            "INSERT INTO t VALUES (?,?)",
+            &[SqlValue::Text(String::new()), SqlValue::Blob(Vec::new())],
+        )
+        .unwrap();
+        let row = db.query_row("SELECT a, b FROM t", &[]).unwrap().unwrap();
+        assert_eq!(row[0], SqlValue::Text(String::new()));
+        assert_eq!(row[1], SqlValue::Blob(Vec::new()));
     }
 
     #[test]
