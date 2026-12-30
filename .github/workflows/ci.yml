@@ -39,7 +39,7 @@ jobs:
       rust: ${{ steps.parts.outputs.rust }}
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -70,7 +70,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Show toolchain
         run: |
@@ -105,7 +105,7 @@ jobs:
         run: scripts/verify-app-zip.sh "GNDrive-$VERSION-macos.zip"
 
       - name: Upload app
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GNDrive-${{ env.VERSION }}-macos-${{ github.event.pull_request.head.sha || github.sha }}
           path: GNDrive-${{ env.VERSION }}-macos.zip
@@ -124,7 +124,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Pin the toolchain
         run: |
@@ -172,7 +172,7 @@ jobs:
 
       - name: Upload app
         if: env.HAS_NS_GPUI == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GNDrive-rust-${{ github.event.pull_request.head.sha || github.sha }}
           path: GNDrive-rust-ci.zip
