@@ -2,6 +2,10 @@
 
 All notable changes to GN Drive will be documented in this file.
 
+## Unreleased
+
+- The window works on your other machines. Pick one at the top of the flow list to edit, run and stop its flows through your own SSH setup and the `gn-drive` installed on it. Nothing is installed, no port is opened, and an unknown host key is refused. This Mac's own syncs keep running.
+
 ## [v0.7.4] - 2026-12-28
 
 For users: [docs/releases/0.7.4.md](docs/releases/0.7.4.md).

@@ -73,6 +73,18 @@ Run `gn-drive <subcommand> --help` for flags.
 
 The background service cannot ask for a master password. While one is set, `service install` refuses, and an installed service exits at start and says GN Drive is locked. Keep the GN Drive window open to run schedules, or remove the master password. Do not put the password in an environment variable or a LaunchAgent: it would sit there in plain text.
 
+## Other machines
+
+The picker at the top of the sidebar says which machine the window works on. It always starts on This Mac. **Add Machine…** takes an SSH alias or `user@host` and offers the aliases of `~/.ssh/config`.
+
+- It runs `/usr/bin/ssh` with your own config, keys, agent and known hosts. `ssh <machine>` must already work in Terminal without a password prompt, and its host key must be known: an unknown or changed key is refused, never accepted for you.
+- `gn-drive` 0.7.4 or newer must be installed there. A missing or older one is refused with a message; nothing is installed or copied.
+- There is no server, no open port and no stored password. The list of names is `~/Library/Application Support/ns-apps/machines.json`, shared by Hearth, Synca, Promptscope and GN Drive.
+- The engine runs on that machine (`gn-drive serve --stdio`), with its own flows, accounts, schedules and history. You can edit and run flows, watch and stop runs, and lock or unlock it. Every question names the machine, and a run asks first.
+- The engine there ends when you leave, quit, or lose the connection, and a run in progress stops with it. For syncs that must go on, use a schedule and the background service there.
+- If the background service there holds the engine, the window offers to stop it. The service starts again when you leave, also after a dropped connection.
+- Accounts that sign in through a browser are added in GN Drive on that machine. This Mac's own schedules and syncs keep running meanwhile.
+
 ## Configuration
 
 `~/.config/gn-drive/` (override with `GN_DRIVE_CONFIG_DIR`):

@@ -43,7 +43,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _, notification::Notification, spinner::Spinner,
     status_bar::StatusBar,
 };
-use ns_ui::{Ask, CompactPane, Tone};
+use ns_ui::{Ask, CompactPane, Machine, Tone};
 
 use crate::field::{InputEvent, TextInput};
 use crate::palette::theme;
@@ -314,6 +314,19 @@ pub(crate) enum AskAction {
     Lock,
     /// Run a flow whose source has no files, though that empties the target.
     RunEmptySource(StartedRun),
+    /// Run this flow on another machine.
+    RunThere {
+        id: String,
+    },
+    /// Stop or restart the background service of another machine.
+    Service {
+        method: &'static str,
+        label: &'static str,
+    },
+    /// Stop the service that holds the other machine's engine, to open it here.
+    TakeOver,
+    /// Go to another machine though this one's engine is busy.
+    OpenMachine(Option<Machine>),
 }
 
 /// A run started by hand in this window. A scheduled one is never in here, so
@@ -429,6 +442,9 @@ const LAYOUT_SAVE_DELAY: Duration = Duration::from_millis(750);
 /// A click on a flow row or a dev command picks a flow. Unsaved edits ask
 /// before they are discarded. A busy flow refuses and keeps the current selection.
 pub(crate) struct GnDriveWindow {
+    /// Where the engine runs, for the life of this view; None is this Mac.
+    pub(crate) machine: Option<Machine>,
+    pub(crate) machines: Entity<ns_ui::MachinePicker>,
     pub(crate) engine: Engine,
     /// The window toasts and field writes go to.
     pub(crate) window: AnyWindowHandle,
@@ -753,6 +769,15 @@ struct ProvidersResponse {
 
 impl GnDriveWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_on(None, window, cx)
+    }
+
+    fn new_on(machine: Option<Machine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let owner = cx.weak_entity();
+        let picker =
+            ns_ui::MachinePicker::new(REMOTE, machine.clone(), window, move |machine, _, cx| {
+                let _ = owner.update(cx, |this, cx| this.leave_for(machine, cx));
+            });
         let password_input = cx.new(|cx| TextInput::secret(t("Password"), window, cx));
         let confirm_input = cx.new(|cx| TextInput::secret(t("Repeat password"), window, cx));
         let old_password_input = cx.new(|cx| TextInput::secret(t("Current password"), window, cx));
@@ -933,7 +958,9 @@ impl GnDriveWindow {
             },
         );
         let mut window_state = Self {
-            engine: Self::start_engine(),
+            engine: Self::start_engine(machine.as_ref()),
+            machine,
+            machines: cx.new(|_| picker),
             window: window.window_handle(),
             toasts: Cell::new(0),
             dialogs_shown: Vec::new(),
@@ -1083,16 +1110,27 @@ impl GnDriveWindow {
             #[cfg(feature = "devtools")]
             perf_list_scroll: ScrollHandle::new(),
         };
-        window_state.install_actions(cx);
+        if !cx.has_global::<Views>() {
+            window_state.install_actions(cx);
+        }
+        let shown = cx.weak_entity();
+        let here = match cx.try_global::<Views>() {
+            Some(views) => views.here.clone(),
+            None => shown.clone(),
+        };
+        cx.set_global(Views {
+            shown,
+            here,
+            parked: cx
+                .try_global::<Views>()
+                .and_then(|views| views.parked.clone()),
+        });
         window_state.spawn_tick(cx);
         // Hide window on close (UC-144): the close button hides GN Drive instead of
         // closing it, so syncs keep running. The Dock icon brings it back and
         // Quit still exits. GPUI has no status-bar item, so there is no tray icon.
-        let view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            let hide = view
-                .upgrade()
-                .is_some_and(|view| view.read(cx).app_settings().minimize_to_tray);
+            let hide = hides_on_close(cx);
             if hide {
                 cx.hide();
             }
@@ -1101,10 +1139,13 @@ impl GnDriveWindow {
         window_state
     }
 
-    fn start_engine() -> Engine {
+    fn start_engine(machine: Option<&Machine>) -> Engine {
         // A test never opens the real engine, its config directory or keychain.
         if cfg!(test) {
             return Engine::start(true);
+        }
+        if let Some(machine) = machine {
+            return Engine::on(machine.clone());
         }
         #[cfg(any(feature = "devtools", test))]
         let mock = std::env::var("GN_DRIVE_MOCK")
@@ -1375,7 +1416,16 @@ impl GnDriveWindow {
         }
         let key = self.toasts.get() + 1;
         self.toasts.set(key);
-        let (window, text) = (self.window, text.to_string());
+        // This Mac's view goes on behind the one of another machine.
+        let behind = cx
+            .try_global::<Views>()
+            .is_some_and(|views| views.shown != cx.weak_entity());
+        let text = if behind {
+            format!("{}: {text}", self.place()) // i18n:off Names only.
+        } else {
+            text.to_string()
+        };
+        let window = self.window;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
                 show_toast(severity, &text, key, window, cx);
@@ -2388,7 +2438,7 @@ impl GnDriveWindow {
     }
 
     fn apply_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
-        if look_for_update(BUILD_VERSION, self.update_looked) {
+        if self.machine.is_none() && look_for_update(BUILD_VERSION, self.update_looked) {
             self.update_looked = true;
             self.check_update(cx);
         }
@@ -2674,6 +2724,29 @@ impl GnDriveWindow {
             cx.propagate();
             return;
         };
+        // A run can delete files, and the machine is easy to mix up.
+        if self.machine.is_some() && !flow.operations.is_empty() && !self.selected_running() {
+            self.ask = Some((
+                Ask {
+                    title: tf("Run \"{name}\"?", &[("name", &flow.title())]).into(),
+                    message: tf(
+                        "It syncs the folders and accounts of {machine}. The run stops if the connection does.",
+                        &[("machine", &self.place())],
+                    )
+                    .into(),
+                    confirm: t("Run").into(),
+                    confirm_icon: "play",
+                    destructive: false,
+                },
+                AskAction::RunThere { id: flow.id },
+            ));
+            cx.notify();
+            return;
+        }
+        self.run_flow_now(flow, cx);
+    }
+
+    fn run_flow_now(&mut self, flow: Flow, cx: &mut Context<Self>) {
         if flow.operations.is_empty() {
             self.notice(
                 Severity::Warning,
@@ -3739,6 +3812,16 @@ impl GnDriveWindow {
             }
         }
         self.add_error = None;
+        if let Some(machine) = &self.machine
+            && self.add_provider_is_oauth()
+        {
+            self.add_error = Some(tf(
+                "This service signs in through the browser of {machine}. Add it in GN Drive there.",
+                &[("machine", machine)],
+            ));
+            cx.notify();
+            return;
+        }
         if self.add_provider_is_oauth() {
             // One in-flight authorize. Closing the dialog cancels it; nothing retries it.
             self.oauth_busy = true;
@@ -4051,11 +4134,36 @@ impl GnDriveWindow {
 
     pub(crate) fn service_action(
         &mut self,
-        method: &str,
+        method: &'static str,
         label: &'static str,
         cx: &mut Context<Self>,
     ) {
-        let params = if method == "service.install" {
+        if self.machine.is_some() && matches!(method, "service.stop" | "service.restart") {
+            let restart = method == "service.restart";
+            let (title, confirm, confirm_icon) = if restart {
+                (
+                    t("Restart the background service?"),
+                    t("Restart"),
+                    "restart",
+                )
+            } else {
+                (t("Stop the background service?"), t("Stop"), "stop")
+            };
+            self.ask = Some((
+                Ask {
+                    title: title.into(),
+                    message: t("A scheduled run in progress is cancelled.").into(),
+                    confirm: confirm.into(),
+                    confirm_icon,
+                    destructive: true,
+                },
+                AskAction::Service { method, label },
+            ));
+            cx.notify();
+            return;
+        }
+        // Another machine finds its own program.
+        let params = if method == "service.install" && self.machine.is_none() {
             json!({ "scope": "user", "execPath": discover_exec_path() })
         } else {
             json!({})
@@ -4155,6 +4263,17 @@ impl GnDriveWindow {
             }
             AskAction::Lock => self.lock_now(cx),
             AskAction::RunEmptySource(run) => self.execute_flow(run, cx),
+            // The open flow can change behind the question, such as when the
+            // asked one is deleted there. Only the flow that was named runs.
+            AskAction::RunThere { id } => match self.draft.clone() {
+                Some(flow) if flow.id == id => self.run_flow_now(flow, cx),
+                _ => self.notice(Severity::Warning, t("That flow is no longer there."), cx),
+            },
+            AskAction::Service { method, label } => {
+                self.send(method, json!({}), Pending::ServiceAction { label }, cx);
+            }
+            AskAction::TakeOver => self.take_over(cx),
+            AskAction::OpenMachine(machine) => self.open_machine(machine, cx),
         }
         cx.notify();
     }
@@ -4162,7 +4281,6 @@ impl GnDriveWindow {
     // MARK: - Menus and actions
 
     fn install_actions(&mut self, cx: &mut Context<Self>) {
-        let entity = cx.entity();
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-n", NewFlow, None),
@@ -4183,42 +4301,37 @@ impl GnDriveWindow {
             KeyBinding::new("enter", SubmitEnter, None),
         ]);
         let app: &mut App = cx;
-        let quit = entity.clone();
         app.on_action(move |_: &Quit, app| {
-            quit.update(app, |this, _| {
-                let _ = this.engine.request("app.quit", json!({}));
-                this.engine.shutdown();
-            });
+            for view in [shown_view(app), parked_view(app)].into_iter().flatten() {
+                view.update(app, |this, _| {
+                    let _ = this.engine.request("app.quit", json!({}));
+                    this.engine.shutdown();
+                });
+            }
             app.quit();
         });
-        let close_window = entity.clone();
         app.on_action(move |_: &ns_ui::keys::CloseWindow, app| {
-            if close_window.read(app).app_settings().minimize_to_tray {
+            if hides_on_close(app) {
                 app.hide();
                 app.stop_propagation();
             } else {
                 app.propagate();
             }
         });
-        let new_flow = entity.clone();
         app.on_action(move |_: &NewFlow, app| {
-            new_flow.update(app, |this, cx| this.new_flow(cx));
+            on_shown(app, |this, cx| this.new_flow(cx));
         });
-        let save = entity.clone();
         app.on_action(move |_: &SaveFlow, app| {
-            save.update(app, |this, cx| this.save_flow(false, cx));
+            on_shown(app, |this, cx| this.save_flow(false, cx));
         });
-        let run = entity.clone();
         app.on_action(move |_: &RunFlow, app| {
-            run.update(app, |this, cx| this.run_flow(cx));
+            on_shown(app, |this, cx| this.run_flow(cx));
         });
-        let stop = entity.clone();
         app.on_action(move |_: &StopFlow, app| {
-            stop.update(app, |this, cx| this.stop_flow(cx));
+            on_shown(app, |this, cx| this.stop_flow(cx));
         });
-        let inspector = entity.clone();
         app.on_action(move |_: &ToggleInspector, app| {
-            inspector.update(app, |this, cx| {
+            on_shown(app, |this, cx| {
                 this.mobile_inspector = !this.mobile_inspector;
                 if this.mobile_inspector && ns_ui::is_compact() {
                     ns_ui::show_detail();
@@ -4226,21 +4339,17 @@ impl GnDriveWindow {
                 cx.notify();
             });
         });
-        let remotes = entity.clone();
         app.on_action(move |_: &ToggleRemotes, app| {
-            remotes.update(app, |this, cx| this.set_panel(Panel::Remotes, cx));
+            on_shown(app, |this, cx| this.set_panel(Panel::Remotes, cx));
         });
-        let settings = entity.clone();
         app.on_action(move |_: &ToggleSettings, app| {
-            settings.update(app, |this, cx| this.set_panel(Panel::Settings, cx));
+            on_shown(app, |this, cx| this.set_panel(Panel::Settings, cx));
         });
-        let lock = entity.clone();
         app.on_action(move |_: &Lock, app| {
-            lock.update(app, |this, cx| this.ask_lock(cx));
+            on_shown(app, |this, cx| this.ask_lock(cx));
         });
-        let find = entity.clone();
         app.on_action(move |_: &FindFlow, app| {
-            find.update(app, |this, cx| {
+            on_shown(app, |this, cx| {
                 if this.search_open {
                     cx.propagate();
                     return;
@@ -4259,33 +4368,27 @@ impl GnDriveWindow {
                 cx.notify();
             });
         });
-        let language = entity.clone();
         app.on_action(move |_: &LanguageSystem, app| {
-            language.update(app, |this, cx| this.pick_language(Language::System, cx));
+            on_shown(app, |this, cx| this.pick_language(Language::System, cx));
         });
-        let language = entity.clone();
         app.on_action(move |_: &LanguageEnglish, app| {
-            language.update(app, |this, cx| this.pick_language(Language::English, cx));
+            on_shown(app, |this, cx| this.pick_language(Language::English, cx));
         });
-        let language = entity.clone();
         app.on_action(move |_: &LanguageVietnamese, app| {
-            language.update(app, |this, cx| this.pick_language(Language::Vietnamese, cx));
+            on_shown(app, |this, cx| this.pick_language(Language::Vietnamese, cx));
         });
-        let theme_toggle = entity.clone();
         app.on_action(move |_: &ToggleTheme, app| {
-            theme_toggle.update(app, |_, cx| {
+            on_shown(app, |_, cx| {
                 prefs::set_light(!prefs::is_light());
                 cx.notify();
             });
             ns_ui::apply_kit_theme(prefs::is_light(), app);
         });
-        let delete = entity.clone();
         app.on_action(move |_: &DeleteSelection, app| {
-            delete.update(app, |this, cx| this.request_delete_selection(cx));
+            on_shown(app, |this, cx| this.request_delete_selection(cx));
         });
-        let zoom_in = entity.clone();
         app.on_action(move |_: &ZoomIn, app| {
-            zoom_in.update(app, |this, cx| {
+            on_shown(app, |this, cx| {
                 if this.canvas.zoom >= 2.0 && this.canvas.auto_fit_size.is_none() {
                     cx.propagate();
                     return;
@@ -4296,9 +4399,8 @@ impl GnDriveWindow {
                 cx.notify();
             });
         });
-        let zoom_out = entity.clone();
         app.on_action(move |_: &ZoomOut, app| {
-            zoom_out.update(app, |this, cx| {
+            on_shown(app, |this, cx| {
                 if this.canvas.zoom <= 0.25 && this.canvas.auto_fit_size.is_none() {
                     cx.propagate();
                     return;
@@ -4309,17 +4411,14 @@ impl GnDriveWindow {
                 cx.notify();
             });
         });
-        let fit = entity.clone();
         app.on_action(move |_: &FitCanvas, app| {
-            fit.update(app, |this, cx| this.fit_canvas(cx));
+            on_shown(app, |this, cx| this.fit_canvas(cx));
         });
-        let close = entity.clone();
         app.on_action(move |_: &CloseOverlay, app| {
-            close.update(app, |this, cx| this.escape(cx));
+            on_shown(app, |this, cx| this.escape(cx));
         });
-        let enter = entity.clone();
         app.on_action(move |_: &SubmitEnter, app| {
-            enter.update(app, |this, cx| this.submit_auth(cx));
+            on_shown(app, |this, cx| this.submit_auth(cx));
         });
         self.publish_menus(cx);
     }
@@ -4773,6 +4872,62 @@ impl GnDriveWindow {
             .into_any_element()
     }
 
+    fn take_over(&mut self, cx: &mut Context<Self>) {
+        self.engine.stop_service();
+        self.started = false;
+        self.load_error = None;
+        self.status = t("Stopping the service").into();
+        cx.notify();
+    }
+
+    /// The machine this view works on, for a sentence.
+    pub(crate) fn place(&self) -> String {
+        self.machine
+            .as_ref()
+            .map_or_else(|| t("This Mac").into(), |m| m.name().to_string())
+    }
+
+    /// Goes to another machine. This Mac's view keeps running behind it; the
+    /// engine of another machine ends with its view, so that asks first.
+    fn leave_for(&mut self, machine: Option<Machine>, cx: &mut Context<Self>) {
+        let running = self.any_running();
+        let unsaved = self.selected_flow.is_some() && (self.dirty || self.editors_differ(cx));
+        if self.machine.is_none() || !(running || unsaved) {
+            self.open_machine(machine, cx);
+            return;
+        }
+        let place = self.place();
+        let message = if running {
+            tf(
+                "The run in progress on {machine} is cancelled, and unsaved changes are lost.",
+                &[("machine", &place)],
+            )
+        } else {
+            tf(
+                "The unsaved changes on {machine} are lost.",
+                &[("machine", &place)],
+            )
+        };
+        self.ask = Some((
+            Ask {
+                title: t("Leave this machine?").into(),
+                message: message.into(),
+                confirm: t("Leave").into(),
+                confirm_icon: "stop",
+                destructive: true,
+            },
+            AskAction::OpenMachine(machine),
+        ));
+        cx.notify();
+    }
+
+    fn open_machine(&mut self, machine: Option<Machine>, cx: &mut Context<Self>) {
+        let window = self.window;
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| open_machine(machine, window, cx));
+        });
+    }
+
     fn fatal_screen(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme();
         let simulated = self.simulation == states::Simulation::ErrorEngine;
@@ -4814,6 +4969,10 @@ impl GnDriveWindow {
         }
         let _ = window;
         let hint = match code.as_str() {
+            "instance_busy" if service_holds && self.machine.is_some() => {
+                t("If the connection drops, the service starts again by itself.")
+            }
+            "remote_unreachable" => t("Nothing on that machine was changed."),
             "instance_busy" if service_holds => t(
                 "If the window crashes or is closed by force, the service starts again by itself.",
             ),
@@ -4885,10 +5044,19 @@ impl GnDriveWindow {
                             None,
                             Look::Primary,
                             cx.listener(|this, _, _, cx| {
-                                this.engine.stop_service();
-                                this.started = false;
-                                this.load_error = None;
-                                this.status = t("Stopping the service").into();
+                                if this.machine.is_none() {
+                                    return this.take_over(cx);
+                                }
+                                this.ask = Some((
+                                    Ask {
+                                        title: t("Stop the background service?").into(),
+                                        message: t("A run in progress there is cancelled. The service starts again when you leave this machine.").into(),
+                                        confirm: t("Stop service and open").into(),
+                                        confirm_icon: "stop",
+                                        destructive: true,
+                                    },
+                                    AskAction::TakeOver,
+                                ));
                                 cx.notify();
                             }),
                         ))
@@ -4994,6 +5162,21 @@ impl Render for GnDriveWindow {
             });
         }
         overlays::sync_dialogs(self, window, cx);
+        // Only the flow list has the picker; the screens before it need a way back.
+        let before = self.snapshot.is_none()
+            || self.locked()
+            || matches!(self.link, LinkStatus::Fatal { .. });
+        let body = if self.machine.is_some() && before {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().w(px(260.)).p_3().child(self.machines.clone()))
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element()
+        } else {
+            body
+        };
         let root = div()
             .size_full()
             .relative()
@@ -5188,6 +5371,78 @@ fn localized(mut menus: Vec<Menu>) -> Vec<Menu> {
     }
     menus.iter_mut().for_each(walk);
     menus
+}
+
+/// The oldest `gn-drive` whose protocol this window was tested with over SSH.
+pub(crate) const REMOTE: ns_ui::RemoteTool = ns_ui::RemoteTool {
+    tool: "gn-drive",
+    least: "0.7.4",
+    text: t,
+};
+
+/// The views of the one main window.
+struct Views {
+    /// The one on screen. Menus and shortcuts go to it.
+    shown: gpui::WeakEntity<GnDriveWindow>,
+    /// This Mac's.
+    here: gpui::WeakEntity<GnDriveWindow>,
+    /// This Mac's again, while another machine is on screen: its engine keeps
+    /// running schedules and syncs.
+    parked: Option<Entity<GnDriveWindow>>,
+}
+
+impl gpui::Global for Views {}
+
+fn shown_view(app: &App) -> Option<Entity<GnDriveWindow>> {
+    app.try_global::<Views>()?.shown.upgrade()
+}
+
+fn parked_view(app: &App) -> Option<Entity<GnDriveWindow>> {
+    app.try_global::<Views>()?.parked.clone()
+}
+
+fn on_shown(app: &mut App, act: impl FnOnce(&mut GnDriveWindow, &mut Context<GnDriveWindow>)) {
+    if let Some(view) = shown_view(app) {
+        view.update(app, act);
+    }
+}
+
+/// How the window closes is this Mac's setting, whatever machine is on screen.
+fn hides_on_close(app: &App) -> bool {
+    app.try_global::<Views>()
+        .and_then(|views| views.here.upgrade())
+        .is_some_and(|view| view.read(app).app_settings().minimize_to_tray)
+}
+
+/// Shows `machine` in the main window. Nothing of one machine's view can reach
+/// another's: each is its own.
+fn open_machine(machine: Option<Machine>, window: &mut Window, cx: &mut App) {
+    let title = ns_ui::window_title("GN Drive");
+    window.set_window_title(&match &machine {
+        // i18n:off Names only.
+        Some(machine) => format!("{title} — {machine}"),
+        // i18n:on
+        None => title.to_string(),
+    });
+    let parked = parked_view(cx);
+    if machine.is_none() {
+        let Some(here) = parked else { return };
+        let scroll = here.read(cx).inspector_scroll.clone();
+        ns_ui::show_view(window, cx, here.clone());
+        cx.set_global(reveal::InspectorScroll(scroll));
+        let here = here.downgrade();
+        cx.set_global(Views {
+            shown: here.clone(),
+            here,
+            parked: None,
+        });
+        return;
+    }
+    let here = parked.or_else(|| shown_view(cx));
+    cx.global_mut::<Views>().parked = here;
+    ns_ui::replace_view(window, cx, |window, cx| {
+        GnDriveWindow::new_on(machine, window, cx)
+    });
 }
 
 fn main() {

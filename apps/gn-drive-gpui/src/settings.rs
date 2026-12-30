@@ -323,7 +323,14 @@ fn switch_row(
         .into_any_element()
 }
 
-fn path_row(id: &'static str, label: &'static str, path: &str, mono: &SharedString) -> AnyElement {
+fn path_row(
+    id: &'static str,
+    label: &'static str,
+    path: &str,
+    // Finder only sees this Mac.
+    here: bool,
+    mono: &SharedString,
+) -> AnyElement {
     let theme = theme();
     let target = path.to_string();
     div()
@@ -359,7 +366,7 @@ fn path_row(id: &'static str, label: &'static str, path: &str, mono: &SharedStri
                     .text_xs(),
                 ),
         )
-        .when(!path.is_empty(), |row| {
+        .when(here && !path.is_empty(), |row| {
             row.child(tip_icon(
                 id,
                 "reveal",
@@ -382,6 +389,7 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
     let settings = this.app_settings();
     let auth = this.auth();
     let paths = this.engine_paths();
+    let here = this.machine.is_none();
 
     let mut body = column()
         .child(section_label(t("Preferences")))
@@ -402,14 +410,17 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
             settings.debug_mode,
             cx,
         ))
-        .child(switch_row(
-            "set-tray",
-            t("Hide window on close"),
-            t("Closing the window only hides GN Drive, and syncs keep running. Click its Dock icon to show it again. Quit still exits."),
-            "minimizeToTray",
-            settings.minimize_to_tray,
-            cx,
-        ))
+        // This Mac's window obeys this Mac's setting.
+        .children(here.then(|| {
+            switch_row(
+                "set-tray",
+                t("Hide window on close"),
+                t("Closing the window only hides GN Drive, and syncs keep running. Click its Dock icon to show it again. Quit still exits."),
+                "minimizeToTray",
+                settings.minimize_to_tray,
+                cx,
+            )
+        }))
         .child(section_label(t("Security")));
 
     if auth.enabled {
@@ -504,30 +515,35 @@ fn general(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
             "reveal-config",
             t("Settings folder"),
             &paths.config_dir,
+            here,
             &mono,
         ))
         .child(path_row(
             "reveal-db",
             t("Run history database"),
             &paths.db_path,
+            here,
             &mono,
         ))
         .child(path_row(
             "reveal-rclone",
             t("Connection settings file"),
             &paths.rclone_config_path,
+            here,
             &mono,
         ))
         .child(path_row(
             "reveal-logs",
             t("Log folder"),
             &paths.log_dir,
+            here,
             &mono,
         ))
         .child(path_row(
             "reveal-working",
             t("Working folder"),
             &paths.working_dir,
+            here,
             &mono,
         ))
         .into_any_element()
@@ -590,6 +606,7 @@ fn service(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElem
                     "reveal-plist",
                     t("Service file"),
                     &status.plist_path,
+                    this.machine.is_none(),
                     &cx.theme().mono_font_family,
                 ));
             }
@@ -1224,8 +1241,17 @@ fn about(this: &mut GnDriveWindow, cx: &mut Context<GnDriveWindow>) -> AnyElemen
     let mut body = column()
         .child(section_label("GN Drive"))
         .child(value_row(t("Version"), this.version()))
-        .child(value_row("rclone", this.rclone_version()))
-        .child(section_label(t("Updates")));
+        .child(value_row("rclone", this.rclone_version()));
+    // An update there replaces an app this window cannot restart.
+    if let Some(machine) = &this.machine {
+        return body
+            .child(hint(tf(
+                "Update GN Drive on {machine} itself.",
+                &[("machine", machine)],
+            )))
+            .into_any_element();
+    }
+    body = body.child(section_label(t("Updates")));
 
     let available = this
         .update

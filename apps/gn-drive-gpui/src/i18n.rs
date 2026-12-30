@@ -107,6 +107,13 @@ mod tests {
         "Minimize",
         "Zoom",
         "Close Window",
+        "Choose the machine this window works on",
+        "Add Machine…",
+        "Forget {machine}",
+        "Add Machine",
+        "SSH alias or user@host",
+        "Uses your own SSH setup: config, keys, agent and known hosts. {tool} must already be installed there. Nothing is installed or copied.",
+        "Connect",
     ];
 
     /// Files with no text for the reader: the table, the demo data, benches.

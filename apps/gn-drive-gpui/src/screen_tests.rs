@@ -641,6 +641,77 @@ fn a_running_flow_can_be_stopped_and_not_edited(cx: &mut TestAppContext) {
     assert!(s.read(|w| !w.selected_running()));
 }
 
+/// This Mac's view keeps working behind another machine's, menus follow the
+/// one on screen, and what changes something there names it first.
+#[gpui::test]
+fn another_machine_gets_a_view_of_its_own(cx: &mut TestAppContext) {
+    let box_ = || ns_ui::Machine::parse("box").ok();
+    cx.update(gpui_kit::init);
+    let task = cx.update(|cx| ns_ui::open_main_window("GN Drive", cx, GnDriveWindow::new));
+    cx.run_until_parked();
+    let (window, app) = cx.foreground_executor().block_test(task).expect("window");
+    let mut s = Screen {
+        view: cx.read_entity(&app, |app, _| app.view.clone()),
+        cx: VisualTestContext::from_window(window, cx).into_mut(),
+        script: Arc::default(),
+    };
+    let here = s.view.clone();
+    s.settle();
+    s.unlock("drive1234");
+    s.quiet();
+    s.act(|w, _, _| w.dirty = true);
+
+    // Leaving this Mac loses nothing, so nothing is asked.
+    s.act(move |w, _, cx| w.leave_for(box_(), cx));
+    let there = app.read_with(s.cx, |app, _| app.view.clone());
+    assert_ne!(there, here);
+    assert!(here.read_with(s.cx, |w, _| w.dirty && w.engine.status().is_ready()));
+
+    s.view = there.clone();
+    s.settle();
+    s.unlock("drive1234");
+    s.quiet();
+    // ⌘R goes to the machine on screen, and asks.
+    s.keys("cmd-r");
+    assert!(s.read(|w| matches!(w.ask, Some((_, AskAction::RunThere { .. })))));
+    assert!(s.read(|w| w.ask.as_ref().unwrap().0.message.contains("box")));
+    assert!(s.read(|w| !w.any_running()));
+    // The flow it named is deleted there and another one opens in its place:
+    // the yes is not for that one.
+    let asked = s.read(|w| w.selected_flow.clone().unwrap());
+    s.act(|w, _, cx| {
+        let mut without = w.snapshot.clone().unwrap();
+        without
+            .flows
+            .retain(|flow| Some(&flow.id) != w.selected_flow.as_ref());
+        w.apply_snapshot(without, cx);
+    });
+    assert!(s.read(|w| w.draft.as_ref().is_some_and(|flow| flow.id != asked)));
+    s.act(|w, _, cx| w.confirm_ask(cx));
+    assert!(s.read(|w| !w.any_running()));
+    s.keys("cmd-r");
+    s.act(|w, _, cx| w.confirm_ask(cx));
+    assert!(s.read(|w| w.any_running()));
+    assert!(here.read_with(s.cx, |w, _| !w.any_running() && w.ask.is_none()));
+
+    // The service there is not stopped by one click, and no local path is sent.
+    s.act(|w, _, cx| w.service_action("service.stop", "", cx));
+    assert!(s.read(|w| matches!(w.ask, Some((_, AskAction::Service { .. })))));
+    s.act(|w, _, _| w.ask = None);
+
+    // Leaving ends the run there, so it asks. Then the first view is back.
+    s.act(|w, _, cx| w.leave_for(None, cx));
+    assert_eq!(app.read_with(s.cx, |app, _| app.view.clone()), there);
+    assert!(s.read(|w| matches!(w.ask, Some((_, AskAction::OpenMachine(None))))));
+    s.act(|w, _, cx| w.confirm_ask(cx));
+    assert_eq!(app.read_with(s.cx, |app, _| app.view.clone()), here);
+    s.view = here;
+    s.settle();
+    assert!(s.read(|w| w.dirty && w.machine.is_none()));
+    s.keys("cmd-,");
+    assert!(s.read(|w| w.panel == Panel::Settings));
+}
+
 #[gpui::test]
 fn a_run_the_engine_refuses_is_reported_and_not_shown_as_running(cx: &mut TestAppContext) {
     let mut s = unlocked(cx);
