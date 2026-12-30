@@ -24,6 +24,7 @@ pub mod logger;
 pub mod models;
 pub mod paths;
 pub mod rclone;
+pub mod release_sig;
 pub mod rpc;
 pub mod runtime_hub;
 pub mod self_update;

@@ -8,6 +8,7 @@ All notable changes to GN Drive will be documented in this file.
 
 For users: [docs/releases/0.7.5.md](docs/releases/0.7.5.md).
 
+- **Security:** Apply update and `gn-drive self-update` install only release files signed with a pinned ed25519 key kept outside GitHub.
 - A very large `@every` interval is refused. Saved, it stopped the engine from starting.
 - A service installed with `GN_DRIVE_CONFIG_DIR` now runs against that folder, and `&` or `<` in a path no longer breaks its launchd file.
 - `service status` shows the last sync, the next schedule, the running tasks and the last error.

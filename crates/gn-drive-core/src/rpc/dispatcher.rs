@@ -148,6 +148,8 @@ pub struct Dispatcher {
     launchd: Mutex<Arc<LaunchdService>>,
     update_fetcher: Mutex<Arc<dyn HttpFetcher>>,
     update_api_base: Mutex<Option<String>>,
+    #[cfg(test)]
+    update_public_keys: Mutex<Option<Vec<String>>>,
     update_app_bundle: Mutex<Option<PathBuf>>,
 }
 
@@ -169,6 +171,8 @@ impl Dispatcher {
             launchd: Mutex::new(Arc::new(LaunchdService::new())),
             update_fetcher: Mutex::new(Arc::new(UreqFetcher)),
             update_api_base: Mutex::new(None),
+            #[cfg(test)]
+            update_public_keys: Mutex::new(None),
             update_app_bundle: Mutex::new(None),
         }
     }
@@ -225,6 +229,16 @@ impl Dispatcher {
     pub fn set_update_fetcher(&self, f: Arc<dyn HttpFetcher>) {
         *self.update_fetcher.lock() = f;
     }
+    #[cfg(test)]
+    pub(crate) fn set_update_public_keys(&self, keys: Vec<String>) {
+        *self.update_public_keys.lock() = Some(keys);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn update_public_keys(&self) -> Option<Vec<String>> {
+        self.update_public_keys.lock().clone()
+    }
+
     pub fn set_update_api_base(&self, base: Option<String>) {
         *self.update_api_base.lock() = base;
     }

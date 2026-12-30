@@ -40,7 +40,7 @@ shasum -a 256 -c gn-drive-$VER-macos-arm64.tar.gz.sha256
 tar -xzf gn-drive-$VER-macos-arm64.tar.gz    # gn-drive and rclone
 ```
 
-From 0.7.4, Apply update in the app and `gn-drive self-update` inside `GNDrive.app` replace the whole app, rclone included; quit and reopen it afterwards. Outside the app, `gn-drive self-update` replaces only the `gn-drive` command, not rclone. From 0.7.3 or older, download the new zip by hand once.
+From 0.7.4, Apply update in the app and `gn-drive self-update` inside `GNDrive.app` replace the whole app, rclone included; quit and reopen it afterwards. Outside the app, `gn-drive self-update` replaces only the `gn-drive` command, not rclone. From 0.7.3 or older, download the new zip by hand once. From 0.7.5, an update installs only files signed with the GN Drive release key ([signing](docs/packaging-rust.md#signing)).
 
 ## Build from source
 

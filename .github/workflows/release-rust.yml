@@ -5,8 +5,9 @@
 #
 # Two steps make a release:
 #   1. this workflow creates a draft with the CLI files;
-#   2. `scripts/release-app.sh vX.Y.Z --publish`, on a Mac with Apple silicon
-#      that can read ns-gpui, adds GNDrive.app and publishes the draft.
+#   2. `scripts/release-app.sh vX.Y.Z --publish`, on the Mac mini, builds
+#      every download again, signs them (the key is not on GitHub) and
+#      publishes the draft. Unsigned files cannot be installed by an update.
 name: Release (Rust)
 
 on:

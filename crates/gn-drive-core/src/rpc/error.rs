@@ -497,6 +497,9 @@ fn from_update(e: &SelfUpdateError) -> RpcError {
             "checksum_mismatch",
             "downloaded archive failed SHA256 verification",
         ),
+        SelfUpdateError::MissingSignature(_) | SelfUpdateError::BadSignature(_) => {
+            RpcError::new("signature_invalid", e.to_string())
+        }
         SelfUpdateError::Http(code, body) => RpcError::new(
             "update_failed",
             format!("update HTTP {code}: {}", stderr_field(body)),

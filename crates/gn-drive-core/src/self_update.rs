@@ -13,6 +13,7 @@
 //! tarball; see [`candidate_asset_names`]. CI only builds arm64, so on x86_64 the
 //! updater reports `no matching asset` until an x86_64 asset is published.
 
+use crate::release_sig;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -42,6 +43,10 @@ pub enum SelfUpdateError {
     MissingChecksum(String),
     #[error("selfupdate: SHA256 mismatch")]
     ChecksumMismatch,
+    #[error("selfupdate: the release has no signature {0}; not installed")]
+    MissingSignature(String),
+    #[error("selfupdate: the signature of {0} does not verify; not installed")]
+    BadSignature(String),
     #[error("selfupdate: already on latest version")]
     AlreadyUpToDate,
     #[error("selfupdate: HTTP {0}: {1}")]
@@ -183,6 +188,8 @@ pub struct UpdateOptions {
     pub arch: String,
     /// Binary to replace; `None` = the running executable.
     pub target_binary: Option<String>,
+    /// Keys a release file may be signed with ([`release_sig::PUBLIC_KEYS`]).
+    pub public_keys: Vec<String>,
 }
 
 impl Default for UpdateOptions {
@@ -198,6 +205,10 @@ impl Default for UpdateOptions {
             api_base: API_BASE.into(),
             arch: host_arch().into(),
             target_binary: None,
+            public_keys: release_sig::PUBLIC_KEYS
+                .iter()
+                .map(|k| k.to_string())
+                .collect(),
         }
     }
 }
@@ -259,6 +270,7 @@ pub fn update(opts: &UpdateOptions) -> Result<UpdateResult, SelfUpdateError> {
     }
 
     let (asset, sum_asset) = pick_assets(&rel, &new_version, &opts.arch)?;
+    let sig_asset = signature_asset(&rel, &asset)?;
     let stage = StageDir::create("gn-drive-update-")?;
 
     let archive_path = stage.path.join(&asset.name);
@@ -268,6 +280,7 @@ pub fn update(opts: &UpdateOptions) -> Result<UpdateResult, SelfUpdateError> {
 
     let expected = fetch_checksum(opts, &sum_asset)?;
     verify_digest(&body, &expected)?;
+    verify_signature(opts, &new_version, &asset.name, &body, &sig_asset)?;
 
     let binary = extract_binary(&archive_path, &stage.path)?;
 
@@ -436,6 +449,7 @@ pub fn update_app(opts: &UpdateOptions, bundle: &Path) -> Result<UpdateResult, S
         )));
     }
     let (asset, sum_asset) = pick_app_assets(&rel, &new_version)?;
+    let sig_asset = signature_asset(&rel, &asset)?;
     let parent = bundle.parent().ok_or_else(|| {
         SelfUpdateError::ExtractFailed(format!("{} has no parent folder", bundle.display()))
     })?;
@@ -446,6 +460,7 @@ pub fn update_app(opts: &UpdateOptions, bundle: &Path) -> Result<UpdateResult, S
     fs::write(&archive_path, &body)?;
     let expected = fetch_checksum(opts, &sum_asset)?;
     verify_digest(&body, &expected)?;
+    verify_signature(opts, &new_version, &asset.name, &body, &sig_asset)?;
     let unpack = stage.path.join("unpacked");
     fs::create_dir_all(&unpack)?;
     let archive_s = archive_path.to_string_lossy().into_owned();
@@ -577,6 +592,33 @@ fn verify_digest(data: &[u8], expected_hex: &str) -> Result<(), SelfUpdateError>
         Ok(())
     } else {
         Err(SelfUpdateError::ChecksumMismatch)
+    }
+}
+
+fn signature_asset(r: &GitHubRelease, file: &GitHubAsset) -> Result<GitHubAsset, SelfUpdateError> {
+    let name = format!("{}.sig", file.name);
+    r.assets
+        .iter()
+        .find(|a| a.name == name)
+        .cloned()
+        .ok_or(SelfUpdateError::MissingSignature(name))
+}
+
+/// Nothing is unpacked or installed before this passes: the checksum comes from
+/// the same release as the file, the signing key does not.
+fn verify_signature(
+    opts: &UpdateOptions,
+    version: &str,
+    file: &str,
+    data: &[u8],
+    signature: &GitHubAsset,
+) -> Result<(), SelfUpdateError> {
+    let body = download(opts, &signature.browser_download_url, HTTP_TIMEOUT)?;
+    let text = String::from_utf8_lossy(&body);
+    if release_sig::verify(&opts.public_keys, version, file, data, &text) {
+        Ok(())
+    } else {
+        Err(SelfUpdateError::BadSignature(file.to_string()))
     }
 }
 
@@ -805,15 +847,28 @@ mod tests {
         fs::read(zip).unwrap()
     }
 
+    const SEED: &str = "0707070707070707070707070707070707070707070707070707070707070707";
+
+    fn test_keys() -> Vec<String> {
+        vec![release_sig::public_key(SEED).unwrap()]
+    }
+
+    /// Publish `<file>.sig`, as `scripts/release-app.sh` does.
+    fn sign_route(http: &FakeHttp, version: &str, file: &str, data: &[u8]) {
+        let sig = release_sig::sign(SEED, version, file, data).unwrap();
+        http.route(&format!("https://dl.test/{file}.sig"), 200, sig + "\n");
+    }
+
     fn app_env(version: &str) -> (UpdateOptions, Arc<FakeHttp>) {
         let http = Arc::new(FakeHttp::default());
         let zip = format!("GNDrive-{version}-macos.zip");
         let sum = format!("{zip}.sha256");
+        let sig = format!("{zip}.sig");
         let cli = format!("gn-drive-{version}-macos-arm64.tar.gz");
         http.route(
             REL_URL,
             200,
-            release_json(&format!("v{version}"), &[&zip, &sum, &cli]),
+            release_json(&format!("v{version}"), &[&zip, &sum, &sig, &cli]),
         );
         let opts = UpdateOptions {
             current_version: "1.0.0".into(),
@@ -821,6 +876,7 @@ mod tests {
             log: Arc::new(|_| {}),
             fetcher: http.clone(),
             arch: "arm64".into(),
+            public_keys: test_keys(),
             ..Default::default()
         };
         (opts, http)
@@ -862,6 +918,7 @@ mod tests {
         let sum = hex::encode(Sha256::digest(&bytes));
 
         let (opts, http) = app_env("2.0.0");
+        sign_route(&http, "2.0.0", "GNDrive-2.0.0-macos.zip", &bytes);
         http.route("https://dl.test/GNDrive-2.0.0-macos.zip", 200, bytes);
         http.route(
             "https://dl.test/GNDrive-2.0.0-macos.zip.sha256",
@@ -921,6 +978,7 @@ mod tests {
         let zip2 = tmp.path().join("other.zip");
         let bytes2 = zip_app(&other, &zip2);
         let sum2 = hex::encode(Sha256::digest(&bytes2));
+        sign_route(&http, "2.0.0", "GNDrive-2.0.0-macos.zip", &bytes2);
         http.route("https://dl.test/GNDrive-2.0.0-macos.zip", 200, bytes2);
         http.route(
             "https://dl.test/GNDrive-2.0.0-macos.zip.sha256",
@@ -957,11 +1015,16 @@ mod tests {
             .unwrap_or_else(|| hex::encode(Sha256::digest(&tgz)));
         let http = Arc::new(FakeHttp::default());
         let sum_name = format!("{asset_name}.sha256");
+        let sig_name = format!("{asset_name}.sig");
         http.route(
             REL_URL,
             200,
-            release_json(tag, &[asset_name, &sum_name, "GNDrive-1.2.3-macos.zip"]),
+            release_json(
+                tag,
+                &[asset_name, &sum_name, &sig_name, "GNDrive-1.2.3-macos.zip"],
+            ),
         );
+        sign_route(&http, trim_v(tag), asset_name, &tgz);
         http.route(&format!("https://dl.test/{asset_name}"), 200, tgz);
         http.route(
             &format!("https://dl.test/{sum_name}"),
@@ -977,6 +1040,7 @@ mod tests {
             fetcher: http.clone(),
             arch: "arm64".into(),
             target_binary: Some(target.to_string_lossy().into_owned()),
+            public_keys: test_keys(),
             ..Default::default()
         };
         Env {
@@ -986,6 +1050,96 @@ mod tests {
             opts,
             logs,
         }
+    }
+
+    /// The signature of another version, of other bytes, by another key, or
+    /// text that is none.
+    fn bad_signatures(file: &str, data: &[u8]) -> [String; 4] {
+        let other = "08".repeat(32);
+        [
+            release_sig::sign(SEED, "1.0.0", file, data).unwrap(),
+            release_sig::sign(SEED, "2.0.0", file, b"other bytes").unwrap(),
+            release_sig::sign(&other, "2.0.0", file, data).unwrap(),
+            "not a signature".into(),
+        ]
+    }
+
+    #[test]
+    fn a_cli_update_needs_a_good_signature() {
+        let name = "gn-drive-2.0.0-macos-arm64.tar.gz";
+        let e = env(name, "v2.0.0", "NEW", None);
+        let data = e
+            .http
+            .get(&format!("https://dl.test/{name}"), &[], HTTP_TIMEOUT)
+            .unwrap()
+            .body;
+        for bad in bad_signatures(name, &data) {
+            e.http
+                .route(&format!("https://dl.test/{name}.sig"), 200, bad);
+            assert!(matches!(
+                update(&e.opts),
+                Err(SelfUpdateError::BadSignature(_))
+            ));
+        }
+        // The pinned keys of a real build do not accept a test key.
+        sign_route(&e.http, "2.0.0", name, &data);
+        let mut pinned = e.opts.clone();
+        pinned.public_keys = UpdateOptions::default().public_keys;
+        assert!(matches!(
+            update(&pinned),
+            Err(SelfUpdateError::BadSignature(_))
+        ));
+        e.http.route(
+            REL_URL,
+            200,
+            release_json("v2.0.0", &[name, &format!("{name}.sha256")]),
+        );
+        assert!(matches!(
+            update(&e.opts),
+            Err(SelfUpdateError::MissingSignature(_))
+        ));
+        let mut forced = e.opts.clone();
+        forced.force = true;
+        assert!(update(&forced).is_err(), "--force does not skip it");
+        assert_eq!(fs::read_to_string(&e.target).unwrap(), "OLD");
+    }
+
+    #[test]
+    fn an_app_update_needs_a_good_signature() {
+        let tmp = tempfile::tempdir().unwrap();
+        let installed = make_app_bundle(tmp.path(), "1.0.0", APP_BUNDLE_ID);
+        let build = tmp.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        let fresh = make_app_bundle(&build, "2.0.0", APP_BUNDLE_ID);
+        let name = "GNDrive-2.0.0-macos.zip";
+        let bytes = zip_app(&fresh, &tmp.path().join(name));
+        let (opts, http) = app_env("2.0.0");
+        http.route(&format!("https://dl.test/{name}"), 200, bytes.clone());
+        http.route(
+            &format!("https://dl.test/{name}.sha256"),
+            200,
+            format!("{}  {name}\n", hex::encode(Sha256::digest(&bytes))),
+        );
+        for bad in bad_signatures(name, &bytes) {
+            http.route(&format!("https://dl.test/{name}.sig"), 200, bad);
+            assert!(matches!(
+                update_app(&opts, &installed),
+                Err(SelfUpdateError::BadSignature(_))
+            ));
+        }
+        http.route(
+            REL_URL,
+            200,
+            release_json("v2.0.0", &[name, &format!("{name}.sha256")]),
+        );
+        assert!(matches!(
+            update_app(&opts, &installed),
+            Err(SelfUpdateError::MissingSignature(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(installed.join("Contents/Resources/build")).unwrap(),
+            "1.0.0"
+        );
     }
 
     #[test]

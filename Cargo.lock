@@ -678,6 +678,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "rand",
+ "ring",
  "rusqlite",
  "security-framework",
  "serde",

@@ -28,12 +28,48 @@ Swift app's bundle id (`com.gndrive.app`), so it replaces the Swift app in
 
 ## Adding the app to a release
 
-On a Mac with Apple silicon that can read `ns-gpui`:
+On the Mac mini (Apple silicon, access to `ns-gpui`, the infra repo and the
+`infra-mini` Bitwarden token):
 
     scripts/release-app.sh v0.7.0             # build dist/release/GNDrive-0.7.0-macos.zip
-    scripts/release-app.sh v0.7.0 --publish   # upload it to the draft and publish
+    scripts/release-app.sh v0.7.0 --publish   # build, sign, upload and publish
 
 The workflow stops if `docs/releases/<version>.md` is missing or empty.
+
+## Signing
+
+`update.apply` and `gn-drive self-update` install a release file only if
+`<file>.sig` is an ed25519 signature, by a key pinned in
+`crates/gn-drive-core/src/release_sig.rs`, over the version, the file name and
+its SHA256. A missing or wrong signature stops the update; `--force` does not
+skip it. Versions up to 0.7.4 check the SHA256 only, so the step from them to
+0.7.5 is not protected by the signature. The first download by hand is not
+checked either.
+
+- The private key is the Bitwarden Secrets Manager secret
+  `gn-drive__UPDATE_SIGNING_KEY` (project `infra-apps`). It is not in this
+  repository or on GitHub. `scripts/sign-release.mjs` passes it to the signer
+  through a pipe.
+- Readable by: the `infra-mini` token (mini, read and write) and the `sang`
+  token (MacBook, read). Whoever holds one of them can sign an update.
+- Backup: the infra repo's encrypted Bitwarden export in each snapshot.
+
+**Key lost** (not in Bitwarden or any backup): installed apps cannot be updated
+from inside any more. Make a new key, pin it in place of the old one, release,
+and say in the notes to download that version by hand once. Nothing else is
+lost: the key encrypts no user data.
+
+    cargo build -p gn-drive-core --example release_sign
+    # in the infra repo; the public key is printed, the private one is only piped
+    <gn-drive>/target/debug/examples/release_sign keygen | node scripts/bitwarden/write.mjs put gn-drive/UPDATE_SIGNING_KEY
+
+**Key leaked:** the same, at once. Apps that have not yet taken that release
+still trust the leaked key, so also check who can publish releases.
+
+**Planned change** (old key still at hand): add the new public key next to the
+old one in `PUBLIC_KEYS`, release it signed with the old key, then sign with the
+new one and drop the old key in a later release. People who skip the middle
+release download by hand once.
 
 ## One command
 
@@ -60,11 +96,11 @@ the version comparison ignores it. A pre-release with a fault is followed by
 0.7.1, or deleted together with its tag and made again.
 
 It builds the commit the draft was made from, not the files in the checkout,
-ships the `rclone` that is in the draft's command-line download, checks every
-checksum on the draft, and never touches a published release.
+with the pinned `rclone` of `scripts/ci-rclone.sh`, replaces the draft's
+command-line files with its own, and never touches a published release.
 
-It publishes only if the draft then holds exactly the three downloads and their
-checksums. If it stops before that, the draft stays a draft and the command can
+It publishes only if the draft then holds exactly the three downloads with
+their checksums and signatures, as built. If it stops before that, the draft stays a draft and the command can
 be run again. Publishing creates the tag, so `--publish` also refuses a commit
 whose Swift `release.yml` would answer to it.
 

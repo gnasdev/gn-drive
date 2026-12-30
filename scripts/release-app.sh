@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Build GNDrive.app for a release and add it to that release's draft, next to
-# the CLI files CI put there (.github/workflows/release-rust.yml). Run it on a
-# Mac with Apple silicon that can read the private ns-gpui repository, so CI
-# needs no key for it.
+# Build the files of a release, sign them and put them on that release's draft
+# (.github/workflows/release-rust.yml). Run it on the Mac mini: it can read the
+# private ns-gpui repository and the update signing key, which GitHub never
+# holds (docs/packaging-rust.md "Signing"). Every signed file is built here; the
+# CLI files CI put on the draft are replaced, never signed.
 #
 #   scripts/release-app.sh vX.Y.Z             build the zip into dist/release
-#   scripts/release-app.sh vX.Y.Z --publish   also upload it and publish the draft
+#   scripts/release-app.sh vX.Y.Z --publish   also sign, upload and publish the draft
 #   scripts/release-app.sh vX.Y.Z --publish --prerelease
 #                                             publish it as a pre-release: the
 #                                             latest release stays the one before,
@@ -57,12 +58,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/dist/release"
 zip="GNDrive-$version-macos.zip"
 cli="gn-drive-$version-macos-arm64.tar.gz"
+legacy=gn-drive-darwin-arm64.tar.gz
 work="$(mktemp -d "${TMPDIR:-/tmp}/release-app.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 is_draft() { [ "$(gh release view "$tag" -R "$slug" --json isDraft --jq .isDraft)" = true ]; }
 
-rclone=""
 if [ -z "$ref" ]; then
     is_draft || die "$tag is not a draft release; run the Release (Rust) workflow first"
     # A draft has no tag yet: build the commit CI built.
@@ -77,22 +78,17 @@ if [ -z "$ref" ]; then
     if [[ "$swift" == *'- "v*'* ]]; then
         die "this commit's .github/workflows/release.yml answers to $tag; make a draft from a newer one"
     fi
-    # Ship the rclone that is in the CLI download.
-    mkdir "$work/cli"
-    gh release download "$tag" -R "$slug" -D "$work/cli" -p "$cli" -p "$cli.sha256"
-    (cd "$work/cli" && shasum -a 256 -c "$cli.sha256")
-    tar xzf "$work/cli/$cli" -C "$work/cli" rclone
-    rclone="$work/cli/rclone"
 fi
 
 mkdir "$work/src"
 git -C "$root" archive "$ref" | tar x -C "$work/src"
 # CI cannot build the window (it needs the private ns-gpui crate), so this is
 # where the released source is tested. A failure stops the release.
-CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}" \
-    cargo test --locked --manifest-path "$work/src/apps/gn-drive-gpui/Cargo.toml"
-RCLONE_SRC="${rclone:-${RCLONE_SRC:-}}" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}" \
-    "$work/src/scripts/bundle-rust-app.sh" "$version"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
+cargo test --locked --manifest-path "$work/src/apps/gn-drive-gpui/Cargo.toml"
+# The pinned, checksummed rclone, as CI ships it.
+rclone="$("$work/src/scripts/ci-rclone.sh" arm64 "$work/rclone")"
+RCLONE_SRC="$rclone" "$work/src/scripts/bundle-rust-app.sh" "$version"
 
 mkdir -p "$out"
 rm -f "$out/$zip" "$out/$zip.sha256"
@@ -102,20 +98,42 @@ ditto -c -k --sequesterRsrc --keepParent "$work/src/dist/rust/GNDrive.app" "$out
 echo "==> built $out/$zip"
 [ "$publish" = 1 ] || exit 0
 
+# The command-line downloads, from the same build as the app.
+mkdir "$work/pkg"
+cp "$work/src/dist/rust/GNDrive.app/Contents/MacOS/gn-drive" \
+    "$work/src/dist/rust/GNDrive.app/Contents/MacOS/rclone" "$work/pkg/"
+tar czf "$out/$cli" -C "$work/pkg" gn-drive rclone
+cp "$out/$cli" "$out/$legacy"
+(cd "$out" && for file in "$cli" "$legacy"; do shasum -a 256 "$file" > "$file.sha256"; done)
+
+# The signer is built from the released source, so it refuses a key that
+# the released app does not trust.
+(cd "$work/src" && cargo build --release --locked -p gn-drive-core --example release_sign)
+signer="$CARGO_TARGET_DIR/release/examples/release_sign"
+node "$root/scripts/sign-release.mjs" "$signer" "$version" "$out/$zip" "$out/$cli" "$out/$legacy"
+"$signer" verify "$version" "$out/$zip" "$out/$cli" "$out/$legacy"
+
 is_draft || die "$tag stopped being a draft; nothing uploaded"
-gh release upload "$tag" -R "$slug" "$out/$zip" "$out/$zip.sha256" --clobber
+upload=()
+for file in "$zip" "$cli" "$legacy"; do
+    upload+=("$out/$file" "$out/$file.sha256" "$out/$file.sig")
+done
+gh release upload "$tag" -R "$slug" "${upload[@]}" --clobber
 # Publish only what downloads back as it was built.
 mkdir "$work/check"
 gh release download "$tag" -R "$slug" -D "$work/check"
-# These files and no others, each with a checksum that matches.
+# These files and no others, each as built here.
 want=""
-for file in "$zip" "$cli" gn-drive-darwin-arm64.tar.gz; do
-    want="$want$file"$'\n'"$file.sha256"$'\n'
-    [ "$(awk '{print $2}' "$work/check/$file.sha256")" = "$file" ] || die "$file.sha256 is about another file"
-    (cd "$work/check" && shasum -a 256 -c "$file.sha256") || die "$file does not match its checksum"
+for file in "${upload[@]}"; do
+    name="${file##*/}"
+    want="$want$name"$'\n'
+    cmp "$file" "$work/check/$name" || die "$name is not the one built here"
 done
 [ "$(ls "$work/check" | sort)" = "$(printf %s "$want" | sort)" ] || die "the draft holds other files than expected"
-cmp "$out/$zip" "$work/check/$zip" || die "$zip is not the one built here"
+for file in "$zip" "$cli" "$legacy"; do
+    (cd "$work/check" && shasum -a 256 -c "$file.sha256") || die "$file does not match its checksum"
+    "$signer" verify "$version" "$work/check/$file"
+done
 if [ "$prerelease" = 1 ]; then
     gh release edit "$tag" -R "$slug" --draft=false --prerelease --latest=false
 else

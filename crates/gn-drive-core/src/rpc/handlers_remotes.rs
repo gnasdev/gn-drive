@@ -574,6 +574,10 @@ impl Dispatcher {
         let log = self.container().log.clone();
         opts.log = Arc::new(move |msg| log.info(&format!("update: {msg}"), &[]));
         opts.fetcher = self.update_fetcher();
+        #[cfg(test)]
+        if let Some(keys) = self.update_public_keys() {
+            opts.public_keys = keys;
+        }
         if let Some(base) = self.update_api_base() {
             opts.api_base = base;
         }
@@ -1662,11 +1666,18 @@ mod tests {
                     {"name":"GNDrive-2.0.0-macos.zip",
                      "browser_download_url":"https://dl.test/GNDrive-2.0.0-macos.zip"},
                     {"name":"GNDrive-2.0.0-macos.zip.sha256",
-                     "browser_download_url":"https://dl.test/GNDrive-2.0.0-macos.zip.sha256"}
+                     "browser_download_url":"https://dl.test/GNDrive-2.0.0-macos.zip.sha256"},
+                    {"name":"GNDrive-2.0.0-macos.zip.sig",
+                     "browser_download_url":"https://dl.test/GNDrive-2.0.0-macos.zip.sig"}
                 ]
             })
             .to_string(),
         );
+        let seed = "07".repeat(32);
+        let sig =
+            crate::release_sig::sign(&seed, "2.0.0", "GNDrive-2.0.0-macos.zip", &bytes).unwrap();
+        http.route("https://dl.test/GNDrive-2.0.0-macos.zip.sig", 200, sig);
+        f.d.set_update_public_keys(vec![crate::release_sig::public_key(&seed).unwrap()]);
         http.route("https://dl.test/GNDrive-2.0.0-macos.zip", 200, bytes);
         http.route(
             "https://dl.test/GNDrive-2.0.0-macos.zip.sha256",

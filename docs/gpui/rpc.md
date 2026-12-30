@@ -463,6 +463,7 @@ Service / update:
 | `already_up_to_date` | `SelfUpdateError.alreadyUpToDate` |
 | `no_matching_asset` | `SelfUpdateError.noMatchingAsset` |
 | `checksum_mismatch` | `SelfUpdateError.checksumMismatch` |
+| `signature_invalid` | the release file has no signature, or it does not verify with a pinned key |
 
 ### 4.3 Redaction
 
@@ -1765,7 +1766,7 @@ Result:
 ```
 
 Errors: `already_up_to_date`, `no_release`, `no_matching_asset`,
-`checksum_mismatch`, `update_failed`, `unsupported`.
+`checksum_mismatch`, `signature_invalid`, `update_failed`, `unsupported`.
 
 Important constraints:
 
@@ -2093,6 +2094,7 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2026-12-30 — `update.apply` installs only a release file signed with a pinned ed25519 key, and fails with the new code `signature_invalid` otherwise. No method or shape changes.
 - 2026-12-30 — No method or shape changes. New `gn_drive_core::rpc::is_control(method)`: the stop methods, `auth.lock`, `app.quit` and `remotes.oauth.cancel` get a worker of their own. `Dispatcher::shutdown` also ends a waiting sign-in. `remotes.test`, quota and browsing fail after 20 s without an answer (60 s for a recursive listing). `auth.lock` is refused with `sync_running` while a cloud account is being changed.
 - 2026-12-30 — No method or shape changes. `auth.json` `password_hash` is now `$argon2id-hkdf-v2$…`; the key is no longer stored. The first `auth.unlock` of an older folder rewrites it and re-encrypts with a new key on the next lock.
 - 2026-12-26 — No method or shape changes. `runtime.snapshot` holds every event published before the status it reports, so a run that ended no longer shows the previous run's `lastError`. A slow reader can miss `sync:progress` events of a running sync; state changes are kept. A board edge that reads a folder another edge writes now runs after it. A schedule for every hour also runs in the hour the clock repeats.
