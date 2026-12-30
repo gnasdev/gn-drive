@@ -14,7 +14,7 @@
 #                                             latest release. Builds nothing.
 #
 # `--ref <commit>` builds another commit, to try the build. It never publishes.
-# The source is exported from the commit, so local edits are not built. A
+# The window's tests run on that source first. Local edits are not built. A
 # published release is never touched. The app is ad hoc signed, not notarised.
 set -euo pipefail
 
@@ -87,6 +87,10 @@ fi
 
 mkdir "$work/src"
 git -C "$root" archive "$ref" | tar x -C "$work/src"
+# CI cannot build the window (it needs the private ns-gpui crate), so this is
+# where the released source is tested. A failure stops the release.
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}" \
+    cargo test --locked --manifest-path "$work/src/apps/gn-drive-gpui/Cargo.toml"
 RCLONE_SRC="${rclone:-${RCLONE_SRC:-}}" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}" \
     "$work/src/scripts/bundle-rust-app.sh" "$version"
 
