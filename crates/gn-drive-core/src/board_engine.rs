@@ -209,6 +209,7 @@ impl BoardEngine {
     pub fn execute_sync(
         &self,
         board_id: &str,
+        token: &CancellationToken,
         stop_on_error: bool,
         allow_empty_source: bool,
         on_progress: EdgeProgress<'_>,
@@ -218,7 +219,7 @@ impl BoardEngine {
         self.run_board(
             &b,
             sync.as_ref(),
-            &CancellationToken::new(),
+            token,
             Options {
                 stop_on_error,
                 allow_empty_source,
@@ -847,10 +848,16 @@ mod tests {
         let fx = fixture(StubSync::default());
         let seen = Mutex::new(Vec::new());
         fx.eng
-            .execute_sync("b1", true, false, &|layer, idx, total, e, _s, _d, err| {
-                seen.lock()
-                    .push((layer, idx, total, e.id.clone(), err.is_none()));
-            })
+            .execute_sync(
+                "b1",
+                &CancellationToken::new(),
+                true,
+                false,
+                &|layer, idx, total, e, _s, _d, err| {
+                    seen.lock()
+                        .push((layer, idx, total, e.id.clone(), err.is_none()));
+                },
+            )
             .unwrap();
         let mut seen = seen.into_inner();
         seen.sort();
@@ -880,7 +887,13 @@ mod tests {
         });
         let e = fx
             .eng
-            .execute_sync("b1", true, false, &|_, _, _, _, _, _, _| {})
+            .execute_sync(
+                "b1",
+                &CancellationToken::new(),
+                true,
+                false,
+                &|_, _, _, _, _, _, _| {},
+            )
             .unwrap_err();
         assert_eq!(
             e,
@@ -899,7 +912,13 @@ mod tests {
         });
         let e = fx
             .eng
-            .execute_sync("b1", false, false, &|_, _, _, _, _, _, _| {})
+            .execute_sync(
+                "b1",
+                &CancellationToken::new(),
+                false,
+                false,
+                &|_, _, _, _, _, _, _| {},
+            )
             .unwrap_err();
         assert_eq!(
             e,

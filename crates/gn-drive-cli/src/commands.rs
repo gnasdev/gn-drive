@@ -13,7 +13,9 @@ use gn_drive_core::launchd::{LaunchdService, READY_WAIT, START_LOCKED, ServiceSc
 use gn_drive_core::logger::{LogMode, Logger};
 use gn_drive_core::models::{Profile, profile_direction};
 use gn_drive_core::paths::Paths;
-use gn_drive_core::rclone::{EMPTY_SOURCE, RcloneAction, RcloneClient, SyncConfig, SyncStats};
+use gn_drive_core::rclone::{
+    CancellationToken, EMPTY_SOURCE, RcloneAction, RcloneClient, SyncConfig, SyncStats,
+};
 use gn_drive_core::self_update::{self, SelfUpdateError, UpdateOptions};
 use gn_drive_core::sync_engine::SyncEngine;
 use parking_lot::Mutex;
@@ -53,7 +55,35 @@ struct App(Arc<AppContainer>);
 
 impl App {
     fn new() -> Result<App, crate::CliError> {
-        Ok(App(make_app(None, None)?))
+        Ok(App::interruptible()?.0)
+    }
+
+    /// Ctrl+C and SIGTERM do not end the process: the token is cancelled and
+    /// reading commands are stopped, so the command returns and the settings
+    /// are encrypted again.
+    fn interruptible() -> Result<(App, CancellationToken), crate::CliError> {
+        let token = CancellationToken::new();
+        let opened: Arc<Mutex<Option<Arc<RcloneClient>>>> = Arc::default();
+        // Before the unlock: a signal from here on must not leave plaintext.
+        let mut signals = signal_hook::iterator::Signals::new([
+            signal_hook::consts::SIGINT,
+            signal_hook::consts::SIGTERM,
+        ])?;
+        let (cancel, rclone) = (token.clone(), opened.clone());
+        std::thread::spawn(move || {
+            if signals.forever().next().is_some() {
+                cancel.cancel();
+                if let Some(rc) = rclone.lock().as_ref() {
+                    rc.stop_commands();
+                }
+            }
+        });
+        let app = App(make_app(None, None)?);
+        *opened.lock() = app.rclone();
+        if token.is_cancelled() {
+            return Err(app_err("interrupted"));
+        }
+        Ok((app, token))
     }
 }
 
@@ -109,6 +139,12 @@ pub fn run(a: RunArgs) -> CliResult {
     }
     let locker = InstanceLocker::acquire(&dir)?;
 
+    // SIGINT/SIGTERM are waited for below. Caught from before the unlock: one
+    // that comes early must not end the process with the settings decrypted.
+    let mut signals = signal_hook::iterator::Signals::new([
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGTERM,
+    ])?;
     let app = match AppContainer::new(opts) {
         Err(AppError::Auth(AuthError::InvalidPassword | AuthError::Locked { .. })) if a.service => {
             locker.release();
@@ -136,11 +172,6 @@ pub fn run(a: RunArgs) -> CliResult {
         let _ = std::io::stdout().flush();
     }
 
-    // Wait for SIGINT/SIGTERM.
-    let mut signals = signal_hook::iterator::Signals::new([
-        signal_hook::consts::SIGINT,
-        signal_hook::consts::SIGTERM,
-    ])?;
     let _ = signals.forever().next();
     app.log.info("signal received, shutting down", &[]);
 
@@ -306,7 +337,7 @@ pub fn sync(a: SyncArgs) -> CliResult {
     let Some(action) = RcloneAction::parse(&act) else {
         return Err(app_err(format!("sync: unknown action {act}")));
     };
-    let app = App::new()?;
+    let (app, interrupted) = App::interruptible()?;
     let store = app.store().ok_or_else(|| app_err("store not ready"))?;
     let p = store.get_profile(&a.profile)?;
     println!("→ {} sync: {} → {} (action={act})", p.name, p.from, p.to);
@@ -344,7 +375,7 @@ pub fn sync(a: SyncArgs) -> CliResult {
             *l = s;
         }
     };
-    match rclone.sync(&cfg, Some(&on_progress), None) {
+    match rclone.sync(&cfg, Some(&on_progress), Some(&interrupted)) {
         Ok(res) => {
             println!();
             println!(
@@ -379,7 +410,7 @@ fn with_flag(message: &str) -> String {
 
 pub fn board(a: BoardArgs) -> CliResult {
     let stop_on_error = !a.no_stop_on_error;
-    let app = App::new()?;
+    let (app, interrupted) = App::interruptible()?;
     let store = app.store().ok_or_else(|| app_err("store not ready"))?;
     let rclone: Arc<RcloneClient> = app
         .rclone()
@@ -405,6 +436,7 @@ pub fn board(a: BoardArgs) -> CliResult {
     let out = Mutex::new(());
     eng.execute_sync(
         &a.board_id,
+        &interrupted,
         stop_on_error,
         a.allow_empty_source,
         &|layer, idx, total, edge, src, dst, err| {

@@ -909,3 +909,57 @@ fn the_service_writes_its_health_refuses_a_second_copy_and_stops_on_a_signal() {
     };
     assert!(status.success(), "{status}");
 }
+
+/// Ctrl+C or SIGTERM in the middle of a one-shot sync stops rclone and leaves
+/// the settings encrypted.
+#[test]
+fn a_signal_during_a_sync_leaves_the_settings_encrypted() {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let e = env();
+        let started = e._tmp.path().join("started");
+        std::fs::write(
+            format!("{}/rclone", e.bin),
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  version) echo rclone v9.9.9-fake ;;\n  sync) : > '{}'; exec sleep 30 ;;\nesac\nexit 0\n",
+                started.display()
+            ),
+        )
+        .unwrap();
+        push_profile(&e, std::path::Path::new(&e.bin));
+        gn_drive_core::auth::AuthService::new(
+            &e.cfg,
+            &gn_drive_core::logger::Logger::quiet(),
+            None,
+        )
+        .unwrap()
+        .setup_password("test-pass-1")
+        .unwrap();
+        let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("gn-drive"))
+            .args(["sync", "push", "--profile", "p"])
+            .env("HOME", &e.home)
+            .env("GN_DRIVE_CONFIG_DIR", &e.cfg)
+            .env("GN_DRIVE_PASSWORD", "test-pass-1")
+            .env("PATH", format!("{}:/usr/bin:/bin", e.bin))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !started.exists() {
+            assert!(std::time::Instant::now() < deadline, "rclone never ran");
+            assert!(child.try_wait().unwrap().is_none(), "ended before rclone");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // SAFETY: a signal to the child spawned above, not yet reaped.
+        unsafe { libc::kill(child.id() as i32, signal) };
+        let status = child.wait().unwrap();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "rclone was not stopped"
+        );
+        assert_eq!(status.code(), Some(1), "the command returns by itself");
+        let has = |name: &str| std::path::Path::new(&e.cfg).join(name).exists();
+        assert!(has("gn-drive.db.enc"));
+        assert!(!has("gn-drive.db") && !has("rclone.conf"));
+    }
+}

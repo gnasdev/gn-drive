@@ -446,6 +446,20 @@ impl OAuthManager {
         true
     }
 
+    /// Cancel a waiting sign-in and wait, at most `limit`, for its child to
+    /// exit: left alone it keeps port 53682, and nothing is left to expire it.
+    pub fn shutdown(&self, limit: Duration) {
+        let sessions: Vec<Arc<OAuthSession>> =
+            self.inner.reg.lock().sessions.values().cloned().collect();
+        for session in &sessions {
+            self.cancel(&session.id);
+        }
+        let deadline = Instant::now() + limit;
+        while sessions.iter().any(|s| s.child.lock().is_some()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub fn forget(&self, id: &str) {
         let removed = {
             let mut reg = self.inner.reg.lock();

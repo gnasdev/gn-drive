@@ -918,6 +918,22 @@ mod tests {
         sp.exit(0);
     }
 
+    /// Quitting while a sign-in waits must not leave `rclone authorize` on its
+    /// port.
+    #[test]
+    fn shutdown_ends_a_waiting_sign_in() {
+        let (f, sp) = oauth_fx();
+        sp.push_script(Script {
+            initial: vec![(StreamKind::Stderr, URL_OUTPUT.into())],
+            ..Default::default()
+        });
+        f.d.handle("remotes.oauth.start", json!({"type":"drive"}))
+            .unwrap();
+        assert_eq!(sp.terminate_count(), 0);
+        f.d.shutdown();
+        assert_eq!(sp.terminate_count(), 1);
+    }
+
     #[test]
     fn oauth_start_validation_and_result() {
         let (f, sp) = oauth_fx();
