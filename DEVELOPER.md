@@ -7,7 +7,7 @@ Contributor notes for GN Drive. User-facing install/usage stays in [README.md](.
 ```text
 crates/gn-drive-core/     Engine library (auth, store, rclone, engines, rpc::Dispatcher)
 crates/gn-drive-cli/      Binary `gn-drive`
-Sources/                  Swift engine + CLI + SwiftUI app (releases are still built from it)
+Sources/                  Swift engine + CLI + SwiftUI app (old; releases are built from Rust since v0.7.0)
 internal/, cmd/, frontend/  Go + Vue reference only — do not extend
 docs/gpui/                RPC protocol and use cases the GPUI window codes against
 docs/rust-port.md         Swift → Rust module map and data-compat notes
@@ -25,7 +25,7 @@ Dispatcher --> AppContainer --> auth, store, sync/flow/board engines, rclone
 
 **Portal mode** (`gn-drive run`, and `serve`): the process starts while locked. Unlock opens the store and rclone and attaches the engines.
 
-**CLI one-shots** (`sync`, `profile`, `remote`, `board`, …): non-portal. A configured master password needs `--password` / `GN_DRIVE_PASSWORD`, or an already-plaintext config.
+**CLI one-shots** (`sync`, `profile`, `remote`, `board`, …): non-portal. A configured master password needs `GN_DRIVE_PASSWORD` (only `run` and `serve` also take `--password`), or an already-plaintext config.
 
 There is no loopback HTTP server and no embedded SPA in the Rust build.
 
