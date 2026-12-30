@@ -4598,6 +4598,27 @@ mod tests {
         });
     }
 
+    /// Adding an account is several commands; a close in the middle must not
+    /// leave it half added.
+    #[test]
+    fn a_change_under_way_finishes_before_a_close() {
+        let fake = Arc::new(FakeRunner::new());
+        let c = client(&fake);
+        std::thread::scope(|sc| {
+            let change = c.hold_config().unwrap();
+            let close = sc.spawn(|| c.close());
+            while !c.jobs.close_asked() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            c.test_remote("x").unwrap();
+            c.delete_remote("x").unwrap();
+            assert!(!close.is_finished());
+            drop(change);
+            close.join().unwrap();
+        });
+        assert!(c.test_remote("x").is_err());
+    }
+
     #[test]
     fn the_pending_listing_ends_with_its_run() {
         let fake = Arc::new(FakeRunner::new());

@@ -74,7 +74,7 @@ Format 1 (`$argon2id$…`, up to 0.7.4) stored the AES key as the hash, so a cop
 - Nothing is rewritten while another process has the database open.
 - `legacy_salt` (not secret) lets the password open files that a 0.7.4 process still running during the upgrade encrypted with the old key.
 
-A build that reads only format 1 reports "auth.json holds no usable password" and changes nothing. To go back to one, remove the master password first. Old copies of the folder still hold the old key: see the 0.7.5 release notes.
+A build that reads only format 1 reports "auth.json holds no usable password" and changes nothing. To go back to one, remove the master password first. Old copies of the folder still hold the old key: see the changelog.
 
 `create_remote` (CLI `remote add`) passes `--non-interactive`. OAuth backends fail closed instead of opening a browser. The RPC wizard uses `create_remote_non_interactive` and returns `oauth_required`; `remotes.oauth.start` is the only path that spawns `rclone authorize`, and only for that call. Tests inject `FakeSpawner` / `FakeRunner`.
 

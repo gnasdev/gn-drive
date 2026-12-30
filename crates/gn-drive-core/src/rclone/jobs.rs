@@ -25,10 +25,11 @@ pub(crate) struct Job<'a> {
 }
 
 impl Jobs {
-    /// `None` once the client is closed.
+    /// `None` once the client is closed and no change is in progress.
     pub(super) fn enter(&self, write: bool) -> Option<Job<'_>> {
         let mut st = self.state.lock();
-        if st.closed {
+        // A change already under way may need more commands to finish or undo.
+        if st.closed && st.writes == 0 {
             return None;
         }
         if write {
@@ -39,12 +40,19 @@ impl Jobs {
         Some(Job { jobs: self, write })
     }
 
+    /// Whether running reads are to be stopped.
     pub(super) fn closed(&self) -> bool {
-        self.state.lock().closed
+        let st = self.state.lock();
+        st.closed && st.writes == 0
     }
 
     pub(super) fn writing(&self) -> bool {
         self.state.lock().writes > 0
+    }
+
+    #[cfg(test)]
+    pub(super) fn close_asked(&self) -> bool {
+        self.state.lock().closed
     }
 
     /// Refuse new commands, which also stops the reads that are running.
