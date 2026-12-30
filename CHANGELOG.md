@@ -4,6 +4,10 @@ All notable changes to GN Drive will be documented in this file.
 
 ## Unreleased
 
+## [v0.7.5] - 2026-12-30
+
+For users: [docs/releases/0.7.5.md](docs/releases/0.7.5.md).
+
 - A very large `@every` interval is refused. Saved, it stopped the engine from starting.
 - A service installed with `GN_DRIVE_CONFIG_DIR` now runs against that folder, and `&` or `<` in a path no longer breaks its launchd file.
 - `service status` shows the last sync, the next schedule, the running tasks and the last error.
