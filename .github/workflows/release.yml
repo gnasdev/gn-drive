@@ -65,7 +65,7 @@ jobs:
           shasum -a 256 gn-drive-darwin-arm64.tar.gz > gn-drive-darwin-arm64.tar.gz.sha256
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           body_path: docs/releases/${{ env.VERSION }}.md
           # Off: main also holds Rust changes that this Swift build does not contain.
