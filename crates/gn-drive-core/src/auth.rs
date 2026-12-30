@@ -1,10 +1,19 @@
 //! Master password auth: Argon2id + AES-256-GCM — port of `AuthService.swift`
-//! (and `internal/auth/auth.go`). Keeps the same `auth.json` wire format.
+//! (and `internal/auth/auth.go`), with the key kept out of `auth.json`
+//! (format 2, see [`crate::argon2id`]).
+//!
+//! A format 1 folder is migrated when it is next opened: with a password at
+//! once to a new salt; with a key remembered by the OS to the same salt, and to
+//! a new one when the password is next typed. `legacy_salt` (not secret) lets
+//! the password still open files that a process of an older build, running
+//! during the upgrade, encrypted with the format 1 key.
 
 use crate::argon2id::{self, Argon2Error};
 use crate::crypto::{self, CryptoError};
 use crate::keychain::{SecureStore, SecureStoreError};
 use crate::logger::Logger;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 use chrono::{DateTime, SecondsFormat, Utc};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -90,6 +99,9 @@ pub struct AuthData {
     pub app_settings: AppSettings,
     pub enabled: bool,
     pub failed_attempts: i64,
+    /// The salt of the format 1 password this one was migrated from.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub legacy_salt: String,
     pub lockout_until: String,
     pub password_hash: String,
 }
@@ -260,14 +272,13 @@ impl AuthService {
             return Err(AuthError::PasswordTooShort);
         }
 
-        let hash = argon2id::create_hash(password)?;
-        let salt = argon2id::extract_salt(&hash)?;
-        let key = argon2id::derive_key(password, &salt)?;
+        let (hash, key) = argon2id::create(password)?;
 
         st.auth_data = AuthData {
             enabled: true,
             password_hash: hash,
             failed_attempts: 0,
+            legacy_salt: String::new(),
             lockout_until: String::new(),
             app_settings: st.auth_data.app_settings.clone(),
         };
@@ -308,7 +319,7 @@ impl AuthService {
             }
         }
 
-        if !argon2id::verify(password, &st.auth_data.password_hash) {
+        let Some(mut key) = argon2id::open(password, &st.auth_data.password_hash) else {
             st.auth_data.failed_attempts += 1;
             if st.auth_data.failed_attempts >= MAX_ATTEMPTS_BEFORE_LOCK {
                 st.auth_data.lockout_until =
@@ -319,15 +330,17 @@ impl AuthService {
             }
             let _ = self.save_auth_data(&st.auth_data);
             return Err(AuthError::InvalidPassword);
-        }
+        };
 
-        let salt = argon2id::extract_salt(&st.auth_data.password_hash)?;
-        let key = argon2id::derive_key(password, &salt)?;
-        self.decrypt_config_files(&key)?;
+        self.decrypt_with_password(password, &key, &st.auth_data)?;
 
         st.auth_data.failed_attempts = 0;
         st.auth_data.lockout_until.clear();
         let _ = self.save_auth_data(&st.auth_data);
+        if let Some(new_key) = self.rekey_on_unlock(&mut st, password) {
+            crypto::zero_bytes(&mut key);
+            key = new_key;
+        }
         self.remember_key(&key);
         st.enc_key = Some(key);
         st.unlocked = true;
@@ -390,13 +403,12 @@ impl AuthService {
         if new.chars().count() < 4 {
             return Err(AuthError::PasswordTooShort);
         }
-        self.reclaim_config_files(old, &st.auth_data.password_hash)?;
+        self.reclaim_config_files(old, &st.auth_data)?;
         self.forget_remembered_key()?;
 
-        let new_hash = argon2id::create_hash(new)?;
-        let new_salt = argon2id::extract_salt(&new_hash)?;
-        let new_key = argon2id::derive_key(new, &new_salt)?;
+        let (new_hash, new_key) = argon2id::create(new)?;
         let data = AuthData {
+            legacy_salt: String::new(),
             password_hash: new_hash,
             ..st.auth_data.clone()
         };
@@ -412,7 +424,7 @@ impl AuthService {
     pub fn remove_password(&self, password: &str) -> Result<(), AuthError> {
         let mut st = self.state.lock();
         self.check_password(&st, password)?;
-        self.reclaim_config_files(password, &st.auth_data.password_hash)?;
+        self.reclaim_config_files(password, &st.auth_data)?;
         match fs::remove_file(&self.auth_file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -639,7 +651,7 @@ impl AuthService {
     /// While unlocked the plaintext is the live copy, so an `.enc` beside it is
     /// stale. An `.enc` on its own was written by another process (a
     /// one-shot of an earlier build encrypts on exit): decrypt it before its key goes away.
-    fn reclaim_config_files(&self, password: &str, hash: &str) -> Result<(), AuthError> {
+    fn reclaim_config_files(&self, password: &str, data: &AuthData) -> Result<(), AuthError> {
         for name in CONFIG_FILES {
             let base = self.config_dir.join(name);
             if base.exists() {
@@ -652,10 +664,110 @@ impl AuthService {
         if !self.has_encrypted_config() {
             return Ok(());
         }
-        let mut key = argon2id::derive_key(password, &argon2id::extract_salt(hash)?)?;
-        let res = self.decrypt_config_files(&key);
+        let mut key =
+            argon2id::open(password, &data.password_hash).ok_or(AuthError::InvalidPassword)?;
+        let res = self.decrypt_with_password(password, &key, data);
         crypto::zero_bytes(&mut key);
         res
+    }
+
+    /// [`Self::decrypt_config_files`], and when `key` does not fit a folder
+    /// migrated from format 1, with the format 1 key of the same password.
+    fn decrypt_with_password(
+        &self,
+        password: &str,
+        key: &[u8],
+        data: &AuthData,
+    ) -> Result<(), AuthError> {
+        match self.decrypt_config_files(key) {
+            Err(AuthError::Crypto(CryptoError::DecryptionFailed))
+                if !data.legacy_salt.is_empty() =>
+            {
+                let salt = STANDARD_NO_PAD
+                    .decode(&data.legacy_salt)
+                    .map_err(|_| CryptoError::DecryptionFailed)?;
+                let mut old = argon2id::derive_key(password, &salt)?;
+                let res = self.decrypt_config_files(&old);
+                crypto::zero_bytes(&mut old);
+                res
+            }
+            other => other,
+        }
+    }
+
+    /// Move to a new salt when the stored password is format 1, or was migrated
+    /// without one. Returns the new key, `None` when nothing changed: the old
+    /// key then stays in use and the next unlock tries again.
+    fn rekey_on_unlock(&self, st: &mut State, password: &str) -> Option<Vec<u8>> {
+        let hash = &st.auth_data.password_hash;
+        let salt = STANDARD_NO_PAD.encode(argon2id::extract_salt(hash).ok()?);
+        // Format 2 with the format 1 salt: migrated without the password.
+        if !argon2id::is_v1(hash) && st.auth_data.legacy_salt != salt {
+            return None;
+        }
+        let legacy_salt = salt;
+        let (password_hash, key) = argon2id::create(password).ok()?;
+        let data = AuthData {
+            legacy_salt,
+            password_hash,
+            ..st.auth_data.clone()
+        };
+        self.replace_password_hash(st, data).then_some(key)
+    }
+
+    /// A remembered format 1 key is the Argon2id output, so format 2 can be
+    /// written from it without the password. Returns the new key.
+    fn rekey_remembered(&self, st: &mut State, key: &[u8]) -> Option<Vec<u8>> {
+        let hash = &st.auth_data.password_hash;
+        if argon2id::v1_stored_key(hash)? != key {
+            return None;
+        }
+        let salt = argon2id::extract_salt(hash).ok()?;
+        let (password_hash, new_key) = argon2id::encode(&salt, key);
+        let data = AuthData {
+            legacy_salt: STANDARD_NO_PAD.encode(salt),
+            password_hash,
+            ..st.auth_data.clone()
+        };
+        self.replace_password_hash(st, data).then_some(new_key)
+    }
+
+    /// Write a password entry that needs another key. Only while every file is
+    /// plaintext and no other process has the database open: anything encrypted
+    /// with the old key, now or later, would not open with the new one.
+    fn replace_password_hash(&self, st: &mut State, data: AuthData) -> bool {
+        let files = self.lock_files();
+        for name in CONFIG_FILES {
+            let base = self.config_dir.join(name);
+            let enc = with_suffix(&base, ".enc");
+            if !enc.exists() {
+                continue;
+            }
+            // Beside its plaintext an `.enc` is stale.
+            if !base.exists() || fs::remove_file(&enc).is_err() {
+                return false;
+            }
+        }
+        let db = self.config_dir.join("gn-drive.db");
+        if db.exists()
+            && let Err(e) = fold_write_ahead_log(&db)
+        {
+            self.logger
+                .warn_err("auth: password format not updated yet", &e, &[]);
+            return false;
+        }
+        // The `.enc` files must be gone on disk before the key changes.
+        if files.is_some_and(|dir| dir.sync_all().is_err()) {
+            return false;
+        }
+        if let Err(e) = self.save_auth_data(&data) {
+            self.logger
+                .warn_err("auth: password format not updated yet", &e, &[]);
+            return false;
+        }
+        st.auth_data = data;
+        self.logger.info("auth: password format updated", &[]);
+        true
     }
 
     fn resume_remembered_key(&self, st: &mut State) {
@@ -683,6 +795,11 @@ impl AuthService {
                 .warn_err("auth: remembered key could not decrypt config", &e, &[]);
             let _ = self.forget_remembered_key();
             return;
+        }
+        if let Some(new_key) = self.rekey_remembered(st, &key) {
+            crypto::zero_bytes(&mut key);
+            key = new_key;
+            self.remember_key(&key);
         }
         st.enc_key = Some(key);
         st.unlocked = true;
@@ -921,7 +1038,7 @@ mod tests {
     /// One shared real hash of "secret" (hashing is ~100ms each).
     fn shared_hash() -> &'static str {
         static H: OnceLock<String> = OnceLock::new();
-        H.get_or_init(|| argon2id::create_hash("secret").unwrap())
+        H.get_or_init(|| argon2id::create("secret").unwrap().0)
     }
 
     fn write_auth(t: &tempfile::TempDir, data: &AuthData) {
@@ -1292,7 +1409,7 @@ mod tests {
             v["password_hash"]
                 .as_str()
                 .unwrap()
-                .starts_with("$argon2id$v=19$")
+                .starts_with("$argon2id-hkdf-v2$v=19$")
         );
     }
 
@@ -1915,5 +2032,208 @@ mod tests {
         s.lock().expect("lock after change");
         s.unlock("other-pw").unwrap();
         s.remove_password("other-pw").expect("remove password");
+    }
+
+    // --- Migration from format 1, whose stored hash is the AES key ---------
+
+    const V1_SALT: &[u8] = b"0123456789abcdef0123456789abcdef";
+
+    /// A locked folder as 0.7.4 and earlier left it, and its AES key.
+    fn v1_folder(t: &tempfile::TempDir) -> Vec<u8> {
+        let key = argon2id::derive_key("testpass", V1_SALT).unwrap();
+        let hash = format!(
+            "$argon2id$v=19$m=65536,t=3,p=4${}${}",
+            STANDARD_NO_PAD.encode(V1_SALT),
+            STANDARD_NO_PAD.encode(&key)
+        );
+        write_auth(
+            t,
+            &AuthData {
+                enabled: true,
+                password_hash: hash,
+                ..Default::default()
+            },
+        );
+        fs::write(t.path().join("rclone.conf"), RC).unwrap();
+        fs::write(t.path().join("gn-drive.db"), b"dbbytes").unwrap();
+        encrypt_with(t, &key);
+        key
+    }
+
+    fn encrypt_with(t: &tempfile::TempDir, key: &[u8]) {
+        for name in CONFIG_FILES {
+            let base = t.path().join(name);
+            let enc = with_suffix(&base, ".enc");
+            crypto::encrypt_file(&path_str(&base), &path_str(&enc), key).unwrap();
+            fs::remove_file(base).unwrap();
+        }
+    }
+
+    fn disk_auth(t: &tempfile::TempDir) -> AuthData {
+        serde_json::from_str(&read(t, "auth.json")).unwrap()
+    }
+
+    /// Nothing `auth.json` holds opens the `.enc` files any more.
+    fn assert_auth_json_holds_no_key(t: &tempfile::TempDir) {
+        let data = disk_auth(t);
+        let parts: Vec<&str> = data.password_hash.split('$').collect();
+        for part in parts.into_iter().chain([data.legacy_salt.as_str()]) {
+            let Ok(candidate) = STANDARD_NO_PAD.decode(part) else {
+                continue;
+            };
+            for name in ENC_FILES {
+                let enc = t.path().join(name);
+                let out = t.path().join("probe");
+                assert!(
+                    crypto::decrypt_file(&path_str(&enc), &path_str(&out), &candidate).is_err(),
+                    "{name} opens with a value from auth.json"
+                );
+            }
+        }
+    }
+
+    fn assert_files_back(t: &tempfile::TempDir) {
+        assert_eq!(read(t, "rclone.conf"), RC);
+        assert_eq!(read(t, "gn-drive.db"), "dbbytes");
+    }
+
+    #[test]
+    fn unlocking_a_format_1_folder_moves_it_to_a_new_salt_and_key() {
+        let t = dir();
+        let old_key = v1_folder(&t);
+        let ks = mem();
+        let s = new_svc(&t, Some(ks.clone()));
+        assert!(matches!(s.unlock("nope"), Err(AuthError::InvalidPassword)));
+        assert!(argon2id::is_v1(&disk_auth(&t).password_hash));
+
+        s.unlock("testpass").unwrap();
+        assert_files_back(&t);
+        let data = disk_auth(&t);
+        assert!(!argon2id::is_v1(&data.password_hash));
+        assert_ne!(
+            argon2id::extract_salt(&data.password_hash).unwrap(),
+            V1_SALT
+        );
+        assert_eq!(data.legacy_salt, STANDARD_NO_PAD.encode(V1_SALT));
+        assert_ne!(ks.get(&s.key_account().unwrap()).unwrap(), old_key);
+
+        s.lock().unwrap();
+        assert_auth_json_holds_no_key(&t);
+        let s = new_svc(&t, None);
+        assert!(matches!(s.unlock("nope"), Err(AuthError::InvalidPassword)));
+        s.unlock("testpass").unwrap();
+        assert_files_back(&t);
+        assert_eq!(disk_auth(&t).password_hash, data.password_hash);
+    }
+
+    #[test]
+    fn a_remembered_format_1_key_migrates_without_a_password_then_gets_a_new_salt() {
+        let t = dir();
+        let old_key = v1_folder(&t);
+        let ks = mem();
+        seed_key(&t, &ks, &old_key);
+        let s = new_svc(&t, Some(ks.clone()));
+        assert!(s.is_unlocked(), "no prompt for a remembered key");
+        assert_files_back(&t);
+        let data = disk_auth(&t);
+        assert!(!argon2id::is_v1(&data.password_hash));
+        assert_eq!(
+            argon2id::extract_salt(&data.password_hash).unwrap(),
+            V1_SALT
+        );
+        let new_key = ks.get(&s.key_account().unwrap()).unwrap();
+        assert_ne!(new_key, old_key);
+
+        // The next process resumes with the new key.
+        s.suspend();
+        assert_auth_json_holds_no_key(&t);
+        let s = new_svc(&t, Some(ks.clone()));
+        assert!(s.is_unlocked());
+        assert_files_back(&t);
+
+        // Typing the password gives the new salt the migration could not.
+        s.lock().unwrap();
+        s.unlock("testpass").unwrap();
+        let after = disk_auth(&t);
+        assert_ne!(
+            argon2id::extract_salt(&after.password_hash).unwrap(),
+            V1_SALT
+        );
+        s.lock().unwrap();
+        assert_auth_json_holds_no_key(&t);
+        s.unlock("testpass").unwrap();
+        assert_files_back(&t);
+    }
+
+    #[test]
+    fn files_an_older_process_encrypted_after_the_migration_still_open() {
+        let t = dir();
+        let old_key = v1_folder(&t);
+        let s = new_svc(&t, None);
+        s.unlock("testpass").unwrap();
+        // A 0.7.4 service that was running all along encrypts on exit.
+        encrypt_with(&t, &old_key);
+
+        let s = new_svc(&t, None);
+        assert!(matches!(s.unlock("nope"), Err(AuthError::InvalidPassword)));
+        s.unlock("testpass").unwrap();
+        assert_files_back(&t);
+        s.lock().unwrap();
+        assert_auth_json_holds_no_key(&t);
+
+        // The same files left for a password change that happens while open.
+        s.unlock("testpass").unwrap();
+        encrypt_with(&t, &old_key);
+        s.change_password("testpass", "newpass").unwrap();
+        assert_files_back(&t);
+    }
+
+    #[test]
+    fn the_format_stays_while_another_process_has_the_database_open() {
+        let t = dir();
+        let key = argon2id::derive_key("testpass", V1_SALT).unwrap();
+        v1_folder(&t);
+        // An unlocked folder: the other process holds the database.
+        for name in ENC_FILES {
+            fs::remove_file(t.path().join(name)).unwrap();
+        }
+        let other = wal_db(&t);
+        let before = read(&t, "auth.json");
+        let s = new_svc(&t, None);
+        s.unlock("testpass").unwrap();
+        assert_eq!(read(&t, "auth.json"), before);
+        assert_eq!(rows(&t), 1);
+
+        drop(other);
+        s.lock().unwrap();
+        // Still the old key, so the older process and this one agree.
+        let enc = t.path().join("gn-drive.db.enc");
+        let out = t.path().join("probe");
+        crypto::decrypt_file(&path_str(&enc), &path_str(&out), &key).unwrap();
+        s.unlock("testpass").unwrap();
+        assert!(!argon2id::is_v1(&disk_auth(&t).password_hash));
+        assert_eq!(rows(&t), 1);
+    }
+
+    #[test]
+    fn a_migration_that_cannot_save_keeps_the_old_password_working() {
+        let t = dir();
+        v1_folder(&t);
+        let s = new_svc(&t, None);
+        // Let the files decrypt, then make only the auth.json write fail.
+        let auth = t.path().join("auth.json");
+        let saved = fs::read(&auth).unwrap();
+        fs::remove_file(&auth).unwrap();
+        fs::create_dir(&auth).unwrap();
+        s.unlock("testpass").unwrap();
+        assert_files_back(&t);
+        s.lock().unwrap();
+        fs::remove_dir(&auth).unwrap();
+        fs::write(&auth, saved).unwrap();
+
+        let s = new_svc(&t, None);
+        s.unlock("testpass").unwrap();
+        assert_files_back(&t);
+        assert!(!argon2id::is_v1(&disk_auth(&t).password_hash));
     }
 }

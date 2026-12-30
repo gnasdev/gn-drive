@@ -4,6 +4,7 @@ All notable changes to GN Drive will be documented in this file.
 
 ## Unreleased
 
+- **Security:** `auth.json` held the encryption key itself (as the password hash), so a copy of the settings folder opened the encrypted files without the master password. The key is now separate, and existing folders are converted the next time they are opened. A copy made before that still holds the old key: sign your cloud accounts in again if such a copy may have leaked. Older versions cannot open a converted folder; remove the master password before going back to one.
 - The window works on your other machines. Pick one at the top of the flow list to edit, run and stop its flows through your own SSH setup and the `gn-drive` installed on it. Nothing is installed, no port is opened, and an unknown host key is refused. This Mac's own syncs keep running.
 
 ## [v0.7.4] - 2026-12-28

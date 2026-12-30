@@ -20,7 +20,7 @@ Edition 2024, `rust-version` 1.95. Dev builds compile `argon2` and `blake2` at o
 | `Paths.swift` | `paths.rs` | Ported. `GN_DRIVE_CONFIG_DIR`, same file names |
 | `Models.swift` | `models.rs` | Ported. Profile JSON is camelCase, `None` omitted |
 | `Crypto.swift` | `crypto.rs` | Ported. File format `[12-byte nonce][AES-256-GCM ct\|\|tag]` |
-| `Argon2` / `CArgon2` | `argon2id.rs` | Ported. `$argon2id$v=19$m=65536,t=3,p=4$…` |
+| `Argon2` / `CArgon2` | `argon2id.rs` | Ported, then changed: format 2 (below) keeps the key out of `auth.json` |
 | `AuthService.swift` | `auth.rs` | Ported. Setup, unlock, lock, suspend, change, remove |
 | `KeychainStore.swift` | `keychain.rs` | Ported. Same service `gn-drive`, raw generic-password bytes. Tests use `MemorySecureStore`. Real keychain round-trip is `#[ignore]` unless `GN_DRIVE_TEST_KEYCHAIN=1` |
 | `Database.swift` + `Store.swift` | `database.rs`, `store.rs` | Ported. Same SQLite schema and file name `gn-drive.db` |
@@ -51,16 +51,30 @@ Fixtures from `scripts/gen-compat-fixtures.sh` live in `crates/gn-drive-core/tes
 `tests/compat_fixtures.rs` checks:
 
 - The locked fixture's `auth.json` hash verifies, unlock decrypts `rclone.conf.enc` and `gn-drive.db.enc`, and profiles, schedules, history, settings, boards, flows, and delta state match `expected.json`.
+- Unlocking the fixture moves its format 1 password to format 2.
 - Locking again and unlocking reads the same rows and the same `rclone.conf` bytes (Rust ciphertext round-trip).
 - The plaintext fixture opens with no password and matches the same dump.
 
-Swift reading a Rust re-encrypted tree is `swift_reads_rust_ciphertext` (`#[ignore]`, so a normal `cargo test` does not rebuild Swift). It runs `scripts/gen-compat-fixtures.sh --verify` on a temp copy. That check passed on 2026-10-22:
+Swift cannot open a format 2 password. `swift_reads_rust_data_after_the_password_is_removed` (`#[ignore]`, so a normal `cargo test` does not rebuild Swift) removes it and runs `scripts/gen-compat-fixtures.sh --verify` on a temp copy:
 
 ```bash
-cargo test -p gn-drive-core --test compat_fixtures -- --ignored swift_reads_rust_ciphertext
+cargo test -p gn-drive-core --test compat_fixtures -- --ignored swift_reads_rust_data
 ```
 
 That command builds the Swift package. It uses `MemorySecureStore` and a temp dir.
+
+## Password format
+
+`auth.json` `password_hash` is `$argon2id-hkdf-v2$v=19$m=65536,t=3,p=4$<salt>$<verifier>`. Argon2id runs once, and HKDF-SHA256 splits its output into the verifier (`gn-drive/v2/verifier`) and the AES-256 key (`gn-drive/v2/config-key`). The `.enc` layout is unchanged.
+
+Format 1 (`$argon2id$…`, up to 0.7.4) stored the AES key as the hash, so a copy of the config folder opened the `.enc` files without the password. It is read only to migrate:
+
+- Unlocking with the password writes format 2 with a new salt.
+- A session resumed from the OS keychain writes format 2 with the same salt, without a prompt; the next unlock with the password draws a new one.
+- Nothing is rewritten while another process has the database open.
+- `legacy_salt` (not secret) lets the password open files that a 0.7.4 process still running during the upgrade encrypted with the old key.
+
+A build that reads only format 1 reports "auth.json holds no usable password" and changes nothing. To go back to one, remove the master password first. Old copies of the folder still hold the old key: see the 0.7.5 release notes.
 
 `create_remote` (CLI `remote add`) passes `--non-interactive`. OAuth backends fail closed instead of opening a browser. The RPC wizard uses `create_remote_non_interactive` and returns `oauth_required`; `remotes.oauth.start` is the only path that spawns `rclone authorize`, and only for that call. Tests inject `FakeSpawner` / `FakeRunner`.
 

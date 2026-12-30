@@ -8,7 +8,7 @@
 # Swift tree (releases are still built from it; kept until the coordinator deletes it)
 
 - `Sources/GNDriveCore` and `Sources/gn-drive` are the Swift originals. Do not edit them for the Rust port. `GNDriveApp` is the SwiftUI app. Go (`internal/`, `cmd/`) and Vue (`frontend/`) are reference only.
-- Argon2id hashes stay `$argon2id$v=19$m=65536,t=3,p=4$…`. `.enc` files are `[12-byte nonce][AES-256-GCM ct||tag]`. The SQLite schema is unchanged.
+- Rust writes `$argon2id-hkdf-v2$v=19$m=65536,t=3,p=4$…`: the stored value is an HKDF verifier, never the AES key (`docs/rust-port.md` "Password format"). `$argon2id$…` (Swift, and Rust up to 0.7.4) stored the key and is only read to migrate. `.enc` files are `[12-byte nonce][AES-256-GCM ct||tag]`. The SQLite schema is unchanged.
 - Swift build/test/bundle: `task swift:build`, `task swift:test`, `task swift:dist`, `task swift:dev`. Those are not the default `task build` / `task test` / `task dist`.
 
 # Runtime edge telemetry
