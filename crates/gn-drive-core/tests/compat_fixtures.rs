@@ -312,6 +312,11 @@ fn swift_locked_fixture_unlocks_and_matches_expected() {
 
     let (auth, store) = open_locked(&dir);
     assert!(auth.is_unlocked());
+    // Unlocking moved Swift's key-is-the-hash entry to format 2.
+    let migrated: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("auth.json")).unwrap()).unwrap();
+    let migrated = migrated["password_hash"].as_str().unwrap();
+    assert!(migrated.starts_with("$argon2id-hkdf-v2$"), "{migrated}");
     let rc = fs::read_to_string(dir.join("rclone.conf")).unwrap();
     let expect_rc = fs::read_to_string(fix.join("expected/rclone.conf")).unwrap();
     assert_eq!(rc, expect_rc);
@@ -389,12 +394,13 @@ fn swift_plain_fixture_reads_without_a_password() {
     );
 }
 
-/// Rust re-encrypts the Swift fixture; the Swift verifier must unlock it.
-/// Not part of `cargo test` — it builds the Swift package. Run with:
-/// `cargo test -p gn-drive-core --test compat_fixtures -- --ignored swift_reads_rust_ciphertext`
+/// Swift cannot open a format 2 password, so the way back to it is removing the
+/// password first. It must then read what Rust wrote.
+///
+/// `cargo test -p gn-drive-core --test compat_fixtures -- --ignored swift_reads_rust_data`
 #[test]
 #[ignore = "builds and runs the Swift verifier"]
-fn swift_reads_rust_ciphertext() {
+fn swift_reads_rust_data_after_the_password_is_removed() {
     let fix = fixtures_dir();
     let expected: Value =
         serde_json::from_str(&fs::read_to_string(fix.join("expected.json")).unwrap()).unwrap();
@@ -404,6 +410,8 @@ fn swift_reads_rust_ciphertext() {
     let (auth, store) = open_locked(&dir);
     store.close();
     auth.lock().unwrap();
+    auth.unlock(PASSWORD).unwrap();
+    auth.remove_password(PASSWORD).unwrap();
 
     let verify = tmp.path().join("verify");
     copy_dir(&dir, &verify);
@@ -423,7 +431,7 @@ fn swift_reads_rust_ciphertext() {
     );
     let dump: Value =
         serde_json::from_str(&fs::read_to_string(verify.join("swift-dump.json")).unwrap()).unwrap();
-    assert_eq!(dump["authSetup"], true);
+    assert_eq!(dump["authSetup"], false);
     assert_eq!(
         dump["rcloneConf"],
         fs::read_to_string(fix.join("expected/rclone.conf")).unwrap()

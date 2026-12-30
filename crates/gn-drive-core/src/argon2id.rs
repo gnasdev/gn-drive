@@ -1,17 +1,30 @@
-//! Argon2id password hashing — port of `Argon2.swift`.
+//! Argon2id password hashing and key derivation.
 //!
-//! Wire format matches alexedwards/argon2id used by the Go version:
-//! `$argon2id$v=19$m=65536,t=3,p=4$<salt_b64_no_pad>$<hash_b64_no_pad>`
+//! Current format: `$argon2id-hkdf-v2$v=19$m=65536,t=3,p=4$<salt>$<verifier>`
+//! (base64 without padding). Argon2id runs once; HKDF-SHA256 splits its output
+//! into the stored verifier and the AES-256 key, so `auth.json` does not hold
+//! the key.
+//!
+//! Format 1 (`$argon2id$…`, Go, Swift and Rust up to 0.7.4) stored the Argon2id
+//! output itself, which is also the AES key. It is only read, to migrate.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
+use hkdf::Hkdf;
+use sha2::Sha256;
 
 pub const MEMORY: u32 = 64 * 1024; // KiB
 pub const ITERATIONS: u32 = 3;
 pub const PARALLELISM: u32 = 4;
 pub const KEY_LENGTH: usize = 32;
 pub const SALT_LENGTH: usize = 32;
+
+/// Marks format 2. A build that does not know it finds no usable password in
+/// `auth.json` and changes nothing.
+const V2_ID: &str = "argon2id-hkdf-v2";
+const VERIFIER_INFO: &[u8] = b"gn-drive/v2/verifier";
+const KEY_INFO: &[u8] = b"gn-drive/v2/config-key";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Argon2Error {
@@ -29,24 +42,51 @@ fn hash_raw(password: &[u8], salt: &[u8], out: &mut [u8]) -> Result<(), Argon2Er
         .map_err(|e| Argon2Error::HashFailed(e.to_string()))
 }
 
-/// Derive a raw 32-byte key (used for the AES-256 encryption key).
+/// The raw Argon2id output for `password` and `salt`. Under format 1 this is
+/// both the stored hash and the AES key.
 pub fn derive_key(password: &str, salt: &[u8]) -> Result<Vec<u8>, Argon2Error> {
     let mut out = vec![0u8; KEY_LENGTH];
     hash_raw(password.as_bytes(), salt, &mut out)?;
     Ok(out)
 }
 
-/// Create an encoded hash string with a fresh random 32-byte salt.
-pub fn create_hash(password: &str) -> Result<String, Argon2Error> {
+fn expand(ikm: &[u8], info: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; KEY_LENGTH];
+    Hkdf::<Sha256>::new(None, ikm)
+        .expand(info, &mut out)
+        .expect("32 bytes is a valid HKDF-SHA256 length");
+    out
+}
+
+/// The format 2 string to store, and the AES key that goes with it, from the
+/// Argon2id output `ikm` for `salt`.
+pub fn encode(salt: &[u8], ikm: &[u8]) -> (String, Vec<u8>) {
+    let encoded = format!(
+        "${V2_ID}$v=19$m={MEMORY},t={ITERATIONS},p={PARALLELISM}${}${}",
+        STANDARD_NO_PAD.encode(salt),
+        STANDARD_NO_PAD.encode(expand(ikm, VERIFIER_INFO))
+    );
+    (encoded, expand(ikm, KEY_INFO))
+}
+
+/// A new format 2 string with a fresh random salt, and its AES key.
+pub fn create(password: &str) -> Result<(String, Vec<u8>), Argon2Error> {
     let mut salt = [0u8; SALT_LENGTH];
     rand::fill(&mut salt[..]);
-    let mut out = [0u8; KEY_LENGTH];
-    hash_raw(password.as_bytes(), &salt, &mut out)?;
-    Ok(format!(
-        "$argon2id$v=19$m={MEMORY},t={ITERATIONS},p={PARALLELISM}${}${}",
-        STANDARD_NO_PAD.encode(salt),
-        STANDARD_NO_PAD.encode(out)
-    ))
+    Ok(encode(&salt, &derive_key(password, &salt)?))
+}
+
+/// Whether `encoded` is format 1, whose stored hash is the AES key.
+pub fn is_v1(encoded: &str) -> bool {
+    !encoded.starts_with(&format!("${V2_ID}$"))
+}
+
+/// For a format 1 string: the stored hash, which is the Argon2id output.
+pub fn v1_stored_key(encoded: &str) -> Option<Vec<u8>> {
+    if !is_v1(encoded) {
+        return None;
+    }
+    b64_raw(encoded.rsplit('$').next()?)
 }
 
 fn b64_raw(s: &str) -> Option<Vec<u8>> {
@@ -78,51 +118,52 @@ fn parse_params(s: &str) -> Option<(u32, u32, u32)> {
     Some((m?, t?, p?))
 }
 
-/// Verify a password against an encoded hash. Accepts both the
-/// `$argon2id$...` (6-part) and legacy `argon2id$...` (5-part) formats.
-pub fn verify(password: &str, encoded: &str) -> bool {
+/// The AES key of the config files when `password` matches `encoded`, `None`
+/// when it does not. Reads format 2 and both format 1 spellings.
+pub fn open(password: &str, encoded: &str) -> Option<Vec<u8>> {
     let parts: Vec<&str> = encoded.split('$').collect();
-    if encoded.starts_with("$argon2id$") {
-        // ["", "argon2id", "v=19", "m=..,t=..,p=..", salt, hash]
+    // ["", id, "v=19", "m=..,t=..,p=..", salt, hash]
+    if encoded.starts_with("$argon2id$") || !is_v1(encoded) {
         if parts.len() != 6 || parts[2] != "v=19" {
-            return false;
+            return None;
         }
-        let Some((m, t, p)) = parse_params(parts[3]) else {
-            return false;
-        };
-        let (Some(salt), Some(stored)) = (b64_raw(parts[4]), b64_raw(parts[5])) else {
-            return false;
-        };
-        let Ok(params) = Params::new(m, t, p, Some(stored.len())) else {
-            return false;
-        };
+        let (m, t, p) = parse_params(parts[3])?;
+        let (salt, stored) = (b64_raw(parts[4])?, b64_raw(parts[5])?);
+        let params = Params::new(m, t, p, Some(stored.len())).ok()?;
         let mut out = vec![0u8; stored.len()];
-        if Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
             .hash_password_into(password.as_bytes(), &salt, &mut out)
-            .is_err()
-        {
-            return false;
-        }
-        return constant_time_eq(&stored, &out);
+            .ok()?;
+        return if is_v1(encoded) {
+            // The key was always derived with the fixed parameters.
+            constant_time_eq(&stored, &out)
+                .then(|| derive_key(password, &salt).ok())
+                .flatten()
+        } else {
+            constant_time_eq(&stored, &expand(&out, VERIFIER_INFO)).then(|| expand(&out, KEY_INFO))
+        };
     }
     // Legacy 5-part format: argon2id$v=19$m=...,t=..,p=..$salt$hash (fixed params).
     if parts.len() != 5 {
-        return false;
+        return None;
     }
-    let (Some(salt), Some(stored)) = (b64_raw(parts[3]), b64_raw(parts[4])) else {
-        return false;
-    };
+    let (salt, stored) = (b64_raw(parts[3])?, b64_raw(parts[4])?);
     let mut out = vec![0u8; stored.len()];
-    if hash_raw(password.as_bytes(), &salt, &mut out).is_err() {
-        return false;
-    }
+    hash_raw(password.as_bytes(), &salt, &mut out).ok()?;
     constant_time_eq(&stored, &out)
+        .then(|| derive_key(password, &salt).ok())
+        .flatten()
+}
+
+/// Whether `password` matches `encoded`.
+pub fn verify(password: &str, encoded: &str) -> bool {
+    open(password, encoded).is_some()
 }
 
 /// Extract the salt from an encoded hash (either format).
 pub fn extract_salt(encoded: &str) -> Result<Vec<u8>, Argon2Error> {
     let parts: Vec<&str> = encoded.split('$').collect();
-    let idx = if encoded.starts_with("$argon2id$") {
+    let idx = if encoded.starts_with("$argon2id$") || !is_v1(encoded) {
         if parts.len() != 6 {
             return Err(Argon2Error::InvalidFormat);
         }
@@ -169,20 +210,32 @@ mod tests {
     }
 
     #[test]
-    fn create_hash_roundtrip_and_format() {
-        let hash = create_hash("hunter2").unwrap();
-        assert!(hash.starts_with("$argon2id$v=19$m=65536,t=3,p=4$"));
+    fn format_2_round_trip_and_key_is_not_stored() {
+        let (hash, key) = create("hunter2").unwrap();
+        assert!(hash.starts_with("$argon2id-hkdf-v2$v=19$m=65536,t=3,p=4$"));
         let parts: Vec<&str> = hash.split('$').collect();
         assert_eq!(parts.len(), 6);
         // Only the `=` in `v=`, `m=`, `t=`, `p=`: no base64 padding.
         assert_eq!(hash.matches('=').count(), 4);
-        assert!(verify("hunter2", &hash));
+        assert_eq!(open("hunter2", &hash), Some(key.clone()));
         assert!(!verify("wrong", &hash));
+        assert!(!is_v1(&hash));
+        assert_eq!(v1_stored_key(&hash), None);
         let salt = extract_salt(&hash).unwrap();
         assert_eq!(salt.len(), SALT_LENGTH);
-        // derive_key with the extracted salt equals the embedded hash.
-        let key = derive_key("hunter2", &salt).unwrap();
-        assert_eq!(STANDARD_NO_PAD.encode(key), parts[5]);
+        // Neither the Argon2id output nor the key is in the string.
+        let ikm = derive_key("hunter2", &salt).unwrap();
+        assert_ne!(key, ikm);
+        assert_ne!(parts[5], STANDARD_NO_PAD.encode(&ikm));
+        assert_ne!(parts[5], STANDARD_NO_PAD.encode(&key));
+    }
+
+    #[test]
+    fn format_1_key_is_the_stored_hash() {
+        assert!(is_v1(VECTOR_ENCODED));
+        let key = open(VECTOR_PASSWORD, VECTOR_ENCODED).unwrap();
+        assert_eq!(hex::encode(&key), VECTOR_RAW_HEX);
+        assert_eq!(v1_stored_key(VECTOR_ENCODED), Some(key));
     }
 
     #[test]

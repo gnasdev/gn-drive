@@ -3112,6 +3112,7 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "hex",
+ "hkdf",
  "libc",
  "parking_lot 0.13.0",
  "rand 0.10.3",

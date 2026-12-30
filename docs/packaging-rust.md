@@ -72,8 +72,10 @@ whose Swift `release.yml` would answer to it.
 
 A released build looks at the latest GitHub release once after it opens and, if
 that is newer, shows "Version x is out" in the status bar, linking to the
-release page. The app does not replace itself: the bundle is swapped by hand.
-`gn-drive self-update` updates the command line outside a bundle, as before.
+release page. From 0.7.4, Apply update and `gn-drive self-update` inside the
+bundle download `GNDrive-<version>-macos.zip`, check it and swap the whole
+bundle; quit and reopen the app. Outside a bundle `gn-drive self-update`
+replaces the command line only.
 
 After any update, ad-hoc signing makes macOS treat the app as a new program, so
 the master password is asked once.

@@ -84,6 +84,13 @@ pub fn serve(a: ServeArgs) -> CliResult {
         ..ContainerOptions::default()
     };
 
+    // Before the unlock: an early signal waits, it does not end the process
+    // with the settings decrypted.
+    let mut signals = signal_hook::iterator::Signals::new([
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGTERM,
+    ])?;
+
     let container: Arc<AppContainer> = match AppContainer::new(opts) {
         Ok(c) => c,
         Err(AppError::RcloneMissing(e)) => {
@@ -127,10 +134,6 @@ pub fn serve(a: ServeArgs) -> CliResult {
         svc_opts,
     ));
 
-    let mut signals = signal_hook::iterator::Signals::new([
-        signal_hook::consts::SIGINT,
-        signal_hook::consts::SIGTERM,
-    ])?;
     {
         let service = service.clone();
         std::thread::Builder::new()

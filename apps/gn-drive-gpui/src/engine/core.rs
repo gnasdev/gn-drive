@@ -21,7 +21,7 @@ use gn_drive_core::launchd::{ExitGuard, LaunchdService, ServiceSpec};
 use gn_drive_core::logger::LogMode;
 use gn_drive_core::paths::Paths;
 use gn_drive_core::rpc::stdio::RpcService;
-use gn_drive_core::rpc::{Dispatcher, Options, RpcError};
+use gn_drive_core::rpc::{Dispatcher, Options, RpcError, is_control};
 use serde_json::{Value, json};
 
 use super::{Backend, Frame, Inbox, LinkStatus};
@@ -84,7 +84,25 @@ struct Running {
     dispatcher: Arc<Dispatcher>,
     container: Arc<AppContainer>,
     locker: InstanceLocker,
-    jobs: Sender<Job>,
+    jobs: Queues,
+}
+
+/// The worker pool's queue, and the one of the worker kept for Stop and Lock,
+/// so slow requests cannot hold those back.
+#[derive(Clone)]
+struct Queues {
+    pool: Sender<Job>,
+    control: Sender<Job>,
+}
+
+impl Queues {
+    fn send(&self, job: Job) -> Result<(), std::sync::mpsc::SendError<Job>> {
+        if is_control(&job.method) {
+            self.control.send(job)
+        } else {
+            self.pool.send(job)
+        }
+    }
 }
 
 enum Phase {
@@ -371,7 +389,9 @@ fn start(shared: Arc<Shared>, config: Arc<CoreConfig>, generation: usize) {
         }
     };
 
-    let (jobs, queue) = channel::<Job>();
+    let (pool, queue) = channel::<Job>();
+    let (control, control_queue) = channel::<Job>();
+    let jobs = Queues { pool, control };
     let running = Running {
         dispatcher: dispatcher.clone(),
         container: container.clone(),
@@ -410,10 +430,11 @@ fn start(shared: Arc<Shared>, config: Arc<CoreConfig>, generation: usize) {
     drop(jobs);
 
     let queue = Arc::new(Mutex::new(queue));
-    for index in 0..WORKERS {
+    let control_queue = Arc::new(Mutex::new(control_queue));
+    let queues = std::iter::repeat_n(queue, WORKERS).chain([control_queue]);
+    for (index, queue) in queues.enumerate() {
         let shared = shared.clone();
         let dispatcher = dispatcher.clone();
-        let queue = queue.clone();
         thread::Builder::new()
             .name(format!("gn-drive.core.worker-{index}"))
             .spawn(move || work(&shared, &dispatcher, &queue))
@@ -726,6 +747,26 @@ mod tests {
         engine.shutdown();
         assert_eq!(engine.status(), LinkStatus::Stopped);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stop and Lock are not queued behind whatever fills the worker pool.
+    #[test]
+    fn stop_and_lock_have_their_own_worker() {
+        let (pool, pool_queue) = channel::<Job>();
+        let (control, control_queue) = channel::<Job>();
+        let queues = Queues { pool, control };
+        for (id, method) in [(1, "remotes.test"), (2, "flows.stop"), (3, "auth.lock")] {
+            let job = Job {
+                id,
+                method: method.into(),
+                params: json!({}),
+            };
+            assert!(queues.send(job).is_ok());
+        }
+        drop(queues);
+        let ids = |queue: Receiver<Job>| queue.iter().map(|j| j.id).collect::<Vec<_>>();
+        assert_eq!(ids(pool_queue), [1]);
+        assert_eq!(ids(control_queue), [2, 3]);
     }
 
     #[test]

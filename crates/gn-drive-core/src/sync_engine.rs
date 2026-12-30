@@ -18,7 +18,7 @@ use crate::rclone::{
 use crate::store::{Store, StoreError};
 use chrono::{DateTime, Utc};
 use parking_lot::{Condvar, Mutex};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -157,6 +157,9 @@ impl SyncTask {
     }
 }
 
+/// Results kept for a `wait_task` that has not asked yet.
+const MAX_OUTCOMES: usize = 256;
+
 /// Terminal outcome retained after a task leaves the active map.
 struct TaskOutcome {
     status: String,
@@ -166,6 +169,8 @@ struct TaskOutcome {
 struct Active {
     tasks: HashMap<String, Arc<SyncTask>>,
     outcomes: HashMap<String, TaskOutcome>,
+    /// The ids in `outcomes`, oldest first. Not every run is waited for.
+    finished: VecDeque<String>,
     busy: HashSet<String>,
 }
 
@@ -174,6 +179,7 @@ impl Active {
         Active {
             tasks: HashMap::new(),
             outcomes: HashMap::new(),
+            finished: VecDeque::new(),
             busy: HashSet::new(),
         }
     }
@@ -196,8 +202,15 @@ impl Drop for Finish {
         let err_msg = self.task.error();
         {
             let mut g = self.inner.active.lock();
+            let id = self.task.id().to_string();
             g.outcomes
-                .insert(self.task.id().to_string(), TaskOutcome { status, err_msg });
+                .insert(id.clone(), TaskOutcome { status, err_msg });
+            g.finished.push_back(id);
+            while g.finished.len() > MAX_OUTCOMES {
+                if let Some(old) = g.finished.pop_front() {
+                    g.outcomes.remove(&old);
+                }
+            }
             g.tasks.remove(self.task.id());
             g.busy.remove(&self.busy_key);
         }
@@ -400,6 +413,11 @@ impl SyncEngine {
         g.tasks.values().map(|t| t.snapshot()).collect()
     }
 
+    /// When the next schedule fires.
+    pub fn next_scheduled(&self) -> Option<DateTime<Utc>> {
+        self.inner.cron.next_due().map(|t| t.with_timezone(&Utc))
+    }
+
     /// Add or replace the cron job for a profile schedule.
     pub fn register_schedule(&self, sch: &Schedule) {
         self.inner.register_schedule(sch);
@@ -533,7 +551,11 @@ impl Inner {
             .name(format!("sync-{}", &task_id[..task_id.len().min(8)]))
             .spawn(move || inner.run_sync(task_thread, profile, parsed, allow_empty_source))
             .expect("spawn sync task");
-        self.workers.lock().push(handle);
+        let mut workers = self.workers.lock();
+        // A service that runs for months must not keep every finished thread.
+        workers.retain(|h| !h.is_finished());
+        workers.push(handle);
+        drop(workers);
         Ok(task_id)
     }
 
@@ -1657,6 +1679,24 @@ mod tests {
             assert!(!text.contains("HUNTER"), "{text}");
         }
         assert!(row.contains("h.example"), "{row}");
+        sync.stop();
+    }
+
+    #[test]
+    fn finished_runs_do_not_pile_up() {
+        let (_d, store, _fake, sync, _bus) = engine();
+        profile(&store, "p");
+        sync.start();
+        for _ in 0..MAX_OUTCOMES + 20 {
+            while sync.start_sync("push", "p") == Err(SyncEngineError::ProfileBusy) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        while !sync.active_tasks().is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(sync.inner.active.lock().outcomes.len(), MAX_OUTCOMES);
+        assert!(sync.inner.workers.lock().len() < 20);
         sync.stop();
     }
 }

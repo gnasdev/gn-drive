@@ -94,6 +94,8 @@ impl Dispatcher {
             ));
         }
 
+        // Creating, checking and undoing are one change: a lock waits.
+        let _change = rc.hold_config().map_err(|e| map_error(&e))?;
         let res = rc
             .create_remote_privately(&name, &r#type, &kvs)
             .map_err(|e| map_error(&e))?;
@@ -275,6 +277,7 @@ impl Dispatcher {
             let _ = rc.delete_remote(&name);
         };
 
+        let _change = rc.hold_config().map_err(|e| map_error(&e))?;
         let created = self.oauth_create_loop(&rc, &name, &r#type, &kvs, &token, &config, &cleanup);
         if let Err(e) = created {
             manager.forget(&session_id);
@@ -913,6 +916,22 @@ mod tests {
     fn authorize(sp: &FakeSpawner) {
         sp.emit(StreamKind::Stdout, TOKEN_OUTPUT);
         sp.exit(0);
+    }
+
+    /// Quitting while a sign-in waits must not leave `rclone authorize` on its
+    /// port.
+    #[test]
+    fn shutdown_ends_a_waiting_sign_in() {
+        let (f, sp) = oauth_fx();
+        sp.push_script(Script {
+            initial: vec![(StreamKind::Stderr, URL_OUTPUT.into())],
+            ..Default::default()
+        });
+        f.d.handle("remotes.oauth.start", json!({"type":"drive"}))
+            .unwrap();
+        assert_eq!(sp.terminate_count(), 0);
+        f.d.shutdown();
+        assert_eq!(sp.terminate_count(), 1);
     }
 
     #[test]

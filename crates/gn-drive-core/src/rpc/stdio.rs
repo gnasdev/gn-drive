@@ -7,6 +7,7 @@
 
 use super::{Dispatcher, Event, Options, RpcError};
 use crate::instance_lock::InstanceLocker;
+use crate::rpc::is_control;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Condvar, Mutex};
 use serde_json::{Map, Value, json};
@@ -267,7 +268,7 @@ pub struct RpcService {
     state: Mutex<State>,
     in_flight: Mutex<usize>,
     in_flight_cv: Condvar,
-    jobs: Mutex<Option<Sender<Job>>>,
+    jobs: Mutex<Option<(Sender<Job>, Sender<Job>)>>,
     weak: Weak<RpcService>,
 }
 
@@ -360,11 +361,12 @@ impl RpcService {
                 .expect("spawn rpc writer");
         }
 
-        // Request workers.
+        // Request workers, and one kept for Stop and Lock.
         let (tx, rx) = unbounded::<Job>();
-        *self.jobs.lock() = Some(tx);
-        for i in 0..WORKER_SLOTS {
-            let rx = rx.clone();
+        let (control_tx, control_rx) = unbounded::<Job>();
+        *self.jobs.lock() = Some((tx, control_tx));
+        let queues = std::iter::repeat_n(rx, WORKER_SLOTS).chain([control_rx]);
+        for (i, rx) in queues.enumerate() {
             let weak = self.weak.clone();
             std::thread::Builder::new()
                 .name(format!("rpc-worker-{i}"))
@@ -492,7 +494,10 @@ impl RpcService {
             .jobs
             .lock()
             .as_ref()
-            .map(|tx| tx.send(job).is_ok())
+            .map(|(tx, control)| {
+                let queue = if is_control(&job.method) { control } else { tx };
+                queue.send(job).is_ok()
+            })
             .unwrap_or(false);
         if !sent {
             self.leave();

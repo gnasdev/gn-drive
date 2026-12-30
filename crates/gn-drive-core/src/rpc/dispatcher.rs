@@ -55,6 +55,23 @@ const ALWAYS_METHODS: &[&str] = &[
     "update.apply",
 ];
 
+/// How long `shutdown` waits for `rclone authorize` to exit.
+const OAUTH_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Methods that must not wait behind slow requests: a shell keeps a worker for
+/// them.
+pub fn is_control(method: &str) -> bool {
+    matches!(
+        method,
+        "flows.stop"
+            | "sync.stop"
+            | "boards.stop"
+            | "auth.lock"
+            | "app.quit"
+            | "remotes.oauth.cancel"
+    )
+}
+
 const LOCKED_GATED_METHODS: &[&str] = &[
     "flows.list",
     "flows.get",
@@ -190,8 +207,13 @@ impl Dispatcher {
         self.bridge.subscribe()
     }
 
-    /// Stops the bridge only; the owner closes the container.
+    /// Ends a waiting sign-in and stops the bridge; the owner closes the
+    /// container.
     pub fn shutdown(&self) {
+        let signing_in = self.oauth_manager.lock().clone();
+        if let Some(manager) = signing_in {
+            manager.shutdown(OAUTH_EXIT_WAIT);
+        }
         self.bridge.shutdown();
     }
 
@@ -678,6 +700,12 @@ impl Dispatcher {
             return Some(RpcError::new(
                 "sync_running",
                 "A sign-in is waiting. Finish or cancel it, then lock.",
+            ));
+        }
+        if c.rclone().is_some_and(|rc| rc.is_writing()) {
+            return Some(RpcError::new(
+                "sync_running",
+                "A cloud account is being changed. Wait for it to finish, then lock.",
             ));
         }
         (c.flow_engine.has_runs() || c.board_engine.has_runs() || !c.sync_engine.detach_if_idle())

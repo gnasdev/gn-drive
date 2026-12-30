@@ -4,6 +4,14 @@ All notable changes to GN Drive will be documented in this file.
 
 ## Unreleased
 
+- A very large `@every` interval is refused. Saved, it stopped the engine from starting.
+- A service installed with `GN_DRIVE_CONFIG_DIR` now runs against that folder, and `&` or `<` in a path no longer breaks its launchd file.
+- `service status` shows the last sync, the next schedule, the running tasks and the last error.
+- A long-running service no longer keeps a thread and a result for every run it has done.
+- Locking the app ends the rclone commands still reading the config before it is encrypted. Account tests, quota and browsing give up after 20 s instead of hanging, and Stop and Lock work while they wait. The pending-files listing ends with its sync.
+- Ctrl+C or SIGTERM during `gn-drive sync`, `board`, `profile` or `remote` stops rclone and leaves the settings encrypted.
+- Quitting while a sign-in waits also ends `rclone authorize`, so the next sign-in finds its port free.
+- **Security:** `auth.json` held the encryption key itself (as the password hash), so a copy of the settings folder opened the encrypted files without the master password. The key is now separate, and existing folders are converted the next time they are opened. A copy made before that still holds the old key: sign your cloud accounts in again if such a copy may have leaked. Older versions cannot open a converted folder; remove the master password before going back to one.
 - The window works on your other machines. Pick one at the top of the flow list to edit, run and stop its flows through your own SSH setup and the `gn-drive` installed on it. Nothing is installed, no port is opened, and an unknown host key is refused. This Mac's own syncs keep running.
 
 ## [v0.7.4] - 2026-12-28
@@ -20,7 +28,7 @@ For users: [docs/releases/0.7.3.md](docs/releases/0.7.3.md).
 
 - In the window, the Logs tab no longer builds the clipboard text on every frame; it does so only when Copy is clicked, keeping the window lighter while logs are shown.
 
-## [v0.7.2] - unreleased
+## [v0.7.2] - 2026-12-27
 
 For users: [docs/releases/0.7.2.md](docs/releases/0.7.2.md).
 

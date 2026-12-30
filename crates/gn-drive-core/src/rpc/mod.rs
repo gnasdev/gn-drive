@@ -16,7 +16,7 @@ pub mod stdio;
 use crate::logger::LogLevel;
 use serde_json::Value;
 
-pub use dispatcher::Dispatcher;
+pub use dispatcher::{Dispatcher, is_control};
 pub use error::{RpcError, map_error, redact};
 pub use log_buffer::LogBuffer;
 pub use params::Params;

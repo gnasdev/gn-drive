@@ -104,6 +104,8 @@ impl CronSchedule {
                 _ => {
                     if let Some(rest) = lower.strip_prefix("@every ")
                         && let Some(d) = parse_duration(rest)
+                        // A longer wait cannot be added to a date.
+                        && d <= MAX_EVERY_SECONDS as f64
                     {
                         let all = |lo: u32, hi: u32| Field(mask_range(lo, hi, 1));
                         return Ok(CronSchedule {
@@ -158,7 +160,7 @@ impl CronSchedule {
     pub fn next_after(&self, date: DateTime<Local>) -> Option<DateTime<Local>> {
         if let Some(every) = self.every_seconds {
             let base = date.with_nanosecond(0).unwrap_or(date);
-            return Some(base + Duration::seconds(every));
+            return base.checked_add_signed(Duration::try_seconds(every)?);
         }
         // A schedule for every hour follows real time, also through the hour
         // the clock repeats when summer time ends (as robfig does). One for
@@ -231,7 +233,9 @@ impl CronSchedule {
     /// (sub-second part ignored). `@every` schedules just add the interval.
     pub fn next_naive_after(&self, after: NaiveDateTime) -> Option<NaiveDateTime> {
         if let Some(every) = self.every_seconds {
-            return Some(after.with_nanosecond(0)? + Duration::seconds(every));
+            return after
+                .with_nanosecond(0)?
+                .checked_add_signed(Duration::try_seconds(every)?);
         }
         let mut t = after.with_nanosecond(0)? + Duration::seconds(1);
         let limit_year = after.year() + 8;
@@ -418,6 +422,9 @@ fn parse_duration(s: &str) -> Option<f64> {
     (total > 0.0).then_some(total)
 }
 
+/// The longest `@every` interval: ten years.
+const MAX_EVERY_SECONDS: i64 = 10 * 366 * 24 * 3600;
+
 // ---- Runner ---------------------------------------------------------------
 
 type Handler = Arc<dyn Fn() + Send + Sync>;
@@ -575,6 +582,16 @@ impl CronRunner {
 
     pub fn is_empty(&self) -> bool {
         self.inner.entries.lock().is_empty()
+    }
+
+    /// The soonest fire time of any entry.
+    pub fn next_due(&self) -> Option<DateTime<Local>> {
+        self.inner
+            .entries
+            .lock()
+            .values()
+            .map(|e| e.next_fire)
+            .min()
     }
 
     /// Next scheduled fire time for `id`.
@@ -1008,5 +1025,15 @@ mod tests {
         let s = CronSchedule::parse("0 0 30 2 *").unwrap();
         assert!(!runner.add("never", s, || {}));
         assert!(runner.is_empty());
+    }
+
+    /// A huge interval once parsed, was saved, and then panicked every start.
+    #[test]
+    fn an_interval_too_long_to_add_to_a_date_is_invalid() {
+        for expr in ["@every 9999999999999h", "@every 100000h", "@every 1e400s"] {
+            assert!(CronSchedule::parse(expr).is_err(), "{expr}");
+        }
+        let long = CronSchedule::parse("@every 87600h").unwrap();
+        assert!(long.next_after(Local::now()).is_some());
     }
 }

@@ -8,7 +8,7 @@ Local-only sync engine and macOS app for cloud storage, powered by [rclone](http
 |---|---|
 | Engine and CLI: `crates/gn-drive-core`, `crates/gn-drive-cli` | Current (Rust) |
 | Window: `apps/gn-drive-gpui` | Current (GPUI), links the engine in-process |
-| Swift: `Sources/`, `Tests/`, `Package.swift` | Old, but **releases are still built from it** (up to v0.6.2); removed once releases switch to Rust |
+| Swift: `Sources/`, `Tests/`, `Package.swift` | Old. Releases up to v0.6.2 were built from it; kept until the owner removes it |
 | Go: `cmd/`, `internal/`; Vue portal: `frontend/` | Reference only |
 
 The Rust engine has no HTTP server and no web UI.
@@ -21,11 +21,11 @@ The Rust engine has no HTTP server and no web UI.
 - **Boards**: DAG of nodes and edges, CLI `gn-drive board` only (legacy; prefer flows)
 - **Master password**: Argon2id + AES-256-GCM encrypts `rclone.conf` and the SQLite database at rest
 - **Background service**: opt-in, launchd
-- **Self-update**: `gn-drive self-update`
+- **Self-update**: Apply update in the app, or `gn-drive self-update`
 
 ## Install the latest release
 
-macOS on Apple silicon. The release is the Swift build, not yet the Rust code above. It is not notarized.
+macOS on Apple silicon. Releases from v0.7.0 are the Rust app. It is not notarized.
 
 - App: download `GNDrive-<version>-macos.zip` from [the latest release](https://github.com/gnasdev/gn-drive/releases/latest). rclone is bundled.
 - First open: the app is signed ad hoc, not with a Developer ID, so macOS blocks a downloaded copy. Open System Settings → Privacy & Security and choose Open Anyway. This is needed again for each new download. Releases up to 0.6.1 also fail the signature check; use a later one.
@@ -40,7 +40,7 @@ shasum -a 256 -c gn-drive-$VER-macos-arm64.tar.gz.sha256
 tar -xzf gn-drive-$VER-macos-arm64.tar.gz    # gn-drive and rclone
 ```
 
-Update the CLI with `gn-drive self-update` (from 0.6.0, once 0.6.1 is out). It replaces only the `gn-drive` command; it does **not** update the app or rclone. Update the app by downloading the new zip.
+From 0.7.4, Apply update in the app and `gn-drive self-update` inside `GNDrive.app` replace the whole app, rclone included; quit and reopen it afterwards. Outside the app, `gn-drive self-update` replaces only the `gn-drive` command, not rclone. From 0.7.3 or older, download the new zip by hand once.
 
 ## Build from source
 
