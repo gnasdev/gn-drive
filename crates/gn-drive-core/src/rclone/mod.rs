@@ -3,6 +3,7 @@
 //! so tests can substitute a fake.
 
 pub mod client;
+mod jobs;
 mod places;
 mod recovery;
 #[cfg(test)]
@@ -118,6 +119,14 @@ pub trait RcloneRunner: Send + Sync {
         &self,
         args: &[String],
         env: &[(String, String)],
+    ) -> std::io::Result<ProcessOutput>;
+
+    /// [`Self::run_with_env`] that ends the process when `token` is cancelled.
+    fn run_until(
+        &self,
+        args: &[String],
+        env: &[(String, String)],
+        token: &CancellationToken,
     ) -> std::io::Result<ProcessOutput>;
 
     /// Run while delivering each complete stdout/stderr line to `on_line`

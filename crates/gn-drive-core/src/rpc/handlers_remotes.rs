@@ -94,6 +94,8 @@ impl Dispatcher {
             ));
         }
 
+        // Creating, checking and undoing are one change: a lock waits.
+        let _change = rc.hold_config().map_err(|e| map_error(&e))?;
         let res = rc
             .create_remote_privately(&name, &r#type, &kvs)
             .map_err(|e| map_error(&e))?;
@@ -275,6 +277,7 @@ impl Dispatcher {
             let _ = rc.delete_remote(&name);
         };
 
+        let _change = rc.hold_config().map_err(|e| map_error(&e))?;
         let created = self.oauth_create_loop(&rc, &name, &r#type, &kvs, &token, &config, &cleanup);
         if let Err(e) = created {
             manager.forget(&session_id);

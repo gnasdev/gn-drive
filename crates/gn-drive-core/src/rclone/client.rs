@@ -3,6 +3,7 @@
 //! Every process spawn goes through an [`RcloneRunner`]; [`ProcessRunner`] is
 //! the real one and tests inject [`super::testing::FakeRunner`].
 
+use super::jobs::{Job, Jobs};
 use super::places::{self, Use};
 use super::recovery::{self, Marker, ShortFile, Window, hex};
 use super::stats::{
@@ -87,7 +88,7 @@ impl RcloneRunner for ProcessRunner {
                 hash.lock().update(&buf[..n]);
             }
         };
-        let code = self.stream(args, token, &read, on_stderr)?;
+        let code = self.stream(args, &[], token, &read, on_stderr)?;
         Ok((code, hex(&hash.into_inner().finalize())))
     }
 
@@ -116,6 +117,31 @@ impl RcloneRunner for ProcessRunner {
         })
     }
 
+    fn run_until(
+        &self,
+        args: &[String],
+        env: &[(String, String)],
+        token: &CancellationToken,
+    ) -> std::io::Result<ProcessOutput> {
+        let stdout = Mutex::new(Vec::new());
+        let stderr = Mutex::new(String::new());
+        let read = |mut out: ChildStdout| {
+            // A read that fails leaves a short answer and a non-zero exit.
+            let _ = out.read_to_end(&mut stdout.lock());
+        };
+        let on_stderr = |line: &str| {
+            let mut all = stderr.lock();
+            all.push_str(line);
+            all.push('\n');
+        };
+        let exit_code = self.stream(args, env, Some(token), &read, &on_stderr)?;
+        Ok(ProcessOutput {
+            stdout: String::from_utf8_lossy(&stdout.into_inner()).into_owned(),
+            stderr: stderr.into_inner(),
+            exit_code,
+        })
+    }
+
     fn run_streaming(
         &self,
         args: &[String],
@@ -124,6 +150,7 @@ impl RcloneRunner for ProcessRunner {
     ) -> std::io::Result<i32> {
         self.stream(
             args,
+            &[],
             token,
             &|o| pump_lines(o, |l| on_line(StreamKind::Stdout, l)),
             &|l| on_line(StreamKind::Stderr, l),
@@ -135,12 +162,14 @@ impl ProcessRunner {
     fn stream(
         &self,
         args: &[String],
+        env: &[(String, String)],
         token: Option<&CancellationToken>,
         read_stdout: &(dyn Fn(ChildStdout) + Sync),
         on_stderr: &(dyn Fn(&str) + Sync),
     ) -> std::io::Result<i32> {
         let mut child = Command::new(&self.binary)
             .args(args)
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -324,11 +353,82 @@ fn parse_file_entries(s: &str) -> Vec<FileEntry> {
         .collect()
 }
 
-fn run_checked(runner: &dyn RcloneRunner, args: &[String]) -> Result<String, RcloneError> {
+/// How long a command someone waits on may take: the window gives up on a
+/// request after 25 s.
+const ANSWER_LIMIT: Duration = Duration::from_secs(20);
+/// A listing of a whole tree.
+const TREE_LIMIT: Duration = Duration::from_secs(60);
+/// A pending-files listing is only a preview.
+const SEED_LIMIT: Duration = Duration::from_secs(20);
+/// How long closing a client waits for its commands.
+const CLOSE_LIMIT: Duration = Duration::from_secs(30);
+
+/// Give up on a dead server in seconds, not after rclone's many retries.
+fn network_limits() -> Vec<(String, String)> {
+    [
+        ("RCLONE_CONTIMEOUT", "10s"),
+        ("RCLONE_TIMEOUT", "15s"),
+        ("RCLONE_RETRIES", "1"),
+        ("RCLONE_LOW_LEVEL_RETRIES", "1"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .to_vec()
+}
+
+/// Whether a command changes the config or files on a remote.
+fn is_write(args: &[String]) -> bool {
+    let word = |i: usize| args.get(i).map(String::as_str);
+    matches!(word(0), Some("mkdir" | "purge" | "deletefile"))
+        || (word(0) == Some("config") && matches!(word(1), Some("create" | "update" | "delete")))
+}
+
+/// Run a command that must end: cancelled after `limit`, or when `stop` says so.
+fn run_watched(
+    args: &[String],
+    limit: Option<Duration>,
+    stop: &(dyn Fn() -> bool + Sync),
+    run: impl FnOnce(&CancellationToken) -> std::io::Result<ProcessOutput> + Send,
+) -> std::io::Result<ProcessOutput> {
+    let token = CancellationToken::new();
+    let started = Instant::now();
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    std::thread::scope(|sc| {
+        let child = token.clone();
+        sc.spawn(move || {
+            let _ = tx.send(run(&child));
+        });
+        let mut late = false;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(res) if late => {
+                    let secs = limit.unwrap_or_default().as_secs();
+                    let what = args.first().map_or("", String::as_str);
+                    return res.and_then(|_| {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!("no answer in {secs} s to \"{what}\""),
+                        ))
+                    });
+                }
+                Ok(res) => return res,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                    return Err(std::io::Error::other("rclone runner thread died"));
+                }
+            }
+            if !token.is_cancelled() {
+                late = limit.is_some_and(|l| started.elapsed() >= l);
+                if late || stop() {
+                    token.cancel();
+                }
+            }
+        }
+    })
+}
+
+fn checked(args: &[String], out: std::io::Result<ProcessOutput>) -> Result<String, RcloneError> {
     let joined = args.join(" ");
-    let out = runner
-        .run(args)
-        .map_err(|e| run_failed(&joined, &e.to_string()))?;
+    let out = out.map_err(|e| run_failed(&joined, &e.to_string()))?;
     if out.exit_code != 0 {
         let (e, o) = (out.stderr.trim(), out.stdout.trim());
         let msg = if e.is_empty() { o } else { e };
@@ -337,32 +437,88 @@ fn run_checked(runner: &dyn RcloneRunner, args: &[String]) -> Result<String, Rcl
     Ok(out.stdout)
 }
 
-fn list_pending_with(
+/// Recursive files-only listing, stopped as soon as `limit` files are in, after
+/// `time`, or when `token` is cancelled.
+fn list_tree(
     runner: &dyn RcloneRunner,
     config_path: &str,
     remote_path: &str,
     limit: usize,
+    time: Duration,
+    token: &CancellationToken,
+    stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<FileEntry>, RcloneError> {
     let p = remote_path.trim();
     if p.is_empty() || !(p.contains(':') || p.starts_with('/')) {
         return Ok(Vec::new());
     }
-    let out = run_checked(
-        runner,
-        &sv(&[
-            "--log-level",
-            "ERROR",
-            "lsjson",
-            p,
-            "--config",
-            config_path,
-            "--recursive",
-            "--files-only",
-        ]),
-    )?;
-    let mut entries = parse_file_entries(out.trim());
-    entries.truncate(limit);
-    Ok(entries)
+    let args = sv(&[
+        "--log-level",
+        "ERROR",
+        "lsjson",
+        p,
+        "--config",
+        config_path,
+        "--recursive",
+        "--files-only",
+    ]);
+    let found = Mutex::new(Vec::new());
+    let stderr = Mutex::new(String::new());
+    let on_line = |kind: StreamKind, line: &str| match kind {
+        // rclone prints one entry per line, inside brackets.
+        StreamKind::Stdout => {
+            let line = line.trim().trim_end_matches(',');
+            let line = line.strip_prefix('[').unwrap_or(line);
+            let line = line.strip_suffix(']').unwrap_or(line);
+            let mut all = found.lock();
+            all.extend(parse_file_entries(&format!("[{line}]")));
+            if all.len() >= limit {
+                token.cancel();
+            }
+        }
+        StreamKind::Stderr => {
+            let mut all = stderr.lock();
+            all.push_str(line);
+            all.push('\n');
+        }
+    };
+    let mut late = false;
+    let code = {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let started = Instant::now();
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                let _ = tx.send(runner.run_streaming(&args, Some(token), &on_line));
+            });
+            loop {
+                if let Ok(code) = rx.recv_timeout(Duration::from_millis(20)) {
+                    break code;
+                }
+                if !token.is_cancelled() {
+                    late = started.elapsed() >= time;
+                    if late || stop() {
+                        token.cancel();
+                    }
+                }
+            }
+        })
+    };
+    let joined = args.join(" ");
+    let code = code.map_err(|e| run_failed(&joined, &e.to_string()))?;
+    let mut found = found.into_inner();
+    let full = found.len() >= limit;
+    if late {
+        let secs = time.as_secs();
+        return Err(run_failed(&joined, &format!("no answer in {secs} s")));
+    }
+    if !full && code != 0 {
+        return Err(run_failed(
+            &joined,
+            &truncate_string(stderr.into_inner().trim(), 500),
+        ));
+    }
+    found.truncate(limit);
+    Ok(found)
 }
 
 pub struct RcloneClient {
@@ -371,6 +527,8 @@ pub struct RcloneClient {
     pub config_path: String,
     log: Logger,
     stall_limit: Duration,
+    jobs: Jobs,
+    answer_limit: Duration,
 }
 
 /// A run that moves, checks and lists nothing for this long is stopped, so a
@@ -482,7 +640,58 @@ impl RcloneClient {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .map_or(STALL_LIMIT, Duration::from_secs),
+            jobs: Jobs::default(),
+            answer_limit: ANSWER_LIMIT,
         }
+    }
+
+    /// Time allowed for a command someone waits on (tests).
+    pub fn set_answer_limit(&mut self, limit: Duration) {
+        self.answer_limit = limit;
+    }
+
+    /// Stop the commands that only read, wait for the ones that write, and
+    /// refuse new ones. Call before the config is encrypted.
+    pub fn close(&self) {
+        if !self.jobs.close(CLOSE_LIMIT) {
+            self.log.warn("rclone: a command did not end in time", &[]);
+        }
+    }
+
+    /// [`Self::close`] without waiting, for a signal handler.
+    pub fn stop_commands(&self) {
+        self.jobs.stop();
+    }
+
+    /// Whether a command that changes the config or a remote is running.
+    pub fn is_writing(&self) -> bool {
+        self.jobs.writing()
+    }
+
+    /// Count several commands as one write, so a lock cannot come between them.
+    pub(crate) fn hold_config(&self) -> Result<Job<'_>, RcloneError> {
+        self.jobs.enter(true).ok_or(RcloneError::Cancelled)
+    }
+
+    /// Every command that is not a sync goes through here.
+    fn command(&self, args: &[String], env: &[(String, String)]) -> std::io::Result<ProcessOutput> {
+        let write = is_write(args);
+        let _job = self.jobs.enter(write).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::Interrupted, "the app is locking")
+        })?;
+        let mut env = env.to_vec();
+        let asked = args
+            .iter()
+            .find(|a| matches!(a.as_str(), "lsd" | "about" | "lsjson"));
+        if asked.is_some() {
+            env.extend(network_limits());
+        }
+        // A write is not cut short: it may be half done.
+        let limit = (!write).then_some(self.answer_limit);
+        let stop = || !write && self.jobs.closed();
+        run_watched(args, limit, &stop, |token| {
+            self.runner.run_until(args, &env, token)
+        })
     }
 
     /// rclone shipped with the running executable (bundled build wins over PATH).
@@ -505,7 +714,7 @@ impl RcloneClient {
     }
 
     fn run(&self, args: &[String]) -> Result<String, RcloneError> {
-        run_checked(self.runner.as_ref(), args)
+        checked(args, self.command(args, &[]))
     }
 
     pub fn version(&self) -> Result<String, RcloneError> {
@@ -515,8 +724,7 @@ impl RcloneClient {
 
     /// Run rclone and capture both streams without failing on a non-zero exit.
     pub fn run_raw(&self, args: &[String]) -> Result<ProcessResult, RcloneError> {
-        self.runner
-            .run(args)
+        self.command(args, &[])
             .map_err(|e| run_failed(&args.join(" "), &e.to_string()))
     }
 
@@ -707,8 +915,7 @@ impl RcloneClient {
             &self.config_path,
         ]));
         // rclone reads every flag from RCLONE_<FLAG> too.
-        self.runner
-            .run_with_env(&args, &[("RCLONE_RESULT".into(), result.into())])
+        self.command(&args, &[("RCLONE_RESULT".into(), result.into())])
             .map_err(|e| run_failed(&args.join(" "), &e.to_string()))
     }
 
@@ -743,7 +950,16 @@ impl RcloneClient {
         remote_path: &str,
         limit: usize,
     ) -> Result<Vec<FileEntry>, RcloneError> {
-        list_pending_with(self.runner.as_ref(), &self.config_path, remote_path, limit)
+        let _job = self.jobs.enter(false).ok_or(RcloneError::Cancelled)?;
+        list_tree(
+            self.runner.as_ref(),
+            &self.config_path,
+            remote_path,
+            limit,
+            TREE_LIMIT,
+            &CancellationToken::new(),
+            &|| self.jobs.closed(),
+        )
     }
 
     pub fn mkdir(&self, remote_path: &str) -> Result<(), RcloneError> {
@@ -836,6 +1052,7 @@ impl RcloneClient {
         r#type: &str,
         config_kvs: &[String],
     ) -> Result<(), RcloneError> {
+        let _write = self.hold_config()?;
         // Non-interactive: a sign-in type gets a question back, never a browser.
         let res = self.create_remote_privately(name, r#type, config_kvs)?;
         if res.exit_code != 0 {
@@ -2020,28 +2237,9 @@ impl RcloneClient {
         // Immediate lifecycle marker for the pre-stats gap.
         emit();
 
-        // Concurrent pending seed (bounded to 20s, discarded once the run ends).
-        let seed_cancel = Arc::new(AtomicBool::new(false));
-        let mut seed_rx = crossbeam_channel::never::<Vec<FileEntry>>();
-        if !seed_path.is_empty() {
-            let (tx, rx) = crossbeam_channel::bounded::<Vec<FileEntry>>(1);
-            seed_rx = rx;
-            let runner = self.runner.clone();
-            let config = self.config_path.clone();
-            let path = seed_path.to_string();
-            let cancel = seed_cancel.clone();
-            std::thread::spawn(move || {
-                let started = Instant::now();
-                if let Ok(entries) =
-                    list_pending_with(runner.as_ref(), &config, &path, MAX_TRACKED_FILES)
-                    && !entries.is_empty()
-                    && started.elapsed() < Duration::from_secs(20)
-                    && !cancel.load(Ordering::SeqCst)
-                {
-                    let _ = tx.send(entries);
-                }
-            });
-        }
+        // Concurrent listing of the files to come. It ends with the run.
+        let seed_token = CancellationToken::new();
+        let (seed_tx, mut seed_rx) = crossbeam_channel::bounded::<Vec<FileEntry>>(1);
 
         // (last sign of progress, the counters seen then)
         let progress = Mutex::new((Instant::now(), [0i64; 6]));
@@ -2089,6 +2287,25 @@ impl RcloneClient {
         let tick = crossbeam_channel::tick(Duration::from_millis(100));
         let io_result = std::thread::scope(|sc| {
             let runner = self.runner.as_ref();
+            if seed_path.is_empty() {
+                drop(seed_tx);
+            } else {
+                let seed_token = seed_token.clone();
+                sc.spawn(move || {
+                    if let Ok(entries) = list_tree(
+                        runner,
+                        &self.config_path,
+                        seed_path,
+                        MAX_TRACKED_FILES,
+                        SEED_LIMIT,
+                        &seed_token,
+                        &|| false,
+                    ) && !entries.is_empty()
+                    {
+                        let _ = seed_tx.send(entries);
+                    }
+                });
+            }
             sc.spawn(|| {
                 let _ = done_tx.send(runner.run_streaming(args, Some(&kill), &on_line));
             });
@@ -2098,11 +2315,15 @@ impl RcloneClient {
                         Ok(entries) => apply_seed(entries),
                         Err(_) => seed_rx = crossbeam_channel::never(),
                     },
-                    recv(done_rx) -> r => break r.unwrap_or_else(|_| Err(std::io::Error::other("rclone runner thread died"))),
+                    recv(done_rx) -> r => {
+                        seed_token.cancel();
+                        break r.unwrap_or_else(|_| Err(std::io::Error::other("rclone runner thread died")));
+                    }
                     recv(tick) -> _ => {}
                 }
                 if !kill.is_cancelled() {
                     if token.is_some_and(|t| t.is_cancelled()) {
+                        seed_token.cancel();
                         kill.cancel();
                     } else if progress.lock().0.elapsed() >= stall_limit {
                         stalled = true;
@@ -2111,7 +2332,6 @@ impl RcloneClient {
                 }
             }
         });
-        seed_cancel.store(true, Ordering::SeqCst);
         if let Ok(entries) = seed_rx.try_recv() {
             state.lock().tracker.seed_pending(&entries);
         }
@@ -4328,6 +4548,110 @@ mod tests {
         for f in &res.stats.file_transfers {
             assert_eq!(f.status, "pending", "{f:?}");
         }
+    }
+
+    /// A command someone waits on ends when the server never answers.
+    #[test]
+    fn a_hung_short_command_is_ended() {
+        let fake = Arc::new(FakeRunner::new());
+        fake.on(&["about"], Response::new().hang_until_cancelled());
+        let mut c = client(&fake);
+        c.set_answer_limit(Duration::from_millis(80));
+        let started = Instant::now();
+        let e = c.about("x").unwrap_err().to_string();
+        assert!(e.contains("no answer"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn closing_stops_reads_waits_for_writes_and_refuses_more() {
+        let fake = Arc::new(FakeRunner::new());
+        fake.on(&["about"], Response::new().hang_until_cancelled());
+        fake.on(&["mkdir"], Response::new().hang_until_cancelled());
+        let c = client(&fake);
+        std::thread::scope(|sc| {
+            let read = sc.spawn(|| c.about("x"));
+            while fake.call_count() < 1 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!c.is_writing());
+            let started = Instant::now();
+            c.close();
+            assert!(read.join().unwrap().is_err());
+            assert!(started.elapsed() < Duration::from_secs(3));
+        });
+        assert!(c.about("x").is_err());
+        assert!(c.delete_remote("x").is_err());
+        assert_eq!(fake.call_count(), 1, "nothing runs after a close");
+
+        // A write is not cut short: `close` returns only once it has ended.
+        let c = client(&fake);
+        std::thread::scope(|sc| {
+            let write = sc.spawn(|| c.mkdir("x:d"));
+            while fake.call_count() < 2 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(c.is_writing());
+            c.close();
+            assert!(!c.is_writing());
+            let _ = write.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn the_pending_listing_ends_with_its_run() {
+        let fake = Arc::new(FakeRunner::new());
+        fake.on(
+            &["--log-level", "ERROR", "lsjson"],
+            Response::new().hang_until_cancelled(),
+        );
+        let f2 = fake.clone();
+        fake.on(&["sync"], Response::new().stderr("working"));
+        fake.set_line_hook(move |_, _, _| {
+            while f2.calls_for("lsjson").is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let started = Instant::now();
+        client(&fake)
+            .sync(&cfg(RcloneAction::Push), None, None)
+            .unwrap();
+        // The fake gives up on its own after 5 s.
+        assert!(started.elapsed() < Duration::from_secs(3), "not cancelled");
+    }
+
+    #[test]
+    fn a_tree_listing_stops_once_it_has_enough_files() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = script(
+            d.path(),
+            "endless",
+            "echo '['; while :; do echo '{\"Path\":\"f\",\"Name\":\"f\"},'; done",
+        );
+        let c = RcloneClient::with_runner(
+            Arc::new(ProcessRunner::new(&bin)),
+            "/tmp/c.conf",
+            &Logger::quiet(),
+        );
+        assert_eq!(c.list_files_for_pending("/d", 7).unwrap().len(), 7);
+    }
+
+    #[test]
+    fn process_runner_run_until_ends_the_child() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = script(d.path(), "slow", "exec sleep 30");
+        let r = ProcessRunner::new(&bin);
+        let token = CancellationToken::new();
+        let started = Instant::now();
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                token.cancel();
+            });
+            let out = r.run_until(&[], &[], &token).unwrap();
+            assert_eq!(out.exit_code, libc::SIGTERM);
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

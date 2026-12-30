@@ -680,6 +680,12 @@ impl Dispatcher {
                 "A sign-in is waiting. Finish or cancel it, then lock.",
             ));
         }
+        if c.rclone().is_some_and(|rc| rc.is_writing()) {
+            return Some(RpcError::new(
+                "sync_running",
+                "A cloud account is being changed. Wait for it to finish, then lock.",
+            ));
+        }
         (c.flow_engine.has_runs() || c.board_engine.has_runs() || !c.sync_engine.detach_if_idle())
             .then(|| {
                 RpcError::new(

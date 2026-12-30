@@ -271,7 +271,11 @@ impl AppContainer {
         if let Some(st) = self.store.lock().take() {
             st.close();
         }
-        *self.rclone.lock() = None;
+        // No rclone may still hold the config when it is encrypted.
+        let rclone = self.rclone.lock().take();
+        if let Some(rc) = rclone {
+            rc.close();
+        }
     }
 
     pub fn close(&self) {

@@ -247,6 +247,36 @@ impl RcloneRunner for FakeRunner {
         self.run(args)
     }
 
+    fn run_until(
+        &self,
+        args: &[String],
+        env: &[(String, String)],
+        token: &CancellationToken,
+    ) -> std::io::Result<ProcessOutput> {
+        self.envs.lock().extend(
+            // The network limits every listing gets are not what tests look for.
+            env.iter().filter(|(k, _)| k == "RCLONE_RESULT").cloned(),
+        );
+        let r = self.respond(args);
+        if let Some(m) = &r.spawn_error {
+            return Err(spawn_err(m));
+        }
+        let mut exit_code = r.exit_code;
+        if r.hang_until_cancelled {
+            let start = Instant::now();
+            while !token.is_cancelled() && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(r.linger);
+            exit_code = -15;
+        }
+        Ok(ProcessOutput {
+            stdout: r.joined(StreamKind::Stdout),
+            stderr: r.joined(StreamKind::Stderr),
+            exit_code,
+        })
+    }
+
     fn run_streaming(
         &self,
         args: &[String],
