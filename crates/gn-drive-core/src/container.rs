@@ -6,7 +6,7 @@
 
 use crate::auth::{AuthError, AuthService};
 use crate::board_engine::BoardEngine;
-use crate::event_bus::EventBus;
+use crate::event_bus::{BusEvent, EventBus, topic};
 use crate::flow_engine::FlowEngine;
 use crate::health::HealthWriter;
 use crate::keychain::SecureStore;
@@ -16,9 +16,11 @@ use crate::rclone::{RcloneClient, RcloneError, RcloneRunner, SyncClient};
 use crate::runtime_hub::RuntimeHub;
 use crate::store::{Store, StoreError};
 use crate::sync_engine::SyncEngine;
+use crossbeam_channel::RecvTimeoutError;
 use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Display texts match Swift `AppError.errorDescription`.
 #[derive(Debug, thiserror::Error)]
@@ -275,6 +277,58 @@ impl AppContainer {
         let rclone = self.rclone.lock().take();
         if let Some(rc) = rclone {
             rc.close();
+        }
+    }
+
+    /// Start the service's health file and keep it telling what runs, what ran
+    /// last, what failed last and when the next schedule is.
+    pub fn start_health(self: &Arc<Self>) {
+        let writer = HealthWriter::new(&self.config.config_dir);
+        if let Err(e) = writer.start() {
+            self.log.warn_err("health: not written", &e, &[]);
+        }
+        *self.health.lock() = Some(writer);
+        let events = self.bus.subscribe(&[
+            topic::SYNC_STARTED,
+            topic::SYNC_COMPLETED,
+            topic::SYNC_FAILED,
+        ]);
+        let app = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                let event = events.receiver().recv_timeout(Duration::from_secs(1));
+                if matches!(event, Err(RecvTimeoutError::Disconnected)) {
+                    return;
+                }
+                let Some(app) = app.upgrade() else { return };
+                app.note_health(event.ok());
+            }
+        });
+    }
+
+    fn note_health(&self, event: Option<BusEvent>) {
+        let health = self.health.lock();
+        let Some(health) = health.as_ref() else {
+            return;
+        };
+        match &event {
+            Some(BusEvent::SyncCompleted(_)) => health.mark_sync(),
+            Some(BusEvent::SyncFailed(e)) => health.set_last_error(&e.error_message),
+            _ => {}
+        }
+        health.set_active_tasks(
+            self.sync_engine
+                .active_tasks()
+                .into_iter()
+                .map(|t| t.name)
+                .collect(),
+        );
+        match self.sync_engine.next_scheduled() {
+            Some(at) => health.mark_next_schedule(at),
+            None => health.clear_next_schedule(),
+        }
+        if event.is_some() {
+            let _ = health.write_now();
         }
     }
 
@@ -587,5 +641,43 @@ mod tests {
         opened.after_unlock().unwrap();
         assert!(opened.store().is_some());
         opened.close();
+    }
+
+    #[test]
+    fn the_service_health_says_what_ran_failed_and_comes_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppContainer::new(opts(dir.path(), Arc::new(FakeRunner::new()))).unwrap();
+        app.sync_engine.start();
+        app.start_health();
+        let seen = |want: fn(&crate::health::ServiceHealth) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let now = app.health.lock().as_ref().unwrap().snapshot();
+                if want(&now) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "{now:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        app.sync_engine.register_schedule(&crate::models::Schedule {
+            id: "s".into(),
+            profile_name: "p".into(),
+            cron: "@every 1h".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        app.bus
+            .publish(BusEvent::sync_completed("t", "p", "push", 1, 2, 0));
+        app.bus
+            .publish(BusEvent::SyncFailed(crate::event_bus::SyncProgressEvent {
+                state: "failed".into(),
+                error_message: "no network".into(),
+                ..Default::default()
+            }));
+        seen(|h| {
+            h.last_sync_at.is_some() && h.next_schedule_at.is_some() && h.last_error == "no network"
+        });
+        app.close();
     }
 }

@@ -449,6 +449,16 @@ impl LaunchdService {
             spec.config_dir.clone()
         };
         let label = Self::LABEL;
+        // Without it the service would open the default folder.
+        let own_config = if log_dir == format!("{home}/.config/gn-drive") {
+            String::new()
+        } else {
+            format!(
+                "\n    <key>GN_DRIVE_CONFIG_DIR</key>\n    <string>{}</string>",
+                xml(&log_dir)
+            )
+        };
+        let (exec, home, work_dir, log_dir) = (xml(exec), xml(home), xml(&work_dir), xml(&log_dir));
         format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -478,7 +488,7 @@ impl LaunchdService {
     <key>GN_DRIVE_MODE</key>
     <string>service</string>
     <key>HOME</key>
-    <string>{home}</string>
+    <string>{home}</string>{own_config}
   </dict>
   <key>WorkingDirectory</key>
   <string>{work_dir}</string>
@@ -512,6 +522,14 @@ impl Default for LaunchdService {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Text inside a plist `<string>`.
+fn xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn io_err(e: std::io::Error) -> ServiceError {
@@ -735,9 +753,27 @@ mod tests {
         let expected = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>com.gndrive.app</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>/opt/gn/bin/gn-drive</string>\n    <string>run</string>\n    <string>--service</string>\n  </array>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n    <key>Crashed</key>\n    <true/>\n  </dict>\n  <key>ThrottleInterval</key>\n  <integer>10</integer>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>GN_DRIVE_MODE</key>\n    <string>service</string>\n    <key>HOME</key>\n    <string>{home}</string>\n  </dict>\n  <key>WorkingDirectory</key>\n  <string>/opt/gn/bin</string>\n  <key>StandardOutPath</key>\n  <string>/cfg/gn-drive.out.log</string>\n  <key>StandardErrorPath</key>\n  <string>/cfg/gn-drive.err.log</string>\n</dict>\n</plist>"
+<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>com.gndrive.app</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>/opt/gn/bin/gn-drive</string>\n    <string>run</string>\n    <string>--service</string>\n  </array>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n    <key>Crashed</key>\n    <true/>\n  </dict>\n  <key>ThrottleInterval</key>\n  <integer>10</integer>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>GN_DRIVE_MODE</key>\n    <string>service</string>\n    <key>HOME</key>\n    <string>{home}</string>\n    <key>GN_DRIVE_CONFIG_DIR</key>\n    <string>/cfg</string>\n  </dict>\n  <key>WorkingDirectory</key>\n  <string>/opt/gn/bin</string>\n  <key>StandardOutPath</key>\n  <string>/cfg/gn-drive.out.log</string>\n  <key>StandardErrorPath</key>\n  <string>/cfg/gn-drive.err.log</string>\n</dict>\n</plist>"
         );
         assert_eq!(svc.render_plist(&spec), expected);
+    }
+
+    #[test]
+    fn plist_escapes_paths_and_names_only_its_own_config_folder() {
+        let (_d, _f, svc, spec) = setup();
+        let plain = svc.render_plist(&spec);
+        assert!(!plain.contains("GN_DRIVE_CONFIG_DIR"), "{plain}");
+        let odd = svc.render_plist(&ServiceSpec {
+            exec_path: "/a & b/<gn>/gn-drive".into(),
+            config_dir: "/c&d".into(),
+            ..spec
+        });
+        assert!(
+            odd.contains("<string>/a &amp; b/&lt;gn&gt;/gn-drive</string>"),
+            "{odd}"
+        );
+        assert!(odd.contains("<key>GN_DRIVE_CONFIG_DIR</key>\n    <string>/c&amp;d</string>"));
+        assert!(!odd.contains("/c&d"));
     }
 
     #[test]

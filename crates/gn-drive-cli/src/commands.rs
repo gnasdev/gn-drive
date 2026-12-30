@@ -6,7 +6,7 @@ use std::sync::Arc;
 use clap_complete::Shell;
 use gn_drive_core::auth::{AuthError, password_set};
 use gn_drive_core::container::{AppContainer, AppError, ContainerOptions};
-use gn_drive_core::health::{self, HealthWriter, ServiceHealth};
+use gn_drive_core::health::{self, ServiceHealth};
 use gn_drive_core::instance_lock::InstanceLocker;
 use gn_drive_core::keychain::KeychainStore;
 use gn_drive_core::launchd::{LaunchdService, READY_WAIT, START_LOCKED, ServiceScope, ServiceSpec};
@@ -159,9 +159,7 @@ pub fn run(a: RunArgs) -> CliResult {
     app.sync_engine.start();
 
     if a.service {
-        let health = HealthWriter::new(&app.config.config_dir);
-        let _ = health.start();
-        *app.health.lock() = Some(health);
+        app.0.start_health();
         app.log.info(
             "gn-drive service started",
             &[("pid", &std::process::id().to_string())],

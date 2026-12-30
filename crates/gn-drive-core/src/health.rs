@@ -298,6 +298,10 @@ impl HealthWriter {
         self.shared.health.lock().next_schedule_at = Some(d);
     }
 
+    pub fn clear_next_schedule(&self) {
+        self.shared.health.lock().next_schedule_at = None;
+    }
+
     /// Snapshot of the in-memory state.
     pub fn snapshot(&self) -> ServiceHealth {
         self.shared.health.lock().clone()
