@@ -2094,6 +2094,7 @@ reports them honestly; it does not paper over them.
 
 ## Changelog
 
+- 2027-01-02 — No protocol method or shape changes. New `gn-drive mcp` serves these methods as MCP tools ([mcp.md](../mcp.md)). Additive Rust API: `gn_drive_core::mcp`, `Dispatcher::methods`, `Dispatcher::has_active_work`, `SyncEngine::start_manual` (runs syncs, loads no schedules), `BoardEngine::any_running`. A new method needs a tool or an exclusion in `mcp::tools`.
 - 2026-12-30 — `update.apply` installs only a release file signed with a pinned ed25519 key, and fails with the new code `signature_invalid` otherwise. No method or shape changes.
 - 2026-12-30 — No method or shape changes. New `gn_drive_core::rpc::is_control(method)`: the stop methods, `auth.lock`, `app.quit` and `remotes.oauth.cancel` get a worker of their own. `Dispatcher::shutdown` also ends a waiting sign-in. `remotes.test`, quota and browsing fail after 20 s without an answer (60 s for a recursive listing). `auth.lock` is refused with `sync_running` while a cloud account is being changed.
 - 2026-12-30 — No method or shape changes. `auth.json` `password_hash` is now `$argon2id-hkdf-v2$…`; the key is no longer stored. The first `auth.unlock` of an older folder rewrites it and re-encrypts with a new key on the next lock.

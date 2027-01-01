@@ -1,6 +1,7 @@
 //! `gn-drive` CLI — port of `Sources/gn-drive` (Swift ArgumentParser → clap).
 
 mod commands;
+mod mcp;
 mod serve;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -25,6 +26,7 @@ const AFTER_HELP: &str = "\
 Subcommands:
   run          Start the engine in foreground or service mode
   serve        Serve the stdio RPC protocol for the GPUI window
+  mcp          Serve the engine to AI agents (Model Context Protocol, stdio)
   service      Install, uninstall, start, stop, or check service status
   sync         One-shot sync (pull, push, bi, bi-resync, dry-run)
   board        (legacy) Execute a board DAG — prefer flows
@@ -57,6 +59,8 @@ enum Command {
     Run(RunArgs),
     /// Serve the newline-delimited JSON RPC protocol on stdio (protocol v1)
     Serve(ServeArgs),
+    /// Serve the engine to AI agents as an MCP server on stdio
+    Mcp(McpArgs),
     /// Install, uninstall, start, stop, or check service status
     Service(ServiceArgs),
     /// Run a one-shot sync operation
@@ -133,6 +137,16 @@ pub struct ServeArgs {
     /// Protocol version (only 1 is supported)
     #[arg(long = "protocol", default_value_t = 1)]
     pub protocol_version: i64,
+}
+
+#[derive(Args)]
+pub struct McpArgs {
+    /// Override the config directory
+    #[arg(long, default_value = "")]
+    pub config_dir: String,
+    /// Override the rclone binary
+    #[arg(long, default_value = "")]
+    pub rclone: String,
 }
 
 #[derive(Args)]
@@ -271,6 +285,7 @@ fn main() {
     let result = match cmd {
         Command::Run(a) => commands::run(a),
         Command::Serve(a) => serve::serve(a),
+        Command::Mcp(a) => mcp::mcp(a),
         Command::Service(a) => commands::service(a),
         Command::Sync(a) => commands::sync(a),
         Command::Board(a) => commands::board(a),
@@ -298,5 +313,42 @@ fn main() {
         let _ = std::io::stdout().flush();
         eprintln!("Error: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gn_drive_core::mcp::tools::CLI_COMMANDS;
+
+    /// Every command a user can type is an MCP tool or excluded with a reason.
+    #[test]
+    fn every_command_is_in_the_mcp_table() {
+        let mut leaves = Vec::new();
+        for command in super::command().get_subcommands() {
+            let name = command.get_name();
+            let subcommands: Vec<_> = command.get_subcommands().map(|c| c.get_name()).collect();
+            // `service` and `sync` take their verb as a value, not a subcommand.
+            let verbs: &[&str] = match name {
+                "service" => &["install", "uninstall", "start", "stop", "status", "restart"],
+                "sync" => &["pull", "push", "bi", "bi-resync", "dry-run"],
+                _ => &subcommands,
+            };
+            if verbs.is_empty() {
+                leaves.push(name.to_string());
+            }
+            leaves.extend(verbs.iter().map(|v| format!("{name} {v}")));
+        }
+        for leaf in &leaves {
+            assert!(
+                CLI_COMMANDS.iter().any(|(c, _)| c == leaf),
+                "add `{leaf}` to mcp::tools::CLI_COMMANDS"
+            );
+        }
+        for (command, _) in CLI_COMMANDS {
+            assert!(
+                leaves.iter().any(|l| l == command),
+                "no command `{command}`"
+            );
+        }
     }
 }

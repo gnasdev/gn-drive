@@ -206,6 +206,19 @@ impl Dispatcher {
         &self.bridge
     }
 
+    /// Every method [`Self::handle`] answers.
+    pub fn methods() -> impl Iterator<Item = &'static str> {
+        ALWAYS_METHODS.iter().chain(LOCKED_GATED_METHODS).copied()
+    }
+
+    /// A sync, flow or board is still running in this process.
+    pub fn has_active_work(&self) -> bool {
+        let c = &self.container;
+        !c.sync_engine.active_tasks().is_empty()
+            || c.board_engine.any_running()
+            || c.flow_engine.has_runs()
+    }
+
     /// Pushed events (delegates to the bridge).
     pub fn subscribe(&self) -> Receiver<Event> {
         self.bridge.subscribe()

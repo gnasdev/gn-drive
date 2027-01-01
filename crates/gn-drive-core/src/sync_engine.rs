@@ -321,6 +321,15 @@ impl SyncEngine {
         self.inner.log.info("syncengine: started", &[]);
     }
 
+    /// Accept runs without starting the cron: no saved schedule fires. For a
+    /// host that only runs what it is asked to (the MCP server).
+    pub fn start_manual(&self) {
+        let _life = self.inner.life.lock();
+        self.inner
+            .running
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub fn stop(&self) {
         // Reject new work before joining the cron thread. Handlers call
         // `start_sync`, which takes `admit` but never `life`, so joining the

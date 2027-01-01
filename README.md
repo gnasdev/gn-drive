@@ -22,6 +22,7 @@ The Rust engine has no HTTP server and no web UI.
 - **Master password**: Argon2id + AES-256-GCM encrypts `rclone.conf` and the SQLite database at rest
 - **Background service**: opt-in, launchd
 - **Self-update**: Apply update in the app, or `gn-drive self-update`
+- **MCP server**: `gn-drive mcp` gives AI agents the same features, with confirmation for anything destructive ([docs/mcp.md](./docs/mcp.md))
 
 ## Install the latest release
 
@@ -103,6 +104,7 @@ gn-drive.pid         # pid file
 | Doc | Purpose |
 |-----|---------|
 | [DEVELOPER.md](./DEVELOPER.md) | Setup, tasks, crate map, release |
+| [docs/mcp.md](./docs/mcp.md) | MCP server for AI agents (`gn-drive mcp`) |
 | [docs/rust-port.md](./docs/rust-port.md) | Swift → Rust module map and data compatibility |
 | [docs/gpui/rpc.md](./docs/gpui/rpc.md) | Engine protocol (`gn-drive serve --stdio` and the window) |
 | [docs/README.md](./docs/README.md) | Index of the other docs, most of which describe the Go code |

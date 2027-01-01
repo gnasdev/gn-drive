@@ -131,6 +131,10 @@ impl BoardEngine {
         Ok(b)
     }
 
+    pub fn any_running(&self) -> bool {
+        self.runs.lock().values().any(|r| !r.done)
+    }
+
     /// Execute in the background; returns the run id.
     ///
     /// `allow_empty_source`: a person confirmed, for this run, that an edge

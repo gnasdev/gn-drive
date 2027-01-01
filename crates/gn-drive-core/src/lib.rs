@@ -21,6 +21,7 @@ pub mod instance_lock;
 pub mod keychain;
 pub mod launchd;
 pub mod logger;
+pub mod mcp;
 pub mod models;
 pub mod paths;
 pub mod rclone;
