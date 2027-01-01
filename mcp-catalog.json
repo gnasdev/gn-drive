@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "servers": {
+    "gn-drive": {
+      "type": "stdio",
+      "command": "sh",
+      "args": ["-c", "exec \"$HOME/.local/bin/gn-drive\" mcp"]
+    }
+  }
+}

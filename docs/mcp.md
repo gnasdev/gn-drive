@@ -9,9 +9,13 @@ so the data, locks and safety rules are the same.
 ```bash
 gn-drive mcp [--config-dir <dir>] [--rclone <path>]
 
-# every agent synca manages
-synca mcp add gn-drive --transport stdio --command "$HOME/.local/bin/gn-drive mcp"
+# every agent synca manages, from the catalog on GitHub (mcp-catalog.json)
+synca mcp import https://raw.githubusercontent.com/gnasdev/gn-drive/main/mcp-catalog.json
 ```
+
+The catalog registers `$HOME/.local/bin/gn-drive mcp` over stdio (macOS and
+Linux). It installs the registration only: a `gn-drive` with the `mcp` command
+must already be at that path.
 
 Any other MCP client: command `gn-drive`, argument `mcp`.
 
